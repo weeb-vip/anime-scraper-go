@@ -3,6 +3,8 @@ package myanimelist_link
 import (
 	"context"
 	"fmt"
+	"regexp"
+	"strconv"
 	"time"
 
 	"github.com/weeb-vip/anime-scraper-go/internal/db"
@@ -53,24 +55,32 @@ func (r *MyanimelistLinkRepository) FindAllByType(ctx context.Context, t RecordT
 	return out, err
 }
 
-func (r *MyanimelistLinkRepository) ResolveByMalID(ctx context.Context, t RecordType, malID int) (*Resolved, error) {
+// malIDLinks is every link of type t for the MAL id, with or without the
+// title slug, oldest first.
+func (r *MyanimelistLinkRepository) malIDLinks(ctx context.Context, t RecordType, malID int) ([]MyanimelistLink, error) {
 	base := fmt.Sprintf("https://myanimelist.net/%s/%d", t, malID)
 	var rows []MyanimelistLink
 	err := r.db.DB.WithContext(ctx).
 		Where("type = ? AND (link = ? OR link LIKE ?)", string(t), base, base+"/%").
-		Where("COALESCE(NULLIF(record_id, ''), anime_id, '') <> ''").
 		Order("id").Find(&rows).Error
+	return rows, err
+}
+
+func (r *MyanimelistLinkRepository) TargetsByMalID(ctx context.Context, t RecordType, malID int) ([]Resolved, error) {
+	rows, err := r.malIDLinks(ctx, t, malID)
 	if err != nil {
 		return nil, err
 	}
-	// The first link naming a row id that can exist: a legacy id that is
-	// not a uuid is skipped rather than failing the lookup downstream.
+	var out []Resolved
+	seen := map[string]bool{}
 	for i := range rows {
-		if id := rows[i].RowTarget(); id != "" {
-			return &Resolved{Type: rows[i].Type, RecordID: id}, nil
+		// A legacy id that is not a uuid names no row and is skipped.
+		if id := rows[i].RowTarget(); id != "" && !seen[id] {
+			seen[id] = true
+			out = append(out, Resolved{Type: rows[i].Type, RecordID: id})
 		}
 	}
-	return nil, nil
+	return out, nil
 }
 
 // FindNewAnime is getAllNewAnime: anime links whose created_at is between
@@ -160,6 +170,20 @@ func (r *MyanimelistLinkRepository) upsert(ctx context.Context, in UpsertInput, 
 			hit = !missing
 		}
 	}
+	// URL-keyed: the same MAL id under another slug form is the same
+	// title (MAL renames slugs), so that row is moved to this URL. Names
+	// are never matched here: remakes share them.
+	if !hit && !byName {
+		if t, id, ok := malIDOf(in.Link); ok && (in.Type == "" || in.Type == t) {
+			rows, err := r.malIDLinks(ctx, t, id)
+			if err != nil {
+				return nil, err
+			}
+			if len(rows) > 0 {
+				found, hit = rows[0], true
+			}
+		}
+	}
 	if !hit && byName && in.Name != "" && in.Type != "" {
 		err := tx.Where("name = ? AND type = ?", in.Name, string(in.Type)).Take(&found).Error
 		if missing, err := rowsql.NotFound(err); err != nil {
@@ -180,4 +204,19 @@ func (r *MyanimelistLinkRepository) upsert(ctx context.Context, in UpsertInput, 
 		return nil, err
 	}
 	return &out, nil
+}
+
+var reMalTitleURL = regexp.MustCompile(`^https://myanimelist\.net/(anime|manga)/(\d+)(?:/|$)`)
+
+// malIDOf is the record type and MAL id of an anime or manga page URL.
+func malIDOf(link string) (RecordType, int, bool) {
+	m := reMalTitleURL.FindStringSubmatch(link)
+	if m == nil {
+		return "", 0, false
+	}
+	id, err := strconv.Atoi(m[2])
+	if err != nil {
+		return "", 0, false
+	}
+	return RecordType(m[1]), id, true
 }

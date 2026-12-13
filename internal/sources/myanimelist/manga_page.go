@@ -192,7 +192,7 @@ func (s *mangaPageScraper) recordAuthorLinks(ctx context.Context, rows []parse.S
 		if i < len(names) && names[i] != "" {
 			name = names[i]
 		}
-		if _, err := s.d.Links.Record(ctx, linkrepo.UpsertInput{
+		if _, err := s.d.Links.RecordByLink(ctx, linkrepo.UpsertInput{
 			Name: name,
 			Link: href,
 			Type: linkrepo.RecordStaff,
@@ -229,6 +229,11 @@ func (s *mangaPageScraper) linkAdaptedAnimeErr(ctx context.Context, doc *goquery
 			// its side when it gets there.
 			continue
 		}
+		if !linkrepo.IsRowID(resolved.RecordID) {
+			// A legacy id names no anime; the next adaptation still counts.
+			d.Log.Debug(ctx, "Skipping %s: it names %q, not an anime id", link, resolved.RecordID)
+			continue
+		}
 
 		source, err := d.Anime.Source(ctx, resolved.RecordID)
 		if err != nil {
@@ -249,7 +254,6 @@ func (s *mangaPageScraper) linkAdaptedAnimeErr(ctx context.Context, doc *goquery
 		if err := mergeSourceWork(ctx, d, resolved.RecordID, workID); err != nil {
 			return err
 		}
-		d.Log.Debug(ctx, "Linked anime %s to work %s", resolved.RecordID, workID)
 	}
 	return nil
 }

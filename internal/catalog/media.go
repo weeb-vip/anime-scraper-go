@@ -50,18 +50,18 @@ func (m *ServiceMedia) FindByMalID(ctx context.Context, kind taxonomy.MediaKind,
 	if kind == taxonomy.MediaWork {
 		linkType = linkrepo.RecordManga
 	}
-	resolved, err := m.Links.ResolveMalID(ctx, linkType, malID)
+	targets, err := m.Links.MalIDTargets(ctx, linkType, malID)
 	if err != nil {
 		return "", err
 	}
-	if resolved != nil {
+	for _, t := range targets {
 		// A link can point at a row that was since deleted (deduplicate).
-		ok, err := m.exists(ctx, kind, resolved.RecordID)
+		ok, err := m.exists(ctx, kind, t.RecordID)
 		if err != nil {
 			return "", err
 		}
 		if ok {
-			return resolved.RecordID, nil
+			return t.RecordID, nil
 		}
 	}
 	if kind == taxonomy.MediaWork {

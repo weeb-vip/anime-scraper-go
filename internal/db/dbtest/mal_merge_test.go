@@ -543,3 +543,99 @@ func TestMALMangaScrapeMerges(t *testing.T) {
 	assert.Equal(t, "myanimelist", prov["status"])
 	assert.True(t, strings.Contains(*rawString(t, `SELECT record::text FROM source_record WHERE source = 'myanimelist' AND media_kind = 'work'`), `"267"`))
 }
+
+// Links are recorded by URL, then by MAL id under another slug form; never
+// by name, which rewrote a remake's original's link.
+func TestUpsertByLink(t *testing.T) {
+	resetCatalog(t)
+	repo := linkrepo.NewMyanimelistLinkRepository(database)
+	original := uuid.NewString()
+	_, err := repo.Upsert(ctx(), linkrepo.UpsertInput{Name: "Fruits Basket", Link: "https://myanimelist.net/anime/120/Fruits_Basket", Type: linkrepo.RecordAnime, AnimeID: original})
+	require.NoError(t, err)
+
+	// The 2019 remake collected with the same name: a new row.
+	remake, err := repo.UpsertByLink(ctx(), linkrepo.UpsertInput{Name: "Fruits Basket", Link: "https://myanimelist.net/anime/38680/Fruits_Basket_1st_Season", Type: linkrepo.RecordAnime})
+	require.NoError(t, err)
+	old, err := repo.FindByLink(ctx(), "https://myanimelist.net/anime/120/Fruits_Basket")
+	require.NoError(t, err)
+	require.NotNil(t, old, "the original's link is not rewritten")
+	assert.Equal(t, original, old.RowTarget())
+	assert.NotEqual(t, old.ID, remake.ID)
+
+	// The same MAL id under a new slug: that row moves to the new URL.
+	moved, err := repo.UpsertByLink(ctx(), linkrepo.UpsertInput{Name: "Fruits Basket (2001)", Link: "https://myanimelist.net/anime/120/Fruits_Basket_2001", Type: linkrepo.RecordAnime})
+	require.NoError(t, err)
+	assert.Equal(t, old.ID, moved.ID)
+	assert.Equal(t, original, moved.RowTarget(), "keeps its target")
+	assert.Equal(t, int64(2), rawInt(t, `SELECT count(*) FROM myanimelist_link`))
+
+	// Staff links have no MAL-id fallback and no name fallback.
+	_, err = repo.UpsertByLink(ctx(), linkrepo.UpsertInput{Name: "Takahashi", Link: "https://myanimelist.net/people/1/Takahashi", Type: linkrepo.RecordStaff})
+	require.NoError(t, err)
+	_, err = repo.UpsertByLink(ctx(), linkrepo.UpsertInput{Name: "Takahashi", Link: "https://myanimelist.net/people/2/Takahashi", Type: linkrepo.RecordStaff})
+	require.NoError(t, err)
+	assert.Equal(t, int64(2), rawInt(t, `SELECT count(*) FROM myanimelist_link WHERE type = 'staff'`))
+}
+
+// A slug-variant link naming a deleted row comes first, a later one names
+// the live row: the live one is matched, the deleted id is not re-inserted.
+func TestMalIDTargetsSkipDeletedRows(t *testing.T) {
+	resetCatalog(t)
+	svc := newAnimeService()
+	works := newWorkService()
+	linkRepo := linkrepo.NewMyanimelistLinkRepository(database)
+	linkSvc := links.NewLinkService(linkRepo)
+	live, err := anime.NewAnimeRepository(database).Insert(ctx(), &anime.Anime{TitleEn: ptr("Live")})
+	require.NoError(t, err)
+	gone := uuid.NewString()
+	_, err = linkSvc.Record(ctx(), linkrepo.UpsertInput{Name: "Gone", Link: "https://myanimelist.net/anime/700", Type: linkrepo.RecordAnime, AnimeID: gone})
+	require.NoError(t, err)
+	_, err = linkSvc.Record(ctx(), linkrepo.UpsertInput{Name: "Live", Link: "https://myanimelist.net/anime/700/Live", Type: linkrepo.RecordAnime, AnimeID: live.ID})
+	require.NoError(t, err)
+
+	targets, err := linkSvc.MalIDTargets(ctx(), linkrepo.RecordAnime, 700)
+	require.NoError(t, err)
+	assert.Equal(t, []string{gone, live.ID}, []string{targets[0].RecordID, targets[1].RecordID}, "oldest link first")
+
+	res, err := svc.UpsertFromMyAnimeList(ctx(), &anime.Anime{TitleEn: ptr("Live")}, "https://myanimelist.net/anime/700/Renamed", "Live", nil)
+	require.NoError(t, err)
+	assert.Equal(t, live.ID, res.Anime.ID)
+	assert.False(t, res.Created)
+	assert.Equal(t, int64(1), rawInt(t, `SELECT count(*) FROM anime`), "the deleted id is not re-inserted")
+
+	media := &catalog.ServiceMedia{Anime: svc, Works: works, Links: linkSvc}
+	id, err := media.FindByMalID(ctx(), taxonomy.MediaAnime, 700)
+	require.NoError(t, err)
+	assert.Equal(t, live.ID, id, "the sync's lookup agrees")
+
+	// Works the same.
+	w, err := works.Create(ctx(), &work.Work{TitleEn: ptr("Live work")})
+	require.NoError(t, err)
+	_, err = linkSvc.Record(ctx(), linkrepo.UpsertInput{Name: "Gone work", Link: "https://myanimelist.net/manga/700", Type: linkrepo.RecordManga, RecordID: uuid.NewString()})
+	require.NoError(t, err)
+	_, err = linkSvc.Record(ctx(), linkrepo.UpsertInput{Name: "Live work", Link: "https://myanimelist.net/manga/700/Live", Type: linkrepo.RecordManga, RecordID: w.ID})
+	require.NoError(t, err)
+	wres, err := works.UpsertFromMyAnimeList(ctx(), &work.Work{MalID: ptr(700), TitleEn: ptr("Live work")}, "https://myanimelist.net/manga/700/Renamed", nil)
+	require.NoError(t, err)
+	assert.Equal(t, w.ID, wres.Work.ID)
+	assert.False(t, wres.Created)
+}
+
+// The anime page names its source manga by one slug form, the manga page
+// recorded its own URL under another: the work is still found by MAL id.
+func TestMALScrapeSourceWorkUnderAnotherSlug(t *testing.T) {
+	resetCatalog(t)
+	h := newMALHarness(t, map[string]string{fmabMalURL: "anime-5114-fmab.html"})
+	w, err := h.works.Create(ctx(), &work.Work{TitleEn: ptr("Fullmetal Alchemist"), MalID: ptr(25)})
+	require.NoError(t, err)
+	require.NoError(t, h.works.RecordLink(ctx(), "Fullmetal Alchemist", "https://myanimelist.net/manga/25/FMA_new_slug", w.ID))
+
+	h.scrapeAnime(t, fmabMalURL)
+	var src *string
+	require.NoError(t, database.DB.Raw(`SELECT source_work_id::text FROM anime WHERE mal_id = 5114`).Row().Scan(&src))
+	require.NotNil(t, src)
+	assert.Equal(t, w.ID, *src)
+	assert.Equal(t, int64(0), rawInt(t, `SELECT count(*) FROM myanimelist_link WHERE link = 'https://myanimelist.net/manga/25/Fullmetal_Alchemist' AND record_id IS NULL`),
+		"not recorded as unresolved")
+	assert.Contains(t, h.logs.String(), "Linked anime")
+}

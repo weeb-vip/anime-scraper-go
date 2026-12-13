@@ -187,11 +187,11 @@ func (s *AnimeService) matchMyAnimeList(ctx context.Context, malID int, malURL s
 		return m, nil
 	}
 	if malID != 0 {
-		r, err := s.Links.ResolveByMalID(ctx, linkrepo.RecordAnime, malID)
+		targets, err := s.Links.TargetsByMalID(ctx, linkrepo.RecordAnime, malID)
 		if err != nil {
 			return m, err
 		}
-		if r != nil {
+		for _, r := range targets {
 			ok, err := s.exists(ctx, r.RecordID)
 			if err != nil {
 				return m, err

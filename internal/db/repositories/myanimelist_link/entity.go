@@ -89,19 +89,21 @@ type UpsertInput struct {
 
 // Repository is myanimelist_link's data access.
 type Repository interface {
-	// UpsertByLink is Upsert matched on the link alone: no name+type
-	// fallback, so another title's link with the same name (a remake) is
-	// never rewritten.
+	// UpsertByLink is Upsert matched on the link, then (anime and manga
+	// URLs) on the oldest link with the same MAL id under another slug form,
+	// which is moved to this URL. Never on name+type, so another title's
+	// link with the same name (a remake) is never rewritten.
 	UpsertByLink(ctx context.Context, in UpsertInput) (*MyanimelistLink, error)
 	FindByLink(ctx context.Context, link string) (*MyanimelistLink, error)
 	// ResolveByLink returns what a MAL URL resolves to, or nil when it has
 	// never been seen or does not resolve yet. Not an error.
 	ResolveByLink(ctx context.Context, link string) (*Resolved, error)
 	FindAllByType(ctx context.Context, t RecordType) ([]MyanimelistLink, error)
-	// ResolveByMalID is what the anime or manga link with that MAL id
-	// (https://myanimelist.net/<anime|manga>/<id>, with or without the title
-	// slug) resolves to (its RowTarget), or nil.
-	ResolveByMalID(ctx context.Context, t RecordType, malID int) (*Resolved, error)
+	// TargetsByMalID is the distinct RowTargets of every anime or manga link
+	// with that MAL id (https://myanimelist.net/<anime|manga>/<id>, with or
+	// without the title slug), oldest link first. Callers take the first
+	// whose row exists: an earlier link can name a deleted row.
+	TargetsByMalID(ctx context.Context, t RecordType, malID int) ([]Resolved, error)
 	// FindNewAnime is anime links created in the last `days` days (min 1).
 	FindNewAnime(ctx context.Context, days int) ([]MyanimelistLink, error)
 	// AnimeLinksForYear is the MAL URL of every anime whose airing window

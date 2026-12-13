@@ -118,7 +118,12 @@ the owner of the row:
   Link ids that are not uuids (legacy rows) name no row. When `external_id`
   and the link name different live rows, `external_id` wins and the link is
   repointed (logged at Info with the other row's id: a likely duplicate).
-  The page's own link is recorded keyed on its URL only, never by name.
+  Every link a MAL handler records (listings, seasons, the page's own link,
+  source works, authors) is keyed on its URL, then for anime and manga on the
+  same MAL id under another slug form (that row moves to the new URL), never
+  on name: remakes share names. A link's MAL id finds the first recorded
+  link whose row still exists; the anime page resolves its source manga that
+  way when the exact href has no link.
   `work.mal_id` is unique: when the work matched by `external_id` or link is
   not the one holding the MAL id, the scrape updates it without `mal_id` and
   logs the holder at Info, rather than failing on the index.

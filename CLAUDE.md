@@ -107,7 +107,9 @@ anime-scraper taxonomy retag                             # re-derive media_tag f
   ids with `myanimelist_link.IsRowID`/`RowTarget` before comparing them with a
   uuid column (legacy ids aren't uuids), record MAL links with
   `UpsertByLink`/`RecordByLink` (the name+type fallback rewrites remakes'
-  links), and never write a `work.mal_id` another work holds (unique index).
+  links; `Links.Record` is no longer used by any handler), take the first
+  *live* row from `MalIDTargets` (earlier links can name deleted rows), and
+  never write a `work.mal_id` another work holds (unique index).
   States the scraper resolves itself (link repointed, mal_id held elsewhere)
   are Info, not Warn.
 - Queued `progress.Data` keys (`url`, `id`, `type`, `seasonYear`, `title`,

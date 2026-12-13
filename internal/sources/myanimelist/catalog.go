@@ -109,13 +109,38 @@ func workCatalog(malURL string, w *workrepo.Work) (*catalog.Record, catalog.Valu
 
 // mergeSourceWork points animeID at workID: through the catalog when there
 // is one (MAL's relation competes with AniList's and a locked column stays),
-// else straight to the column.
+// else straight to the column. The debug line says what the merge did.
 func mergeSourceWork(ctx context.Context, d *Deps, animeID, workID string) error {
 	if d.Catalog == nil {
-		return d.Anime.SetSourceWork(ctx, animeID, workID)
+		if err := d.Anime.SetSourceWork(ctx, animeID, workID); err != nil {
+			return err
+		}
+		d.Log.Debug(ctx, "Linked anime %s to work %s", animeID, workID)
+		return nil
 	}
-	_, err := d.Catalog.SetField(ctx, taxonomy.MediaAnime, animeID, taxonomy.SourceMyAnimeList, catalog.FieldSourceWork, workID)
-	return err
+	plan, err := d.Catalog.SetField(ctx, taxonomy.MediaAnime, animeID, taxonomy.SourceMyAnimeList, catalog.FieldSourceWork, workID)
+	if err != nil {
+		return err
+	}
+	col := catalog.Column(taxonomy.MediaAnime, catalog.FieldSourceWork)
+	for _, c := range plan.Changes {
+		if c.Column == col {
+			if c.New == workID {
+				d.Log.Debug(ctx, "Linked anime %s to work %s", animeID, workID)
+			} else {
+				d.Log.Debug(ctx, "Anime %s source work set to %v from %s, not MAL's work %s", animeID, c.New, c.Source, workID)
+			}
+			return nil
+		}
+	}
+	for _, l := range plan.Locked {
+		if l == col {
+			d.Log.Debug(ctx, "Anime %s source work is locked; MAL's work %s not linked", animeID, workID)
+			return nil
+		}
+	}
+	d.Log.Debug(ctx, "Anime %s source work unchanged (already set, or another source's relation wins over MAL's work %s)", animeID, workID)
+	return nil
 }
 
 // mergedColumns is what the scrape leaves out of its write to an existing

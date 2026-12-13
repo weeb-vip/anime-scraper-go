@@ -134,6 +134,7 @@ func (w *mangaFakeWorks) LinkCharacter(_ context.Context, workID, characterID, c
 type mangaFakeLinks struct {
 	links.LinkServiceImpl
 	recorded   []linkrepo.UpsertInput
+	byLink     int
 	recordErr  func(linkrepo.UpsertInput) error
 	resolved   map[string]*linkrepo.Resolved
 	resolveErr error
@@ -147,6 +148,12 @@ func (l *mangaFakeLinks) Record(_ context.Context, in linkrepo.UpsertInput) (*li
 	}
 	l.recorded = append(l.recorded, in)
 	return &linkrepo.MyanimelistLink{Type: in.Type, Name: in.Name, Link: in.Link}, nil
+}
+
+// RecordByLink is Record keyed on the URL; byLink counts the calls.
+func (l *mangaFakeLinks) RecordByLink(ctx context.Context, in linkrepo.UpsertInput) (*linkrepo.MyanimelistLink, error) {
+	l.byLink++
+	return l.Record(ctx, in)
 }
 
 func (l *mangaFakeLinks) Resolve(_ context.Context, link string) (*linkrepo.Resolved, error) {
@@ -164,6 +171,7 @@ type mangaUpsertCall struct {
 type mangaFakeAnime struct {
 	anime.AnimeServiceImpl
 	sources    map[string]string
+	asked      []string
 	sourceWork map[string]string
 	// existing is rows an anime already created, by MAL id.
 	existing map[int]*anime_character.AnimeCharacter
@@ -172,6 +180,7 @@ type mangaFakeAnime struct {
 }
 
 func (a *mangaFakeAnime) Source(_ context.Context, animeID string) (string, error) {
+	a.asked = append(a.asked, animeID)
 	return a.sources[animeID], nil
 }
 
@@ -263,9 +272,9 @@ const hellsingURL = "https://myanimelist.net/manga/267/Hellsing"
 
 func TestMangaPageScraper_SavesWorkLinksAndFollowUps(t *testing.T) {
 	h := newMangaHarness(t, map[string]string{hellsingURL + "?q=1": "manga-267-hellsing.html"})
-	h.links.resolved["https://myanimelist.net/anime/270/Hellsing"] = &linkrepo.Resolved{Type: linkrepo.RecordAnime, RecordID: "anime-270"}
+	h.links.resolved["https://myanimelist.net/anime/270/Hellsing"] = &linkrepo.Resolved{Type: linkrepo.RecordAnime, RecordID: anime270ID}
 	// Hellsing Ultimate is not in the catalogue yet: nothing to link.
-	h.anime.sources["anime-270"] = "Manga"
+	h.anime.sources[anime270ID] = "Manga"
 
 	err := NewMangaPageScraper(h.deps).Handle(context.Background(), progress.Data{"url": hellsingURL + "?q=1"})
 	if err != nil {
@@ -354,7 +363,7 @@ func TestMangaPageScraper_SavesWorkLinksAndFollowUps(t *testing.T) {
 		t.Errorf("recorded links = %+v\nwant %+v", h.links.recorded, wantLinks)
 	}
 
-	if want := map[string]string{"anime-270": "work-1"}; !reflect.DeepEqual(h.anime.sourceWork, want) {
+	if want := map[string]string{anime270ID: "work-1"}; !reflect.DeepEqual(h.anime.sourceWork, want) {
 		t.Errorf("source work = %v, want %v", h.anime.sourceWork, want)
 	}
 
@@ -414,9 +423,9 @@ func TestMangaPageScraper_Berserk(t *testing.T) {
 
 func TestMangaPageScraper_SkipsAnimeWhoseSourceDisagrees(t *testing.T) {
 	h := newMangaHarness(t, map[string]string{hellsingURL: "manga-267-hellsing.html"})
-	h.links.resolved["https://myanimelist.net/anime/270/Hellsing"] = &linkrepo.Resolved{Type: linkrepo.RecordAnime, RecordID: "anime-270"}
-	h.links.resolved["https://myanimelist.net/anime/777/Hellsing_Ultimate"] = &linkrepo.Resolved{Type: linkrepo.RecordAnime, RecordID: "anime-777"}
-	h.anime.sources["anime-270"] = "Light novel"
+	h.links.resolved["https://myanimelist.net/anime/270/Hellsing"] = &linkrepo.Resolved{Type: linkrepo.RecordAnime, RecordID: anime270ID}
+	h.links.resolved["https://myanimelist.net/anime/777/Hellsing_Ultimate"] = &linkrepo.Resolved{Type: linkrepo.RecordAnime, RecordID: "77777777-0777-4777-8777-777777777777"}
+	h.anime.sources[anime270ID] = "Light novel"
 
 	if err := NewMangaPageScraper(h.deps).Handle(context.Background(), progress.URLData(hellsingURL)); err != nil {
 		t.Fatal(err)
@@ -432,6 +441,37 @@ func TestMangaPageScraper_SkipsAnimeWhoseSourceDisagrees(t *testing.T) {
 		if !strings.Contains(debug, want) {
 			t.Errorf("missing debug line %q", want)
 		}
+	}
+}
+
+func TestMangaPageScraper_SkipsLegacyNonUUIDAnimeIDs(t *testing.T) {
+	const anime777 = "77777777-0777-4777-8777-777777777777"
+	h := newMangaHarness(t, map[string]string{hellsingURL: "manga-267-hellsing.html"})
+	// A legacy anime_id that is not a uuid: skipped, and the next
+	// adaptation is still linked.
+	h.links.resolved["https://myanimelist.net/anime/270/Hellsing"] = &linkrepo.Resolved{Type: linkrepo.RecordAnime, RecordID: "4711"}
+	h.links.resolved["https://myanimelist.net/anime/777/Hellsing_Ultimate"] = &linkrepo.Resolved{Type: linkrepo.RecordAnime, RecordID: anime777}
+	h.anime.sources[anime777] = "Manga"
+
+	if err := NewMangaPageScraper(h.deps).Handle(context.Background(), progress.URLData(hellsingURL)); err != nil {
+		t.Fatal(err)
+	}
+	if w := h.log.at(logger.LevelWarn); len(w) != 0 {
+		t.Errorf("warnings = %q", w)
+	}
+	if want := map[string]string{anime777: "work-1"}; !reflect.DeepEqual(h.anime.sourceWork, want) {
+		t.Errorf("source work = %v, want %v", h.anime.sourceWork, want)
+	}
+	for _, id := range h.anime.asked {
+		if id == "4711" {
+			t.Error("looked up a non-uuid id")
+		}
+	}
+	if !strings.Contains(strings.Join(h.log.at(logger.LevelDebug), "\n"), `Skipping https://myanimelist.net/anime/270/Hellsing: it names "4711", not an anime id`) {
+		t.Error("missing the skip line")
+	}
+	if h.links.byLink == 0 {
+		t.Error("author links are recorded by URL")
 	}
 }
 
