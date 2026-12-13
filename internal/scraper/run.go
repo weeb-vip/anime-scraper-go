@@ -39,6 +39,10 @@ type Services struct {
 	Records scrape_record.ScrapeRecordServiceImpl
 	// Tags normalises source tags; nil skips tagging.
 	Tags taxonomy.Tagger
+	// SeedTags loads tags.yaml entries the database lacks at the start of
+	// each run (insert-only, cheap); nil skips it. A failure is logged and
+	// the run goes ahead.
+	SeedTags func(ctx context.Context) error
 }
 
 // FetcherFactory builds the page fetcher for a run.
@@ -106,6 +110,11 @@ func NewRunFactory(cfg config.ProgressConfig, services Services, fetchers Fetche
 func (f *RunFactory) Start(ctx context.Context, opts RunOptions) (*Run, error) {
 	if opts.Concurrency < 1 {
 		opts.Concurrency = 1
+	}
+	if f.services.SeedTags != nil {
+		if err := f.services.SeedTags(ctx); err != nil {
+			f.log.Error(ctx, "Loading the tag seed: %v", err)
+		}
 	}
 	fetcher, err := f.fetchers(opts)
 	if err != nil {
