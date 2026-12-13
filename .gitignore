@@ -1,0 +1,25 @@
+# Binaries
+*.exe
+*.dll
+*.so
+*.dylib
+*.test
+*.out
+/main
+/anime-scraper-go
+
+# Go workspace
+go.work
+
+# IDE
+.idea/
+.vscode/
+
+# Environment
+.env
+env.local.env
+secrets/
+
+# Run state
+scrape_record.txt
+error.log

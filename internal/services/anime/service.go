@@ -1,0 +1,54 @@
+// Package anime is the business logic over the anime, episode, character,
+// staff and season tables.
+package anime
+
+import (
+	"context"
+
+	animerepo "github.com/weeb-vip/anime-scraper-go/internal/db/repositories/anime"
+	"github.com/weeb-vip/anime-scraper-go/internal/db/repositories/anime_character"
+	"github.com/weeb-vip/anime-scraper-go/internal/db/repositories/anime_episode"
+	"github.com/weeb-vip/anime-scraper-go/internal/db/repositories/anime_season"
+	"github.com/weeb-vip/anime-scraper-go/internal/db/repositories/anime_staff"
+)
+
+// Integrity is the validate command's report.
+type Integrity struct {
+	Total    int64
+	Linked   int64
+	Orphaned []animerepo.Anime
+}
+
+// AnimeServiceImpl is what the scrape handlers and commands use.
+type AnimeServiceImpl interface {
+	// UpsertWithMyAnimeListLink writes an anime scraped from malURL. The MAL
+	// id comes from the URL. If the link already points at an anime, that row
+	// is updated; otherwise the anime is upserted and the link created or
+	// pointed at it. malURL is required.
+	UpsertWithMyAnimeListLink(ctx context.Context, in *animerepo.Anime, malURL, name string) (*animerepo.Anime, error)
+	// SetSourceWork points an anime at the work it adapts (one column).
+	SetSourceWork(ctx context.Context, animeID, workID string) error
+	// Source is what MAL says the anime adapts ("Manga", "Original"), or "".
+	Source(ctx context.Context, animeID string) (string, error)
+
+	UpsertEpisode(ctx context.Context, animeID string, ep *anime_episode.AnimeEpisode) (*anime_episode.AnimeEpisode, error)
+	// UpsertCharacter is the legacy per-anime character row, keyed on
+	// (anime_id, name).
+	UpsertCharacter(ctx context.Context, animeID string, c *anime_character.AnimeCharacter) (*anime_character.AnimeCharacter, error)
+	// LinkCharacterToAnime resolves the legacy row to the shared character
+	// for malCharacterID (promoting it if first seen), links the anime to it
+	// with role, and drops the anime's link to the legacy row if they differ.
+	LinkCharacterToAnime(ctx context.Context, animeID string, legacy *anime_character.AnimeCharacter, malCharacterID *int, role string) (*anime_character.AnimeCharacter, error)
+	// UpsertCharacterByMalID: see anime_character.Repository.
+	UpsertCharacterByMalID(ctx context.Context, malCharacterID int, identity, onInsert *anime_character.AnimeCharacter) (*anime_character.AnimeCharacter, error)
+	UpdateCharacterProfile(ctx context.Context, malCharacterID int, p anime_character.Profile) error
+	UpsertStaff(ctx context.Context, s *anime_staff.AnimeStaff) (*anime_staff.AnimeStaff, error)
+	LinkCharacterToStaff(ctx context.Context, characterID, staffID, characterName, staffGivenName, staffFamilyName string) error
+	// AddSeason records that an anime aired in season (e.g. SUMMER_2025).
+	AddSeason(ctx context.Context, animeID, season string, status anime_season.Status) error
+
+	Duplicates(ctx context.Context) ([]animerepo.Anime, error)
+	Delete(ctx context.Context, id string) error
+	DeleteEpisodes(ctx context.Context, animeID string) error
+	ValidateIntegrity(ctx context.Context) (*Integrity, error)
+}

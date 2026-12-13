@@ -1,0 +1,82 @@
+// Package myanimelist_link stores MAL URLs and what each resolves to.
+package myanimelist_link
+
+import (
+	"context"
+	"time"
+)
+
+// RecordType is what a link points at.
+type RecordType string
+
+const (
+	RecordAnime     RecordType = "anime"
+	RecordManga     RecordType = "manga"
+	RecordCharacter RecordType = "character"
+	RecordStaff     RecordType = "staff"
+	RecordStudio    RecordType = "studio"
+	RecordUser      RecordType = "user"
+)
+
+// MyanimelistLink is a row of myanimelist_link. The link is the identity: one
+// MAL URL is one record, and the name is a label on it that changes freely.
+type MyanimelistLink struct {
+	ID   int        `gorm:"column:id;primaryKey;autoIncrement"`
+	Type RecordType `gorm:"column:type"`
+	Name string     `gorm:"column:name"`
+	Link string     `gorm:"column:link"`
+	// AnimeID is the legacy target, kept until nothing reads it.
+	AnimeID *string `gorm:"column:anime_id"`
+	// RecordID is what the link points at, whatever kind of record it is.
+	RecordID  *string   `gorm:"column:record_id"`
+	CreatedAt time.Time `gorm:"column:created_at"`
+	UpdatedAt time.Time `gorm:"column:updated_at"`
+}
+
+func (MyanimelistLink) TableName() string { return "myanimelist_link" }
+
+// Target returns RecordID, falling back to AnimeID.
+func (l *MyanimelistLink) Target() string {
+	if l == nil {
+		return ""
+	}
+	if l.RecordID != nil && *l.RecordID != "" {
+		return *l.RecordID
+	}
+	if l.AnimeID != nil {
+		return *l.AnimeID
+	}
+	return ""
+}
+
+// Resolved is what a link resolves to.
+type Resolved struct {
+	Type     RecordType
+	RecordID string
+}
+
+// UpsertInput is the fields to write. Empty fields are left as they are.
+type UpsertInput struct {
+	Type     RecordType
+	Name     string
+	Link     string
+	AnimeID  string
+	RecordID string
+}
+
+// Repository is myanimelist_link's data access.
+type Repository interface {
+	FindByLink(ctx context.Context, link string) (*MyanimelistLink, error)
+	// ResolveByLink returns what a MAL URL resolves to, or nil when it has
+	// never been seen or does not resolve yet. Not an error.
+	ResolveByLink(ctx context.Context, link string) (*Resolved, error)
+	FindAllByType(ctx context.Context, t RecordType) ([]MyanimelistLink, error)
+	// FindNewAnime is anime links created in the last `days` days (min 1).
+	FindNewAnime(ctx context.Context, days int) ([]MyanimelistLink, error)
+	// AnimeLinksForYear is the MAL URL of every anime whose airing window
+	// touches year, ordered by start date.
+	AnimeLinksForYear(ctx context.Context, year int) ([]string, error)
+	// Upsert matches on the link first, then on name+type; AnimeID is
+	// mirrored into RecordID when RecordID is empty.
+	Upsert(ctx context.Context, in UpsertInput) (*MyanimelistLink, error)
+}

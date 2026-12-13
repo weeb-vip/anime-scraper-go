@@ -1,0 +1,19 @@
+// Package links is the business logic over myanimelist_link: recording MAL
+// URLs as they are found, and resolving them to our records.
+package links
+
+import (
+	"context"
+
+	linkrepo "github.com/weeb-vip/anime-scraper-go/internal/db/repositories/myanimelist_link"
+)
+
+type LinkServiceImpl interface {
+	Record(ctx context.Context, in linkrepo.UpsertInput) (*linkrepo.MyanimelistLink, error)
+	Resolve(ctx context.Context, link string) (*linkrepo.Resolved, error)
+	// AnimeURLs is every anime link, or with onlyNew the ones created in the
+	// last `days` days.
+	AnimeURLs(ctx context.Context, onlyNew bool, days int) ([]string, error)
+	MangaURLs(ctx context.Context) ([]string, error)
+	AnimeURLsForYear(ctx context.Context, year int) ([]string, error)
+}
