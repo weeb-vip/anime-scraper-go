@@ -57,8 +57,10 @@ type Tracker interface {
 // Options size the crawler.
 type Options struct {
 	Concurrency int
-	RetryLimit  int
-	Timeout     time.Duration
+	// RetryLimit is retries after the first attempt: 0 means
+	// DefaultRetryLimit, a negative value none.
+	RetryLimit int
+	Timeout    time.Duration
 }
 
 type job struct {
@@ -87,8 +89,11 @@ func New(router Router, tracker Tracker, opts Options) *Crawler {
 	if opts.Concurrency < 1 {
 		opts.Concurrency = 1
 	}
-	if opts.RetryLimit < 0 {
+	switch {
+	case opts.RetryLimit == 0:
 		opts.RetryLimit = DefaultRetryLimit
+	case opts.RetryLimit < 0:
+		opts.RetryLimit = 0
 	}
 	if opts.Timeout <= 0 {
 		opts.Timeout = DefaultTimeout

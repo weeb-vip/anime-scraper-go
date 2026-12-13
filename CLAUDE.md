@@ -1,0 +1,77 @@
+# CLAUDE.md
+
+Guidance for Claude Code working in this repository.
+
+## What this is
+
+The Go port of `weeb-vip/anime_scraper` (NestJS + Puppeteer). Same commands,
+flags, database writes and progress events, so the same CronJobs, ConfigMaps
+and admin-panel triggers can run either. It scrapes MyAnimeList: rankings,
+season pages, "just added", anime and manga pages, cast lists, episodes,
+characters and voice actors.
+
+Build and test with `GOWORK=off` (the parent `~/weeb-vip` has a `go.work`):
+
+```bash
+GOWORK=off go build ./...
+GOWORK=off go test ./...
+GOWORK=off go test -tags integration ./internal/db/...   # needs Docker
+```
+
+## Commands (same as the Node CLI)
+
+```bash
+anime-scraper collect -s myanimelist -l 5 -h            # walk the anime ranking, record links
+anime-scraper collect manga --headless --pages 100       # walk the manga ranking
+anime-scraper scrape new --csite myanimelist --climit 1 --cheadless   # "just added" links
+anime-scraper scrape -s myanimelist -n -d 7 -h -l 1      # scrape anime pages (new ones)
+anime-scraper scrape -s myanimelist -f urls.json -e exclude.txt
+anime-scraper scrape manga --headless                    # every recorded manga link
+anime-scraper seasonal -s SUMMER_2025 -h -l 1 -D main,episodes
+anime-scraper year current -h -l 1
+anime-scraper items -h -l 1 <url-or-json>...             # admin-panel retry
+anime-scraper deduplicate
+anime-scraper validate
+anime-scraper migrate up|down                            # new: golang-migrate
+```
+
+`-h` is `--headless` (help is `--help`). The Node CLI's two-letter flags
+`-cs`, `-cl`, `-ch` are rewritten to `--csite`, `--climit`, `--cheadless`.
+`-l/--limit` is concurrency, not a cap on items.
+
+## Layout
+
+- `internal/commands/` — cobra CLI; `app.go` is the DI root.
+- `internal/scraper/` — one method per scrape; `run.go` builds a run
+  (fetcher + crawler + tracker + progress sink).
+- `internal/crawler/` — worker pool replacing puppeteer-cluster: FIFO queue,
+  3 retries at the back of the queue, 5-minute task timeout, `Permanent`
+  errors (404s) not retried.
+- `internal/fetch/` — `Fetcher` interface: `BrowserFetcher` (rod, headless
+  Chromium, an incognito page per slot, optional .js blocking) and
+  `HTTPFetcher` (plain GET); `RateLimited` decorator. `FETCH_MODE=browser|http`.
+- `internal/sources/myanimelist/` — one handler per kind of page; `router.go`
+  maps kinds to handlers; `loader.go` loads pages and backs off on MAL's
+  heavy-access page. `parse/` holds pure goquery parsers with fixtures in
+  `parse/testdata/`.
+- `internal/progress/` — per-item events to NATS JetStream
+  (`scrape.runs.<run>.items`). The JSON is a contract with scraper-api's
+  `scrape_progress` — change both together.
+- `internal/logger/` — the log line format the admin panel parses
+  (`[Scraper] - yy-MM-dd HH:mm:ss\tLEVEL [Service] [item:<id>] msg`). A Warn
+  logged during a task makes that item "partial".
+- `internal/db/repositories/` — one package per table (entity + Repository
+  interface + gorm implementation). Only services use repositories.
+- `internal/services/` — anime, work, links (myanimelist_link), scrape_record,
+  deduplicate.
+- `db/migrations/` — the schema, idempotent; production's schema was built by
+  the Node repo's TypeORM migrations and these are a no-op against it.
+
+## Rules
+
+- MAL's "temporarily restricting connections" page is backed off from, never
+  submitted. Don't add stealth plugins, fingerprint masking or CAPTCHA solving.
+- Keep log levels as they are: Warn vs Info/Debug changes an item's outcome.
+- Queued `progress.Data` keys (`url`, `id`, `type`, `seasonYear`, `title`,
+  `characterName`, `malCharacterId`, `givenName`, `familyName`, ...) are part of
+  the retry contract with scraper-api.

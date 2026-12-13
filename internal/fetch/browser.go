@@ -38,14 +38,14 @@ type BrowserFetcher struct {
 
 // The Node scraper's launch flags, minus the fixed remote-debugging port.
 var chromiumFlags = map[string]string{
-	"window-size":            "1400,900",
-	"disable-gpu":            "",
-	"disable-dev-shm-usage":  "",
-	"disable-extensions":     "",
-	"disable-plugins":        "",
-	"disable-features":       "IsolateOrigins,site-per-process",
-	"blink-settings":         "imagesEnabled=true",
-	"no-sandbox":             "",
+	"window-size":           "1400,900",
+	"disable-gpu":           "",
+	"disable-dev-shm-usage": "",
+	"disable-extensions":    "",
+	"disable-plugins":       "",
+	"disable-features":      "IsolateOrigins,site-per-process",
+	"blink-settings":        "imagesEnabled=true",
+	"no-sandbox":            "",
 }
 
 type launcherFlag = flags.Flag

@@ -1,0 +1,89 @@
+package work
+
+import (
+	"context"
+
+	"github.com/google/uuid"
+	"github.com/weeb-vip/anime-scraper-go/internal/db"
+	"github.com/weeb-vip/anime-scraper-go/internal/db/rowsql"
+	"github.com/weeb-vip/anime-scraper-go/internal/db/types"
+)
+
+const table = "work"
+
+type WorkRepository struct {
+	db *db.DB
+}
+
+func NewWorkRepository(database *db.DB) Repository {
+	return &WorkRepository{db: database}
+}
+
+func (r *WorkRepository) findOne(ctx context.Context, where string, arg any) (*Work, error) {
+	var w Work
+	err := r.db.DB.WithContext(ctx).Where(where, arg).Take(&w).Error
+	if missing, err := rowsql.NotFound(err); missing || err != nil {
+		return nil, err
+	}
+	return &w, nil
+}
+
+func (r *WorkRepository) FindByID(ctx context.Context, id string) (*Work, error) {
+	return r.findOne(ctx, "id = ?", id)
+}
+
+func (r *WorkRepository) FindByMalID(ctx context.Context, malID int) (*Work, error) {
+	return r.findOne(ctx, "mal_id = ?", malID)
+}
+
+func (r *WorkRepository) FindAllByType(ctx context.Context, t Type) ([]Work, error) {
+	var out []Work
+	err := r.db.DB.WithContext(ctx).Where("type = ?", string(t)).Find(&out).Error
+	return out, err
+}
+
+// Upsert ports WorkRepository.upsert: only nil fields are dropped (0 and ""
+// behind a pointer are written), authors and synonyms are cleaned, and the
+// match is on mal_id -- looked up only when it is truthy, as in Node.
+//
+// On insert the list columns are always written: the entity's transformer
+// turned an absent list into "[]".
+func (r *WorkRepository) Upsert(ctx context.Context, in *Work) (*Work, error) {
+	clean := types.Columns(in, types.Defined, "created_at", "updated_at")
+	if in.Authors != nil {
+		clean["authors"] = types.JSONList(types.CleanScrapedList(in.Authors))
+	}
+	if in.TitleSynonyms != nil {
+		clean["title_synonyms"] = types.JSONList(types.CleanScrapedList(in.TitleSynonyms))
+	}
+
+	var existing *Work
+	if in.MalID != nil && *in.MalID != 0 {
+		var err error
+		if existing, err = r.FindByMalID(ctx, *in.MalID); err != nil {
+			return nil, err
+		}
+	}
+
+	var out Work
+	if existing != nil {
+		delete(clean, "id")
+		if _, err := rowsql.Update(ctx, r.db.DB, table, clean, true, &out, "id = ?", existing.ID); err != nil {
+			return nil, err
+		}
+		return &out, nil
+	}
+
+	if _, ok := clean["id"]; !ok {
+		clean["id"] = uuid.NewString()
+	}
+	for _, col := range []string{"authors", "title_synonyms"} {
+		if _, ok := clean[col]; !ok {
+			clean[col] = types.JSONList{}
+		}
+	}
+	if err := rowsql.Insert(ctx, r.db.DB, table, clean, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}

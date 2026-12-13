@@ -82,8 +82,7 @@ type logger struct {
 	service string
 }
 
-// New builds a logger writing to stdout (and errors also to stderr's file
-// counterpart is not kept: the pod log is the record).
+// New builds a logger writing to out (stdout when nil).
 func New(level Level, out io.Writer) Logger {
 	if out == nil {
 		out = os.Stdout

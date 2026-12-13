@@ -1,0 +1,2 @@
+-- TypeORM 1633702090571-addExtensionUUID
+CREATE EXTENSION IF NOT EXISTS "uuid-ossp";

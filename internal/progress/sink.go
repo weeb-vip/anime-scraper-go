@@ -63,15 +63,15 @@ type JetStreamSink struct {
 	hardMax     int
 	maxInFlight int
 
-	mu          sync.Mutex
-	cond        *sync.Cond
-	buffer      []Event
-	closed      bool
-	failures    int
-	drops       int
-	warnedFail  bool
-	warnedDrop  bool
-	done        chan struct{}
+	mu         sync.Mutex
+	cond       *sync.Cond
+	buffer     []Event
+	closed     bool
+	failures   int
+	drops      int
+	warnedFail bool
+	warnedDrop bool
+	done       chan struct{}
 }
 
 func NewJetStreamSink(publisher Publisher, subject string, log SinkLog, maxBuffer, maxInFlight int) *JetStreamSink {

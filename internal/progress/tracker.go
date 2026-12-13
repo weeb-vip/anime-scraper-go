@@ -36,14 +36,14 @@ const (
 )
 
 type trackedItem struct {
-	id           string
-	kind         Kind
-	label        string
-	url          string
-	attempt      int
-	startedAt    time.Time
+	id            string
+	kind          Kind
+	label         string
+	url           string
+	attempt       int
+	startedAt     time.Time
 	closedAttempt int
-	state        itemState
+	state         itemState
 }
 
 // dedupedKinds are queued once per run however many pages link to them.

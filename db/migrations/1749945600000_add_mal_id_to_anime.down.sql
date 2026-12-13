@@ -1,0 +1,2 @@
+DROP INDEX IF EXISTS "IDX_anime_mal_id";
+ALTER TABLE "anime" DROP COLUMN IF EXISTS "mal_id";

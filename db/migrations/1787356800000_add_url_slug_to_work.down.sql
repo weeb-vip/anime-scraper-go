@@ -1,0 +1,2 @@
+DROP INDEX IF EXISTS "IDX_work_url_slug";
+ALTER TABLE "work" DROP COLUMN IF EXISTS "url_slug";

@@ -1,0 +1,606 @@
+{
+ "synopsis": "\n    Synonyms: OP\n  ",
+ "next": "https://myanimelist.net/anime/21/One_Piece/episode?offset=100",
+ "episodes": [
+  {
+   "num": "1",
+   "title": "I'm Luffy! The Man Who's Gonna Be King of the Pirates!",
+   "jp": "Ore wa Luffy! Kaizoku Ou ni Naru Otoko Da! (俺はルフィ！海賊王になる男だ！)",
+   "aired": "1999-10-20"
+  },
+  {
+   "num": "2",
+   "title": "Enter the Great Swordsman! Pirate Hunter Roronoa Zoro!",
+   "jp": "Daikengou Arawaru! Kaizokugari Roronoa Zoro (大剣豪現る！海賊狩りロロノア・ゾロ)",
+   "aired": "1999-11-17"
+  },
+  {
+   "num": "3",
+   "title": "Morgan versus Luffy! Who's the Mysterious Pretty Girl?",
+   "jp": "Morgan vs. Luffy! Nazo no Bishoujo wa Dare? (モーガンＶＳルフィ！謎の美少女は誰？)",
+   "aired": "1999-11-24"
+  },
+  {
+   "num": "4",
+   "title": "Luffy's Past! Enter Red-Haired Shanks!",
+   "jp": "Luffy no Kako! Akagami no Shanks Toujou (ルフィの過去！赤髪のシャンクス登場)",
+   "aired": "1999-12-8"
+  },
+  {
+   "num": "5",
+   "title": "A Terrifying Mysterious Power! Captain Buggy, the Clown Pirate!",
+   "jp": "Kyoufu Nazo no Chikara! Kaizoku Douke Buggy-senchou! (恐怖！謎の力・海賊道化バギー船長！)",
+   "aired": "1999-12-15"
+  },
+  {
+   "num": "6",
+   "title": "Desperate Situation! Beast Tamer Mohji vs. Luffy!",
+   "jp": "Zettai Zetsumei! Moujuutsukai Mohji VS Luffy! (絶体絶命！猛獣使いモージＶＳルフィ！)",
+   "aired": "1999-12-29"
+  },
+  {
+   "num": "7",
+   "title": "Epic Showdown! Swordsman Zoro vs. Acrobat Cabaji!",
+   "jp": "Souzetsu Kettou! Kengou Zoro vs Kyokugei no Cabaji! (壮絶決闘！剣豪ゾロＶＳ曲芸のカバジ！)",
+   "aired": "1999-12-29"
+  },
+  {
+   "num": "8",
+   "title": "Who is the Victor? Devil Fruit Power Showdown!",
+   "jp": "Shousha wa Dotchi? Akuma no Mi no Nouryoku Taiketsu! (勝者はどっち？悪魔の実の能力対決！)",
+   "aired": "1999-12-29"
+  },
+  {
+   "num": "9",
+   "title": "The Honorable Liar? Captain Usopp!",
+   "jp": "Seigi no Usotsuki? Captain Usopp (正義のうそつき？キャプテンウソップ)",
+   "aired": "2000-1-12"
+  },
+  {
+   "num": "10",
+   "title": "The Weirdest Guy Ever! Jango the Hypnotist!",
+   "jp": "Shijou Saikyou no Hen na Yatsu! Saiminjutsushi Jango (史上最強の変な奴！催眠術師ジャンゴ)",
+   "aired": "2000-1-19"
+  },
+  {
+   "num": "11",
+   "title": "Expose the Plot! Pirate Butler, Captain Kuro!",
+   "jp": "Inbou wo Abake! Kaizoku Shitsuji Captain Kuro (陰謀を暴け！海賊執事キャプテンクロ)",
+   "aired": "2000-1-26"
+  },
+  {
+   "num": "12",
+   "title": "Clash with the Black Cat Pirates! The Great Battle on the Slope!",
+   "jp": "Gekitotsu! Kuroneko Kaizoku-dan Sakamichi no Daikoubou! (激突！クロネコ海賊団坂道の大攻防！)",
+   "aired": "2000-2-2"
+  },
+  {
+   "num": "13",
+   "title": "The Terrifying Duo! Meowban Brothers vs. Zoro!",
+   "jp": "Kyoufu no Futarigumi! Nyaban Brothers VS Zoro (恐怖の二人組！ニャーバン兄弟ＶＳゾロ)",
+   "aired": "2000-2-9"
+  },
+  {
+   "num": "14",
+   "title": "Luffy Back in Action! Miss Kaya's Desperate Resistance!",
+   "jp": "Luffy Fukkatsu! Kaya-ojousama no Kesshi no Teikou (ルフィ復活！カヤお嬢様の決死の抵抗)",
+   "aired": "2000-2-16"
+  },
+  {
+   "num": "15",
+   "title": "Beat Kuro! Usopp the Man's Tearful Resolve!",
+   "jp": "Kuro wo Taose! Otoko Usopp Namida no Ketsui! (クロを倒せ！男ウソップ涙の決意！)",
+   "aired": "2000-2-23"
+  },
+  {
+   "num": "16",
+   "title": "Protect Kaya! The Usopp Pirates' Great Efforts!",
+   "jp": "Kayaw wo Mamore! Usopp Kaizoku-dan dai Katsuyaku! (カヤを守れ！ウソップ海賊団大活躍！)",
+   "aired": "2000-3-1"
+  },
+  {
+   "num": "17",
+   "title": "Angry Explosion! Kuro vs. Luffy! How it Ends!",
+   "jp": "Ikari Bakuhatsu! Kuro vs Luffy Ketchaku no Yukue! (怒り爆発！クロＶＳルフィ決着の行方！)",
+   "aired": "2000-3-8"
+  },
+  {
+   "num": "18",
+   "title": "You're the Weird Creature! Gaimon and His Strange Friends!",
+   "jp": "Anta ga Chinju! Gaimon to Kimyou na Nakama (あんたが珍獣！ガイモンと奇妙な仲間)",
+   "aired": "2000-3-15"
+  },
+  {
+   "num": "19",
+   "title": "The Three-Sword Style's Past! Zoro and Kuina's Vow!",
+   "jp": "Santouryuu no Kako! Zoro to Kuina no Chikai! (三刀流の過去！ゾロとくいなの誓い！)",
+   "aired": "2000-3-22"
+  },
+  {
+   "num": "20",
+   "title": "Famous Cook! Sanji of the Sea Restaurant!",
+   "jp": "Meibutsu Kokku! Kaijou Restaurant no Sanji (名物コック！海上レストランのサンジ)",
+   "aired": "2000-4-12"
+  },
+  {
+   "num": "21",
+   "title": "Unwelcome Customer! Sanji's Food and Gin's Debt!",
+   "jp": "Manekarezaru Kyaku! Sanji no Meshi to Gin no On (招かれざる客！サンジの飯とギンの恩)",
+   "aired": "2000-4-12"
+  },
+  {
+   "num": "22",
+   "title": "The Strongest Pirate Fleet! Commodore Don Krieg!",
+   "jp": "Saikyou no Kaizoku Kantai! Teitoku Don Krieg (最強の海賊艦隊！提督ドン・クリーク)",
+   "aired": "2000-4-26"
+  },
+  {
+   "num": "23",
+   "title": "Protect Baratie! The Great Pirate, Red Foot Zeff!",
+   "jp": "Mamore Baratie! Dai Kaizoku: Akaashi no Zeff (守れバラティエ！大海賊・赫足のゼフ)",
+   "aired": "2000-5-3"
+  },
+  {
+   "num": "24",
+   "title": "Hawk-Eye Mihawk! The Great Swordsman Zoro Falls At Sea!",
+   "jp": "Taka no Me no Mihawk! Kengou Zoro Umi ni Chiru (鷹の目のミホーク！剣豪ゾロ海に散る)",
+   "aired": "2000-5-10"
+  },
+  {
+   "num": "25",
+   "title": "The Deadly Foot Technique Bursts Forth! Sanji vs. The Invincible Pearl!",
+   "jp": "Hissatsu Ashiwaza Sakuretsu! Sanji vs Teppeki no Pearl (必殺足技炸裂！サンジＶＳ鉄壁のパール)",
+   "aired": "2000-5-17"
+  },
+  {
+   "num": "26",
+   "title": "Zeff and Sanji's Dream! The Illusory All Blue!",
+   "jp": "Zeff to Sanji no Yume Maboroshi no All Blue (ゼフとサンジの夢・幻のオールブルー)",
+   "aired": "2000-5-24"
+  },
+  {
+   "num": "27",
+   "title": "Cool-headed, Cold-hearted Demon! Pirate Fleet Chief Commander Gin!",
+   "jp": "Reitetsu Hijou no Kijin Kaizoku Kantai Souchou Gin (冷徹非情の鬼人・海賊艦隊総隊長ギン)",
+   "aired": "2000-5-31"
+  },
+  {
+   "num": "28",
+   "title": "I Won't Die! Fierce Battle, Luffy vs. Krieg!",
+   "jp": "Shinanee yo! Gekitou Luffy vs Krieg! (死なねェよ！激闘ルフィＶＳクリーク！)",
+   "aired": "2000-6-7"
+  },
+  {
+   "num": "29",
+   "title": "The Conclusion of the Deadly Battle! A Spear of Blind Determination!",
+   "jp": "Shitou no Ketchaku! Hara ni Kukutta Ippon no Yari! (決闘の決着！腹にくくった１本の槍！)",
+   "aired": "2000-6-21"
+  },
+  {
+   "num": "30",
+   "title": "Set Sail! The Seafaring Cook Sets off With Luffy!",
+   "jp": "Tabidachi! Umi no Kokku wa Luffy to Tomo Ni (旅立ち！海のコックはルフィとともに)",
+   "aired": "2000-6-28"
+  },
+  {
+   "num": "31",
+   "title": "The Worst Man in the Eastern Seas! Fishman Pirate Arlong!",
+   "jp": "Higashi no Umi Saiaku no Otoko! Gyojin Kaizoku Arlong! (東の海最悪の男！魚人海賊アーロン！)",
+   "aired": "2000-7-12"
+  },
+  {
+   "num": "32",
+   "title": "Witch of Cocoyashi Village! Arlong's Female Leader!",
+   "jp": "Kokoyashi Mura no Majo! Arlong no Onna Kanbu (ココヤシ村の魔女！アーロンの女幹部)",
+   "aired": "2000-7-19"
+  },
+  {
+   "num": "33",
+   "title": "Usopp Dead?! When is Luffy Going to Make Landfall?!",
+   "jp": "Usopp Shisu? Luffy Jouriku wa Mada? (ウソップ死す！？ルフィ上陸はまだ？)",
+   "aired": "2000-7-19"
+  },
+  {
+   "num": "34",
+   "title": "Everyone's Gathered! Usopp Speaks the Truth About Nami!",
+   "jp": "Zenin Shuuketsu! Usopp ga Kataru Nami no Shinjitsu (全員集結！ウソップが語るナミの真実)",
+   "aired": "2000-7-26"
+  },
+  {
+   "num": "35",
+   "title": "Untold Past! Female Warrior Bellemere!",
+   "jp": "Himerareta Kako! Onna Senshi Bellemere! (秘められた過去！女戦士ベルメール！)",
+   "aired": "2000-8-2"
+  },
+  {
+   "num": "36",
+   "title": "Survive! Mother Bellemere and Nami's Bond!",
+   "jp": "Ikinuke! Haha Bellemere to Nami no Kizuna! (生き抜け！母ベルメールとナミの絆！)",
+   "aired": "2000-8-9"
+  },
+  {
+   "num": "37",
+   "title": "Luffy Rises! Result of the Broken Promise!",
+   "jp": "Luffy Tatsu! Uragirareta Yakusoku no Ketsumatsu! (ルフィ立つ！裏切られた約束の結末)",
+   "aired": "2000-8-16"
+  },
+  {
+   "num": "38",
+   "title": "Luffy in Big Trouble! Fishmen vs. the Luffy Pirates!",
+   "jp": "Luffy Dai Pinchi! Gyojin vs Luffy Kaizoku-dan (ルフィ大ピンチ！魚人ＶＳルフィ海賊団)",
+   "aired": "2000-8-23"
+  },
+  {
+   "num": "39",
+   "title": "Luffy Submerged! Zoro vs. Hatchan the Octopus!",
+   "jp": "Luffy Suibotsu! Zoro vs Tako no Hatchan (ルフィ水没！ゾロＶＳタコのはっちゃん)",
+   "aired": "2000-8-30"
+  },
+  {
+   "num": "40",
+   "title": "Proud Warriors! Sanji and Usopp's Fierce Battles!",
+   "jp": "Hokori Takaki Senshi! Gekitou Sanji to Usopp (誇り高き戦士！激闘サンジとウソップ)",
+   "aired": "2000-9-6"
+  },
+  {
+   "num": "41",
+   "title": "Luffy at Full Power! Nami's Determination and the Straw Hat!",
+   "jp": "Luffy Zenkai! Nami no Ketsui to Mugiwara Boushi (ルフィ全開！ナミの決意と麦わら帽子)",
+   "aired": "2000-9-13"
+  },
+  {
+   "num": "42",
+   "title": "Explosion! Fishman Arlong's Fierce Assault From the Sea!",
+   "jp": "Sakuretsu! Gyojin Arlong Umi Kara no Moukougeki! (炸裂！魚人アーロン海からの猛攻撃！)",
+   "aired": "2000-9-27"
+  },
+  {
+   "num": "43",
+   "title": "End of the Fishman Empire! Nami's My Friend!",
+   "jp": "Gyojin Teikoku no Owari! Nami wa Ore no Nakama da! (魚人帝国の終り！ナミは俺の仲間だ！)",
+   "aired": "2000-9-27"
+  },
+  {
+   "num": "44",
+   "title": "Setting Out with a Smile! Farewell, Hometown Cocoyashi Village!",
+   "jp": "Egao no Tabitachi! Saraba Kokyou Cocoyashi Mura (笑顔の旅立ち！さらば故郷ココヤシ村)",
+   "aired": "2000-10-11"
+  },
+  {
+   "num": "45",
+   "title": "Bounty! Straw Hat Luffy Becomes Known to the World!",
+   "jp": "Shoukinkubi! Mugiwara no Luffy yo ni Shirewataru (賞金首！麦わらのルフィ世に知れ渡る)",
+   "aired": "2000-10-25"
+  },
+  {
+   "num": "46",
+   "title": "Chase Straw Hat! Little Buggy's Big Adventure!",
+   "jp": "Mugiwara wo Oe! Chiisana Buggy no Dai Bouken (麦わらを追え！小さなバギーの大冒険)",
+   "aired": "2000-11-1"
+  },
+  {
+   "num": "47",
+   "title": "The Wait is Over! The Return of Captain Buggy!",
+   "jp": "Omachi Ka Ne! Aa Fukkatsu no Buggy Senchou (お待ちかね！ああ復活のバギー船長)",
+   "aired": "2000-11-8"
+  },
+  {
+   "num": "48",
+   "title": "The Town of the Beginning and the End! Landfall at Logue Town!",
+   "jp": "Hajimari to Owari no Machi: Logue Town Jouriku (始まりと終わりの町・ローグタウン上陸)",
+   "aired": "2000-11-22"
+  },
+  {
+   "num": "49",
+   "title": "Kitetsu III and Yubashiri! Zoro's New Swords and the Woman Sergeant Major!",
+   "jp": "Sandai Kitetsu to Yubashiri! Zoro no Shintou to Josouchou (三代鬼徹と雪走！ゾロの新刀と女曹長)",
+   "aired": "2000-11-22"
+  },
+  {
+   "num": "50",
+   "title": "Usopp vs. Daddy the Parent! Showdown at High!",
+   "jp": "Usopp vs Kozure no Dadi Mahiru no Kettou (ウソップＶＳ子連れのダディ真昼の決闘)",
+   "aired": "2000-11-29"
+  },
+  {
+   "num": "51",
+   "title": "Fiery Cooking Battle? Sanji vs. the Beautiful Chef!",
+   "jp": "Hono no Ryouri Battle? Sanji vs Bijin Chef (炎の料理バトル？サンジＶＳ美人シェフ)",
+   "aired": "2000-12-6"
+  },
+  {
+   "num": "52",
+   "title": "Buggy's Revenge! The Man Who Smiles On the Execution Platform!",
+   "jp": "Buggy no Revenge! Shokeidai de Warau Otoko! (バギーのリベンジ！処刑台で笑う男！)",
+   "aired": "2000-12-13"
+  },
+  {
+   "num": "53",
+   "title": "The Legend Has Started! Head for the Grand Line!",
+   "jp": "Densetsu wa Hajimatta! Mezase Idai Naru Kouro (伝説は始まった！目指せ偉大なる航路)",
+   "aired": "2001-1-10"
+  },
+  {
+   "num": "54",
+   "title": "Precursor to a New Adventure! Apis, a Mysterious Girl!",
+   "jp": "Arata Naru Bouken no Yokan! Nazo no Shoujo Apis (新たなる冒険の予感！謎の少女アピス)",
+   "aired": "2001-1-17"
+  },
+  {
+   "num": "55",
+   "title": "Miraculous Creature! Apis' Secret and the Legendary Island!",
+   "jp": "Kiseki no Ikimono! Apis no Himitsu to Densetsu no Shima (奇跡の生物！アピスの秘密と伝説の島)",
+   "aired": "2001-1-24"
+  },
+  {
+   "num": "56",
+   "title": "Eric Attacks! Great Escape from Warship Island!",
+   "jp": "Eric Shutsugeki! Gunkanjima Kara no Dai Dasshutsu! (エリック出撃！軍艦島からの大脱出！)",
+   "aired": "2001-1-31"
+  },
+  {
+   "num": "57",
+   "title": "A Solitary Island in the Distant Sea! The Legendary Lost Island!",
+   "jp": "Zekkai no Kotou! Densetsu no Lost Island (絶海の孤島！伝説のロストアイランド)",
+   "aired": "2001-2-7"
+  },
+  {
+   "num": "58",
+   "title": "Showdown in the Ruins! Tense Zoro vs. Eric!",
+   "jp": "Haikyou no Kettou! Kinpaku no Zoro vs Eric! (廃虚の決闘！緊迫のゾロＶＳエリック)",
+   "aired": "2001-2-21"
+  },
+  {
+   "num": "59",
+   "title": "Luffy, Completely Surrounded! Commodore Nelson's Secret Strategy!",
+   "jp": "Luffy Kanzen Houi! Teitoku Nelson no Hissaku (ルフィ完全包囲！提督ネルソンの秘策)",
+   "aired": "2001-2-21"
+  },
+  {
+   "num": "60",
+   "title": "Through the Sky They Soar! The 1000 Year Legend Lives Again!",
+   "jp": "Ousora wo Mau Mono! Yomigaeru Sennen no Densetsu! (大空を舞うもの！甦る千年の伝説)",
+   "aired": "2001-2-28"
+  },
+  {
+   "num": "61",
+   "title": "An Angry Showdown! Cross the Red Line!",
+   "jp": "Ikari no Ketchaku! Akai Dairiku wo Norikoero! (怒りの決着！赤い大陸を乗り越えろ！)",
+   "aired": "2001-3-7"
+  },
+  {
+   "num": "62",
+   "title": "The First Line of Defense? The Giant Whale Laboon Appears!",
+   "jp": "Sasho no Toride? Kyodai Kujira Laboon Arawareru (最初の砦？巨大クジラ・ラブーン現る)",
+   "aired": "2001-3-21"
+  },
+  {
+   "num": "63",
+   "title": "A Promise Between Men! Luffy and the Whale Vow to Meet Again!",
+   "jp": "Otoko no Yakusoku! Luffy to Kujira Saikai no Chikai (男の約束！ルフィとクジラ再会の誓い)",
+   "aired": "2001-3-21"
+  },
+  {
+   "num": "64",
+   "title": "A Town That Welcomes Pirates? Setting Foot on Whiskey Peak!",
+   "jp": "Kaizoku Kangei no Machi? Whisky Jouriku (海賊歓迎の町？ウイスキーピーク上陸)",
+   "aired": "2001-4-15"
+  },
+  {
+   "num": "65",
+   "title": "Explosion! The Three Swords Style! Zoro vs. Baroque Works!",
+   "jp": "Sakuretsu Santouryuu! Zoro vs Baroque Works (炸裂三刀流！ゾロＶＳバロックワークス)",
+   "aired": "2001-4-15"
+  },
+  {
+   "num": "66",
+   "title": "All Out Battle! Luffy vs. Zoro, Mysterious Grand Duel!",
+   "jp": "Shinken Shoubu! Luffy vs Zoro Nazo no Dai Kettou (真剣勝負！ルフィＶＳゾロ謎の大決闘！)",
+   "aired": "2001-4-22"
+  },
+  {
+   "num": "67",
+   "title": "Deliver Princess Vivi! The Luffy Pirates Set Sail!",
+   "jp": "Oujo Vivi wo Todokero! Luffy Kaizoku Dan Shukkou (王女ビビを届けろ！ルフィ海賊団出航)",
+   "aired": "2001-4-29"
+  },
+  {
+   "num": "68",
+   "title": "Try Hard, Coby! Coby and Helmeppo's Struggles in the Marines!",
+   "jp": "Ganbare Coby! Coby-Meppo Kaigun Funtouki (頑張れコビー！コビメッポ海軍奮闘記)",
+   "aired": "2001-5-13"
+  },
+  {
+   "num": "69",
+   "title": "Coby and Helmeppo's Resolve! Vice-Admiral Garp's Parental Affection!",
+   "jp": "Coby-Meppo no Ketsui! Garp Chuushou no Oyagokoro (コビメッポの決意！ガープ中将の親心)",
+   "aired": "2001-5-20"
+  },
+  {
+   "num": "70",
+   "title": "An Ancient Island! The Shadow Hiding in Little Garden!",
+   "jp": "Taiko no Shima! Little Garden ni Hisomu Kage! (太古の島！リトルガーデンに潜む影！)",
+   "aired": "2001-5-27"
+  },
+  {
+   "num": "71",
+   "title": "Huge Duel! The Giants Dorry and Brogy!",
+   "jp": "Dekkai Kettou! Kyojin Dorry to Brogy (でっかい決闘！巨人ドリーとブロギー)",
+   "aired": "2001-6-3"
+  },
+  {
+   "num": "72",
+   "title": "Luffy Gets Angry! A Dirty Trick Violates the Sacred Duel!",
+   "jp": "Luffy Okoru! Seinaru Kettou ni Hiretsu na Wana (ルフィ怒る！聖なる決闘に卑劣な罠)",
+   "aired": "2001-6-17"
+  },
+  {
+   "num": "73",
+   "title": "Broggy's Bitter Tears of Victory! The Conclusion of Elbaf!",
+   "jp": "Broggy Shouri no Goukyuu! Elbaf no Ketchaku! (ブロギー勝利の号泣！エルバフの決着)",
+   "aired": "2001-6-24"
+  },
+  {
+   "num": "74",
+   "title": "The Devilish Candle! Tears of Regret and Tears of Anger!",
+   "jp": "Ma no Candle! Munen no Namida to Okari no Namida (魔のキャンドル！無念の涙と怒りの涙)",
+   "aired": "2001-7-15"
+  },
+  {
+   "num": "75",
+   "title": "A Hex on Luffy! Colors Trap!",
+   "jp": "Luffy wo Osou Maryoku! Colors Trap! (ルフィを襲う魔力！カラーズトラップ)",
+   "aired": "2001-8-12"
+  },
+  {
+   "num": "76",
+   "title": "Time to Fight Back! Usopp's Quick Thinking and Fire Star!",
+   "jp": "Iza Hangeki! Usopp no Kiten to Kaenboshi! (いざ反撃！ウソップの機転と火炎星！)",
+   "aired": "2001-8-19"
+  },
+  {
+   "num": "77",
+   "title": "Farewell Giant Island! Head for Alabasta!",
+   "jp": "Saraba Kyojin no Shima! Alabasta wo Mezase (さらば巨人の島！アラバスタを目指せ)",
+   "aired": "2001-8-19"
+  },
+  {
+   "num": "78",
+   "title": "Nami's Sick? Beyond the Snow Falling on the Sea!",
+   "jp": "Nami ga Byouki? Umi ni Furu Yuki no Mukou ni! (ナミが病気？海に降る雪の向こうに！)",
+   "aired": "2001-8-26"
+  },
+  {
+   "num": "79",
+   "title": "A Raid! The Bliking and Blik Wapol!",
+   "jp": "Kishuu! Bliking Gou to Blik no Wapol (奇襲！ブリキング号とブリキのワポル)",
+   "aired": "2001-9-2"
+  },
+  {
+   "num": "80",
+   "title": "An Island without Doctors? Adventure in a Nameless Land!",
+   "jp": "Isha no Inai Shima? Na mo Naki Kuni no Bouken (医者のいない島？名も無き国の冒険！)",
+   "aired": "2001-9-9"
+  },
+  {
+   "num": "81",
+   "title": "Are You Happy? The Doctor Called Witch!",
+   "jp": "Happy Kai? Majo to Yobareta Isha! (ハッピーかい？魔女と呼ばれた医者！)",
+   "aired": "2001-9-16"
+  },
+  {
+   "num": "82",
+   "title": "Dalton's Resolve! Wapol's Corps Lands on the Island!",
+   "jp": "Dalton no Kakugo! Wapol Gundan Shima ni Jouriku (ドルトンの覚悟！ワポル軍団島に上陸)",
+   "aired": "2001-10-7"
+  },
+  {
+   "num": "83",
+   "title": "The Island Where Snow Lives! Climb the Drum Rockies!",
+   "jp": "Yuki no Sumi Shima! Drum Rockies wo Nobore! (雪の住む島！ドラムロッキーを登れ！)",
+   "aired": "2001-10-7"
+  },
+  {
+   "num": "84",
+   "title": "Blue-nosed Reindeer! Chopper's Secret!",
+   "jp": "Tonakai wa Aoppana! Chopper no Himitsu! (トナカイは青っ鼻！チョッパーの秘密)",
+   "aired": "2001-10-21"
+  },
+  {
+   "num": "85",
+   "title": "An Outcast's Dream! Hiluluk the Quack!",
+   "jp": "Hamidashimono no Yume! Yabu Isha Hiluluk! (はみだし者の夢！やぶ医者ヒルルク！)",
+   "aired": "2001-10-28"
+  },
+  {
+   "num": "86",
+   "title": "Hiluluk's Cherry Blossoms and the Will that Gets Carried On!",
+   "jp": "Hiluluk no Sakura to Uketsugare Yuku Ishi! (ヒルルクの桜と受け継がれゆく意志！)",
+   "aired": "2001-11-4"
+  },
+  {
+   "num": "87",
+   "title": "Fight Wapol's Crew! The Power of the Munch Munch Fruit!",
+   "jp": "VS Wapol Gundan! Bakubaku no mi no Nouryoku! (ＶＳワポル軍団！バクバクの実の能力！)",
+   "aired": "2001-11-11"
+  },
+  {
+   "num": "88",
+   "title": "Zoan-type Devil Fruit! Chopper's Seven-form Transformation!",
+   "jp": "Zoan Kei Akuma no mi! Chopper Shichidan Hengei (動物系悪魔の実！チョッパー七段変形)",
+   "aired": "2001-11-18"
+  },
+  {
+   "num": "89",
+   "title": "When the Kingdom's Rule Ends! The Flag of Faith Flies Forever!",
+   "jp": "Oukoku no Shihai Owaru Toki! Shinnen no Hata wa Eien ni (王国の支配終る時！信念の旗は永遠に)",
+   "aired": "2001-11-25"
+  },
+  {
+   "num": "90",
+   "title": "Hiluluk's Cherry Blossoms! Miracle in the Drum Rockies!",
+   "jp": "Hiluluk no Sakura! Drum Rockies no Kiseki (ヒルルクの桜！ドラムロッキーの奇跡)",
+   "aired": "2001-12-2"
+  },
+  {
+   "num": "91",
+   "title": "Goodbye Drum Island! I'm Going Out to Sea!",
+   "jp": "Sayounara Drum-tou! Boku wa Umi e Deru! (さようならドラム島！僕は海へ出る！)",
+   "aired": "2001-12-9"
+  },
+  {
+   "num": "92",
+   "title": "Alabasta's Hero and a Ballerina on the Ship!",
+   "jp": "Alabasta no Eiyuu to Senjou no Ballerina (アラバスタの英雄と船上のバレリーナ)",
+   "aired": "2001-12-9"
+  },
+  {
+   "num": "93",
+   "title": "Off to the Desert Kingdom! The Rain-Summing Powder and the Rebel Army!",
+   "jp": "Iza Sabaku no Kuni e! Ame wo Yobu Kona to Hanrangun (いざ砂漠の国へ！雨を呼ぶ粉と反乱軍)",
+   "aired": "2001-12-16"
+  },
+  {
+   "num": "94",
+   "title": "The Reunion of Heroes! His Name is Fire Fist Ace!",
+   "jp": "Gouketsutachi no Saikai! Yatsu no na wa Hiken no Ace (豪傑達の再会！奴の名は火拳のエース)",
+   "aired": "2001-12-23"
+  },
+  {
+   "num": "95",
+   "title": "Ace and Luffy! Hot Emotions and Brotherly Bonds!",
+   "jp": "Ace to Luffy! Atsuki Omoi to Kyoudai no Kizuna (エースとルフィ！熱き想いと兄弟の絆)",
+   "aired": "2002-1-6"
+  },
+  {
+   "num": "96",
+   "title": "Erumalu, the City of Green and the Kung Fu Dugongs!",
+   "jp": "Midori no Machi Erumalu to Kung fu Jugon! (緑の町エルマルとクンフージュゴン！)",
+   "aired": "2002-1-13"
+  },
+  {
+   "num": "97",
+   "title": "Adventure in the Country of Sand! The Monsters that Live in the Scorching Land!",
+   "jp": "Suna no Kuni no Bouken! Ennetsu no Daichi ni Sugomu Mamono (砂の国の冒険！炎熱の大地に棲む魔物)",
+   "aired": "2002-1-20"
+  },
+  {
+   "num": "98",
+   "title": "Enter the Desert Pirates! The Men Who Live Freely!",
+   "jp": "Sabaku no Kaizokudan Toujou! Jiyuu ni Ikiru Otokotachi (砂漠の海賊団登場！自由に生きる男達)",
+   "aired": "2002-1-27"
+  },
+  {
+   "num": "99",
+   "title": "False Fortitude! Camu, Rebel Soldier at Heart!",
+   "jp": "Nisemono no Iji! Kokoro no Hanrangun Kamyu! (ニセモノの意地！心の反乱軍カミュ！)",
+   "aired": "2002-2-3"
+  },
+  {
+   "num": "100",
+   "title": "Rebel Warrior Kohza! The Dream Vowed to Vivi!",
+   "jp": "Hanrangun Senshi Kohza! Vivi ni Chikatta Yume! (反乱軍戦士コーザ！ビビに誓った夢！)",
+   "aired": "2002-2-10"
+  }
+ ]
+}

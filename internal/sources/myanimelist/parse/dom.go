@@ -12,7 +12,9 @@ import (
 // FindText is the textContent of the first element matching sel, or "" when
 // none does: the Node scraper's ClusterManager.pageFindOne(page, sel,
 // 'textContent').
-func FindText(s interface{ Find(string) *goquery.Selection }, sel string) string {
+func FindText(s interface {
+	Find(string) *goquery.Selection
+}, sel string) string {
 	m := s.Find(sel).First()
 	if m.Length() == 0 {
 		return ""
@@ -21,13 +23,17 @@ func FindText(s interface{ Find(string) *goquery.Selection }, sel string) string
 }
 
 // FindAttr is an attribute of the first element matching sel, or "".
-func FindAttr(s interface{ Find(string) *goquery.Selection }, sel, attr string) string {
+func FindAttr(s interface {
+	Find(string) *goquery.Selection
+}, sel, attr string) string {
 	v, _ := s.Find(sel).First().Attr(attr)
 	return v
 }
 
 // Exists says whether anything matches sel.
-func Exists(s interface{ Find(string) *goquery.Selection }, sel string) bool {
+func Exists(s interface {
+	Find(string) *goquery.Selection
+}, sel string) bool {
 	return s.Find(sel).Length() > 0
 }
 
@@ -50,7 +56,9 @@ func InnerText(s *goquery.Selection) string {
 	walk = func(n *html.Node) {
 		switch n.Type {
 		case html.TextNode:
-			b.WriteString(n.Data)
+			// Source newlines are whitespace to the browser; only <br> and
+			// block boundaries break lines.
+			b.WriteString(strings.NewReplacer("\r\n", " ", "\n", " ", "\r", " ").Replace(n.Data))
 			return
 		case html.ElementNode:
 			switch n.Data {

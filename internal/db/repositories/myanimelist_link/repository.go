@@ -1,0 +1,152 @@
+package myanimelist_link
+
+import (
+	"context"
+	"fmt"
+	"time"
+
+	"github.com/weeb-vip/anime-scraper-go/internal/db"
+	"github.com/weeb-vip/anime-scraper-go/internal/db/rowsql"
+)
+
+const table = "myanimelist_link"
+
+type MyanimelistLinkRepository struct {
+	db *db.DB
+}
+
+func NewMyanimelistLinkRepository(database *db.DB) Repository {
+	return &MyanimelistLinkRepository{db: database}
+}
+
+func (r *MyanimelistLinkRepository) FindByLink(ctx context.Context, link string) (*MyanimelistLink, error) {
+	var l MyanimelistLink
+	err := r.db.DB.WithContext(ctx).Where("link = ?", link).Take(&l).Error
+	if missing, err := rowsql.NotFound(err); missing || err != nil {
+		return nil, err
+	}
+	return &l, nil
+}
+
+// ResolveByLink is Node's `found.recordId ?? found.animeId`, then null when
+// that is empty: record_id wins whenever it is not NULL, even if it is ”.
+func (r *MyanimelistLinkRepository) ResolveByLink(ctx context.Context, link string) (*Resolved, error) {
+	found, err := r.FindByLink(ctx, link)
+	if err != nil || found == nil {
+		return nil, err
+	}
+	var id string
+	if found.RecordID != nil {
+		id = *found.RecordID
+	} else if found.AnimeID != nil {
+		id = *found.AnimeID
+	}
+	if id == "" {
+		return nil, nil
+	}
+	return &Resolved{Type: found.Type, RecordID: id}, nil
+}
+
+func (r *MyanimelistLinkRepository) FindAllByType(ctx context.Context, t RecordType) ([]MyanimelistLink, error) {
+	var out []MyanimelistLink
+	err := r.db.DB.WithContext(ctx).Where("type = ?", string(t)).Find(&out).Error
+	return out, err
+}
+
+// FindNewAnime is getAllNewAnime: anime links whose created_at is between
+// now-days and now (days at least 1). created_at is a timestamp without time
+// zone; Node compared it with UTC ISO strings, so the bounds are UTC here.
+func (r *MyanimelistLinkRepository) FindNewAnime(ctx context.Context, days int) ([]MyanimelistLink, error) {
+	if days < 1 {
+		days = 1
+	}
+	now := time.Now().UTC()
+	since := now.AddDate(0, 0, -days)
+	layout := "2006-01-02T15:04:05.000Z"
+	var out []MyanimelistLink
+	err := r.db.DB.WithContext(ctx).
+		Where("type = ? AND created_at BETWEEN ? AND ?", string(RecordAnime), since.Format(layout), now.Format(layout)).
+		Find(&out).Error
+	return out, err
+}
+
+// AnimeLinksForYear is getAnimeLinksForYear's SQL verbatim.
+func (r *MyanimelistLinkRepository) AnimeLinksForYear(ctx context.Context, year int) ([]string, error) {
+	start := fmt.Sprintf("%d-01-01T00:00:00Z", year)
+	nextYear := fmt.Sprintf("%d-01-01T00:00:00Z", year+1)
+
+	var out []string
+	err := r.db.DB.WithContext(ctx).Raw(`
+      SELECT l.link
+      FROM myanimelist_link l
+      -- anime.id is uuid, the link's columns are varchar, so one side has to
+      -- be cast. Casting the uuid to text rather than the text to uuid: a
+      -- record_id that is not a well-formed uuid then simply fails to match,
+      -- where ::uuid would abort the whole query on the first bad row.
+      JOIN anime a ON a.id::text = COALESCE(l.record_id, l.anime_id)
+      WHERE l.type = @type
+        AND a.start_date IS NOT NULL
+        AND a.start_date < @next_year
+        AND (
+          a.start_date >= @start
+          OR a.end_date >= @start
+          OR (a.end_date IS NULL AND a.status = 'Currently Airing')
+        )
+      ORDER BY a.start_date, l.id
+      `, map[string]any{"type": string(RecordAnime), "start": start, "next_year": nextYear}).Scan(&out).Error
+	if out == nil {
+		out = []string{}
+	}
+	return out, err
+}
+
+// Upsert ports MyanimelistlinkRepository.upsert: falsy fields dropped,
+// anime_id mirrored into record_id, matched on the link and then on
+// name+type. A field missing from the body matched nothing in Node (`= NULL`),
+// so a lookup on it is skipped here.
+func (r *MyanimelistLinkRepository) Upsert(ctx context.Context, in UpsertInput) (*MyanimelistLink, error) {
+	clean := map[string]any{}
+	for col, v := range map[string]string{
+		"type": string(in.Type), "name": in.Name, "link": in.Link,
+		"anime_id": in.AnimeID, "record_id": in.RecordID,
+	} {
+		if v != "" {
+			clean[col] = v
+		}
+	}
+	if in.AnimeID != "" && in.RecordID == "" {
+		clean["record_id"] = in.AnimeID
+	}
+
+	tx := r.db.DB.WithContext(ctx)
+	var found MyanimelistLink
+	hit := false
+	if in.Link != "" {
+		err := tx.Where("link = ?", in.Link).Take(&found).Error
+		if missing, err := rowsql.NotFound(err); err != nil {
+			return nil, err
+		} else {
+			hit = !missing
+		}
+	}
+	if !hit && in.Name != "" && in.Type != "" {
+		err := tx.Where("name = ? AND type = ?", in.Name, string(in.Type)).Take(&found).Error
+		if missing, err := rowsql.NotFound(err); err != nil {
+			return nil, err
+		} else {
+			hit = !missing
+		}
+	}
+
+	var out MyanimelistLink
+	if hit {
+		if _, err := rowsql.Update(ctx, r.db.DB, table, clean, true, &out, "id = ?", found.ID); err != nil {
+			return nil, err
+		}
+		return &out, nil
+	}
+	if err := rowsql.Insert(ctx, r.db.DB, table, clean, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}

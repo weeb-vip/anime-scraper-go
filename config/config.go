@@ -10,11 +10,11 @@ import (
 )
 
 type Config struct {
-	AppConfig     AppConfig
-	DBConfig      DBConfig
+	AppConfig      AppConfig
+	DBConfig       DBConfig
 	ProgressConfig ProgressConfig
-	BrowserConfig BrowserConfig
-	FetchConfig   FetchConfig
+	BrowserConfig  BrowserConfig
+	FetchConfig    FetchConfig
 }
 
 type AppConfig struct {
