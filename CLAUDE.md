@@ -27,6 +27,7 @@ anime-scraper scrape new --csite myanimelist --climit 1 --cheadless   # "just ad
 anime-scraper scrape -s myanimelist -n -d 7 -h -l 1      # scrape anime pages (new ones)
 anime-scraper scrape -s myanimelist -f urls.json -e exclude.txt
 anime-scraper scrape manga --headless                    # every recorded manga link
+anime-scraper scrape manga --headless -D main <url>...   # manga metadata only (no characters crawl)
 anime-scraper seasonal -s SUMMER_2025 -h -l 1 -D main,episodes
 anime-scraper year current -h -l 1
 anime-scraper items -h -l 1 <url-or-json>...             # admin-panel retry

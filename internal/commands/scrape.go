@@ -5,6 +5,7 @@ import (
 
 	"github.com/spf13/cobra"
 	"github.com/weeb-vip/anime-scraper-go/internal/scraper"
+	"github.com/weeb-vip/anime-scraper-go/internal/sources/myanimelist"
 )
 
 // scrape [-s site] [-l limit] [-f file] [-e exclude-file] [-h] [-n] [-d days] [-D data]
@@ -120,12 +121,12 @@ func newScrapeNewCmd() *cobra.Command {
 	return cmd
 }
 
-// scrape manga [urls...] [--file f] [--site myanimelist] [--limit N] [--headless]
+// scrape manga [urls...] [--file f] [--site myanimelist] [--limit N] [--headless] [-D data]
 func newScrapeMangaCmd() *cobra.Command {
 	var (
-		site, file string
-		limit      int
-		headless   bool
+		site, file, data string
+		limit            int
+		headless         bool
 	)
 	cmd := &cobra.Command{
 		Use:   "manga [urls...]",
@@ -137,6 +138,11 @@ func newScrapeMangaCmd() *cobra.Command {
 			}
 			defer a.Close()
 			ctx := cmd.Context()
+
+			dataTypes := mangaDataTypes(ctx, a, parseData(a, data))
+			if len(dataTypes) > 0 {
+				a.log.Info(ctx, "Scraping only: %s (+ main)", joinComma(dataTypes))
+			}
 
 			urls := args
 			if file != "" {
@@ -151,7 +157,11 @@ func newScrapeMangaCmd() *cobra.Command {
 				a.log.Error(ctx, "Site %s has no manga pages to scrape", site)
 				return nil
 			}
-			return a.scraper.ScrapeMyAnimeListManga(ctx, scraper.RunOptions{Concurrency: defaultLimit(limit, 5), Headless: headless}, urls)
+			return a.scraper.ScrapeMyAnimeListManga(ctx, scraper.RunOptions{
+				Concurrency: defaultLimit(limit, 5),
+				Headless:    headless,
+				DataTypes:   dataTypes,
+			}, urls)
 		},
 	}
 	f := cmd.Flags()
@@ -159,7 +169,31 @@ func newScrapeMangaCmd() *cobra.Command {
 	f.StringVar(&site, "site", "", "What site to scrape (only myanimelist)")
 	f.IntVar(&limit, "limit", 0, "How many pages to scrape concurrently")
 	f.BoolVar(&headless, "headless", false, "Run headless")
+	f.StringVarP(&data, "data", "D", "",
+		"Comma-separated data to scrape: main, characters. 'main' (metadata) is always scraped; --data main skips the characters crawl. Defaults to all. 'episodes' is accepted and ignored (manga have none)")
 	return cmd
+}
+
+// mangaDataTypes drops "episodes" from a manga run's --data: manga pages have
+// no episode crawl, so it is accepted (scraper-api and the anime commands
+// share the value list) but means nothing. Only "episodes" given is the same
+// as "main": metadata only, not "everything".
+func mangaDataTypes(ctx context.Context, a *app, types []string) []string {
+	if len(types) == 0 {
+		return nil
+	}
+	out := make([]string, 0, len(types))
+	for _, t := range types {
+		if t == myanimelist.DataEpisodes {
+			a.log.Info(ctx, "Ignoring --data episodes: manga have no episodes")
+			continue
+		}
+		out = append(out, t)
+	}
+	if len(out) == 0 {
+		out = append(out, myanimelist.DataMain)
+	}
+	return out
 }
 
 func defaultLimit(v, def int) int {

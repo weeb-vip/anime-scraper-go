@@ -155,6 +155,44 @@ func TestScraperAPITriggerCommandLines(t *testing.T) {
 	assert.Equal(t, "voice_actor", calls[0].specs[1].Data.Type())
 }
 
+func TestScrapeMangaDataTypes(t *testing.T) {
+	berserk := "https://myanimelist.net/manga/2/Berserk"
+
+	// No --data: everything, as before (the manga_characters crawl included).
+	calls, _, code := run(t, "scrape", "manga", "--headless", "--limit", "1", berserk)
+	require.Equal(t, 0, code)
+	require.Len(t, calls, 1)
+	assert.Equal(t, scraper.RunOptions{Concurrency: 1, Headless: true}, calls[0].opts)
+
+	// What scraper-api sends for "metadata only".
+	calls, logs, _ := run(t, "scrape", "manga", "--headless", "--limit", "1", "--data", "main", berserk)
+	require.Len(t, calls, 1)
+	assert.Equal(t, scraper.RunOptions{Concurrency: 1, Headless: true, DataTypes: []string{"main"}}, calls[0].opts)
+	assert.Equal(t, []string{berserk}, calls[0].urls)
+	assert.Contains(t, logs, "Scraping only: main (+ main)")
+
+	calls, _, _ = run(t, "scrape", "manga", "-D", "main,characters")
+	require.Len(t, calls, 1)
+	assert.Equal(t, []string{"main", "characters"}, calls[0].opts.DataTypes)
+
+	// episodes means nothing for manga: dropped, not an error.
+	calls, logs, _ = run(t, "scrape", "manga", "-D", "characters,episodes")
+	require.Len(t, calls, 1)
+	assert.Equal(t, []string{"characters"}, calls[0].opts.DataTypes)
+	assert.Contains(t, logs, "Ignoring --data episodes: manga have no episodes")
+
+	// Only episodes is metadata only, not "everything".
+	calls, _, _ = run(t, "scrape", "manga", "-D", "episodes")
+	require.Len(t, calls, 1)
+	assert.Equal(t, []string{"main"}, calls[0].opts.DataTypes)
+
+	// Unknown values warn, as on the anime commands.
+	calls, logs, _ = run(t, "scrape", "manga", "-D", "main,bogus")
+	require.Len(t, calls, 1)
+	assert.Equal(t, []string{"main"}, calls[0].opts.DataTypes)
+	assert.Contains(t, logs, "Ignoring unknown --data values: bogus")
+}
+
 func TestShortFlagsAndDefaults(t *testing.T) {
 	// -h is headless, not help; -l defaults to 5 for scrape and 50 for seasonal.
 	calls, _, _ := run(t, "scrape", "-s", "myanimelist", "-h")
