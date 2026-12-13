@@ -197,6 +197,10 @@ func (s *AnimeService) UpdateFields(ctx context.Context, id string, cols map[str
 	return s.Anime.UpdateColumns(ctx, id, cols)
 }
 
+func (s *AnimeService) WithGenresAfter(ctx context.Context, afterID string, limit int) ([]animerepo.Anime, error) {
+	return s.Anime.WithGenresAfter(ctx, afterID, limit)
+}
+
 func (s *AnimeService) Duplicates(ctx context.Context) ([]animerepo.Anime, error) {
 	return s.Anime.Duplicates(ctx)
 }

@@ -1,19 +1,2733 @@
 # The starting tag list: one canonical tag per entry, with every source's
-# spelling of it. Key formats per source: internal/taxonomy/key.go.
-# Loaded at start-up for tags and aliases not yet in the database; the admin
-# panel's Tags page is the place to change them after that.
+# spelling of it. Loaded at start-up for tags and aliases not yet in the
+# database; the admin panel's Tags page is the place to change them after that.
+#
+# Structure
+#   tags[].slug       stable lowercase kebab-case English id; never rename.
+#   tags[].category   genre | theme | demographic | setting | content | format
+#   tags[].adult      true for sexual content (hidden from SFW views, still a
+#                     normal tag). Ecchi, Nudity, Gore are content but not adult.
+#   tags[].parent     optional broader tag (another slug); used sparingly.
+#   tags[].aliases    source -> source keys (formats: internal/taxonomy/key.go):
+#                       myanimelist "anime:<id>" / "manga:<id>" (MAL numbers
+#                                   anime and manga separately; both listed)
+#                       anilist     "genre:<lowercased name>" / "tag:<id>"
+#                       mangadex    "tag:<uuid>"
+#   ignore[]          source terms that are deliberately not tags (with why).
+#   Every term in sources/ (MAL genre pages, AniList GenreCollection and
+#   MediaTagCollection, MangaDex /manga/tag, fetched 2026-12-13) appears exactly
+#   once, in tags or in ignore; seed_test.go checks this.
+#
+# Top level: MAL's Genres, Explicit Genres, Themes and Demographics. MAL genres
+# are `genre`; its explicit genres plus warning-type tags are `content`; its
+# themes are `theme`, except Historical, School, Space, Urban Fantasy and
+# Workplace, which are `setting`. AniList and MangaDex terms map onto those
+# where the concept is the same, otherwise they become their own tag.
+#
+# AniList category -> ours
+#   Theme-* (all)                 theme  (Gore -> content, merged with MAL Gore)
+#   Cast-Main Cast, Cast-Traits   theme  (Nudity -> content)
+#   Setting-Scene/Time/Universe   setting
+#   Demographic                   demographic
+#   Sexual Content                content, adult: true (AniList isAdult)
+#   Technical                     format (Non-fiction -> genre)
+#   adult follows AniList's isAdult (all Sexual Content, plus Omegaverse).
+# MangaDex group -> ours: genre/theme -> mapped as above; content -> content;
+# format -> format or ignore (edition attributes).
+#
+# Descriptions are our own words, written for top-level genres only.
 tags:
+
+  # --- MAL genres ---
   - slug: action
-    name: Action
+    name: "Action"
     category: genre
+    description: "Fights, chases and physical conflict drive the story."
     aliases:
       myanimelist: ["anime:1", "manga:1"]
       anilist: ["genre:action"]
-  - slug: hentai
-    name: Hentai
+      mangadex: ["tag:391b0423-d847-456f-aff0-8b0cfc03066b"]
+  - slug: adventure
+    name: "Adventure"
+    category: genre
+    description: "A journey into the unknown, usually far from home."
+    aliases:
+      myanimelist: ["anime:2", "manga:2"]
+      anilist: ["genre:adventure"]
+      mangadex: ["tag:87cc87cd-a395-47af-b27a-93258283bbc6"]
+  - slug: avant-garde
+    name: "Avant Garde"
+    category: genre
+    description: "Experimental work that breaks with usual storytelling or visual conventions."
+    aliases:
+      myanimelist: ["anime:5", "manga:5"]
+  - slug: boys-love
+    name: "Boys' Love"
+    category: genre
+    description: "Romance between men."
+    aliases:
+      myanimelist: ["anime:28", "manga:28"]
+      anilist: ["tag:75"]
+      mangadex: ["tag:5920b825-4181-4a17-beeb-9918b0ff7a30"]
+  - slug: comedy
+    name: "Comedy"
+    category: genre
+    description: "Made mainly to be funny."
+    aliases:
+      myanimelist: ["anime:4", "manga:4"]
+      anilist: ["genre:comedy"]
+      mangadex: ["tag:4d32cc48-9f00-4cca-9b5a-a839f0764984"]
+  - slug: drama
+    name: "Drama"
+    category: genre
+    description: "Serious, emotional stories about characters and their conflicts."
+    aliases:
+      myanimelist: ["anime:8", "manga:8"]
+      anilist: ["genre:drama"]
+      mangadex: ["tag:b9af3a63-f058-46de-a9a0-e0c13906197a"]
+  - slug: fantasy
+    name: "Fantasy"
+    category: genre
+    description: "Magic, mythical creatures or invented worlds."
+    aliases:
+      myanimelist: ["anime:10", "manga:10"]
+      anilist: ["genre:fantasy"]
+      mangadex: ["tag:cdc58593-87dd-415e-bbc0-2ec27bf404cc"]
+  - slug: girls-love
+    name: "Girls' Love"
+    category: genre
+    description: "Romance between women."
+    aliases:
+      myanimelist: ["anime:26", "manga:26"]
+      anilist: ["tag:76"]
+      mangadex: ["tag:a3c67850-4684-404e-9b7f-c69850ee5da6"]
+  - slug: gourmet
+    name: "Gourmet"
+    category: genre
+    description: "Food, cooking and eating are at the centre of the story."
+    aliases:
+      myanimelist: ["anime:47", "manga:47"]
+      anilist: ["tag:142"]
+      mangadex: ["tag:ea2bc92d-1c26-4930-9b7c-d5c0dc1b6869"]
+  - slug: horror
+    name: "Horror"
+    category: genre
+    description: "Meant to frighten or disturb."
+    aliases:
+      myanimelist: ["anime:14", "manga:14"]
+      anilist: ["genre:horror"]
+      mangadex: ["tag:cdad7e68-1419-41dd-bdce-27753074a640"]
+  - slug: mystery
+    name: "Mystery"
+    category: genre
+    description: "A puzzle or crime the characters, and the audience, try to solve."
+    aliases:
+      myanimelist: ["anime:7", "manga:7"]
+      anilist: ["genre:mystery"]
+      mangadex: ["tag:ee968100-4191-4968-93d3-f82d72be7e46"]
+  - slug: romance
+    name: "Romance"
+    category: genre
+    description: "Love and relationships are the main thread."
+    aliases:
+      myanimelist: ["anime:22", "manga:22"]
+      anilist: ["genre:romance"]
+      mangadex: ["tag:423e2eae-a7a2-4a8b-ac03-a8351462d71d"]
+  - slug: science-fiction
+    name: "Science Fiction"
+    category: genre
+    description: "Speculative science and technology shape the world or the plot."
+    aliases:
+      myanimelist: ["anime:24", "manga:24"]
+      anilist: ["genre:sci-fi"]
+      mangadex: ["tag:256c8bd9-4904-4360-bf4f-508a76d67183"]
+  - slug: slice-of-life
+    name: "Slice of Life"
+    category: genre
+    description: "Everyday life, with little overarching plot."
+    aliases:
+      myanimelist: ["anime:36", "manga:36"]
+      anilist: ["genre:slice of life"]
+      mangadex: ["tag:e5301a23-ebd9-49dd-a0cb-2add944c7fe9"]
+  - slug: sports
+    name: "Sports"
+    category: genre
+    description: "Athletes, teams and competition."
+    aliases:
+      myanimelist: ["anime:30", "manga:30"]
+      anilist: ["genre:sports"]
+      mangadex: ["tag:69964a64-2f90-4d33-beeb-f3ed2875eb4c"]
+  - slug: supernatural
+    name: "Supernatural"
+    category: genre
+    description: "Ghosts, spirits and powers beyond the natural world, in an otherwise ordinary setting."
+    aliases:
+      myanimelist: ["anime:37", "manga:37"]
+      anilist: ["genre:supernatural"]
+      mangadex: ["tag:eabc5b4c-6aff-42f3-b657-3e90cbd00b75"]
+  - slug: suspense
+    name: "Suspense"
+    category: genre
+    description: "Tension and danger keep the audience on edge; thrillers."
+    aliases:
+      myanimelist: ["anime:41", "manga:45"]
+      anilist: ["genre:thriller"]
+      mangadex: ["tag:07251805-a27e-4d59-b488-f0bfbec15168"]
+
+  # --- Explicit and content tags ---
+  - slug: ecchi
+    name: "Ecchi"
+    category: content
+    description: "Sexual humour and fan service without explicit sex."
+    aliases:
+      myanimelist: ["anime:9", "manga:9"]
+      anilist: ["genre:ecchi"]
+  - slug: erotica
+    name: "Erotica"
     category: content
     adult: true
+    description: "Sexual content that is explicit but not the whole point of the work."
+    aliases:
+      myanimelist: ["anime:49", "manga:49"]
+  - slug: hentai
+    name: "Hentai"
+    category: content
+    adult: true
+    description: "Sexually explicit work."
     aliases:
       myanimelist: ["anime:12", "manga:12"]
       anilist: ["genre:hentai"]
-ignore: []
+  - slug: gore
+    name: "Gore"
+    category: content
+    aliases:
+      myanimelist: ["anime:58", "manga:58"]
+      anilist: ["tag:94"]
+      mangadex: ["tag:b29d6a3d-1569-4e7a-8caf-7557bc92cd5d"]
+  - slug: nudity
+    name: "Nudity"
+    category: content
+    aliases:
+      anilist: ["tag:100"]
+  - slug: ero-guro
+    name: "Ero Guro"
+    category: content
+    aliases:
+      anilist: ["tag:482"]
+  - slug: sexual-violence
+    name: "Sexual Violence"
+    category: content
+    aliases:
+      mangadex: ["tag:97893a4c-12af-4dac-b6be-0dffb353568e"]
+  - slug: loli
+    name: "Loli"
+    category: content
+    adult: true
+    aliases:
+      mangadex: ["tag:2d1f5d56-a1e5-4d0d-a961-2193588b08ec"]
+  - slug: shota
+    name: "Shota"
+    category: content
+    adult: true
+    aliases:
+      mangadex: ["tag:ddefd648-5140-4e5f-ba18-4eca4071d19b"]
+
+  # --- Demographics ---
+  - slug: josei
+    name: "Josei"
+    category: demographic
+    aliases:
+      myanimelist: ["anime:43", "manga:42"]
+      anilist: ["tag:27"]
+  - slug: kids
+    name: "Kids"
+    category: demographic
+    aliases:
+      myanimelist: ["anime:15", "manga:15"]
+      anilist: ["tag:28"]
+  - slug: seinen
+    name: "Seinen"
+    category: demographic
+    aliases:
+      myanimelist: ["anime:42", "manga:41"]
+      anilist: ["tag:50"]
+  - slug: shoujo
+    name: "Shoujo"
+    category: demographic
+    aliases:
+      myanimelist: ["anime:25", "manga:25"]
+      anilist: ["tag:53"]
+  - slug: shounen
+    name: "Shounen"
+    category: demographic
+    aliases:
+      myanimelist: ["anime:27", "manga:27"]
+      anilist: ["tag:56"]
+
+  # --- MAL themes ---
+  - slug: adult-cast
+    name: "Adult Cast"
+    category: theme
+    aliases:
+      myanimelist: ["anime:50", "manga:50"]
+      anilist: ["tag:109"]
+  - slug: anthropomorphic
+    name: "Anthropomorphic"
+    category: theme
+    aliases:
+      myanimelist: ["anime:51", "manga:51"]
+      anilist: ["tag:1304"]
+  - slug: cute-girls-doing-cute-things
+    name: "Cute Girls Doing Cute Things"
+    category: theme
+    aliases:
+      myanimelist: ["anime:52", "manga:52"]
+      anilist: ["tag:92"]
+  - slug: childcare
+    name: "Childcare"
+    category: theme
+    aliases:
+      myanimelist: ["anime:53", "manga:53"]
+      anilist: ["tag:1645"]
+  - slug: combat-sports
+    name: "Combat Sports"
+    category: theme
+    aliases:
+      myanimelist: ["anime:54", "manga:54"]
+  - slug: crossdressing
+    name: "Crossdressing"
+    category: theme
+    aliases:
+      myanimelist: ["anime:81", "manga:44"]
+      anilist: ["tag:186"]
+      mangadex: ["tag:9ab53f92-3eed-4e9b-903a-917c86035ee3"]
+  - slug: delinquents
+    name: "Delinquents"
+    category: theme
+    aliases:
+      myanimelist: ["anime:55", "manga:55"]
+      anilist: ["tag:395"]
+      mangadex: ["tag:da2d50ca-3018-4cc0-ac7a-6b7d472a29ea"]
+  - slug: detective
+    name: "Detective"
+    category: theme
+    aliases:
+      myanimelist: ["anime:39", "manga:39"]
+      anilist: ["tag:694"]
+  - slug: educational
+    name: "Educational"
+    category: theme
+    aliases:
+      myanimelist: ["anime:56", "manga:56"]
+      anilist: ["tag:140"]
+  - slug: gag-humor
+    name: "Gag Humor"
+    category: theme
+    aliases:
+      myanimelist: ["anime:57", "manga:57"]
+  - slug: harem
+    name: "Harem"
+    category: theme
+    aliases:
+      myanimelist: ["anime:35", "manga:35"]
+      anilist: ["tag:23"]
+      mangadex: ["tag:aafb99c1-7f60-43fa-b75f-fc9502ce29c7"]
+  - slug: high-stakes-game
+    name: "High Stakes Game"
+    category: theme
+    aliases:
+      myanimelist: ["anime:59", "manga:59"]
+  - slug: historical
+    name: "Historical"
+    category: setting
+    aliases:
+      myanimelist: ["anime:13", "manga:13"]
+      anilist: ["tag:25"]
+      mangadex: ["tag:33771934-028e-4cb3-8744-691e866a923e"]
+  - slug: idols-female
+    name: "Idols (Female)"
+    category: theme
+    parent: idols
+    aliases:
+      myanimelist: ["anime:60", "manga:60"]
+  - slug: idols-male
+    name: "Idols (Male)"
+    category: theme
+    parent: idols
+    aliases:
+      myanimelist: ["anime:61", "manga:61"]
+  - slug: isekai
+    name: "Isekai"
+    category: theme
+    aliases:
+      myanimelist: ["anime:62", "manga:62"]
+      anilist: ["tag:244"]
+      mangadex: ["tag:ace04997-f6bd-436e-b261-779182193d3d"]
+  - slug: iyashikei
+    name: "Iyashikei"
+    category: theme
+    aliases:
+      myanimelist: ["anime:63", "manga:63"]
+      anilist: ["tag:81"]
+  - slug: love-polygon
+    name: "Love Polygon"
+    category: theme
+    aliases:
+      myanimelist: ["anime:64", "manga:64"]
+      anilist: ["tag:139"]
+  - slug: love-status-quo
+    name: "Love Status Quo"
+    category: theme
+    aliases:
+      myanimelist: ["anime:74", "manga:75"]
+  - slug: gender-bending
+    name: "Gender Bending"
+    category: theme
+    aliases:
+      myanimelist: ["anime:65", "manga:65"]
+      anilist: ["tag:77"]
+      mangadex: ["tag:2bd2e8d0-f146-434a-9b51-fc9ff2c5fe6a"]
+  - slug: mahou-shoujo
+    name: "Mahou Shoujo"
+    category: theme
+    aliases:
+      myanimelist: ["anime:66", "manga:66"]
+      anilist: ["genre:mahou shoujo"]
+      mangadex: ["tag:81c836c9-914a-4eca-981a-560dad663e73"]
+  - slug: martial-arts
+    name: "Martial Arts"
+    category: theme
+    aliases:
+      myanimelist: ["anime:17", "manga:17"]
+      anilist: ["tag:30"]
+      mangadex: ["tag:799c202e-7daa-44eb-9cf7-8a3c0441531e"]
+  - slug: mecha
+    name: "Mecha"
+    category: theme
+    aliases:
+      myanimelist: ["anime:18", "manga:18"]
+      anilist: ["genre:mecha"]
+      mangadex: ["tag:50880a9d-5440-4732-9afb-8f457127e836"]
+  - slug: medical
+    name: "Medical"
+    category: theme
+    aliases:
+      myanimelist: ["anime:67", "manga:67"]
+      anilist: ["tag:659"]
+      mangadex: ["tag:c8cbe35b-1b2b-4a3f-9c37-db84c4514856"]
+  - slug: memoir
+    name: "Memoir"
+    category: theme
+    aliases:
+      myanimelist: ["manga:68"]
+      anilist: ["tag:519"]
+  - slug: military
+    name: "Military"
+    category: theme
+    aliases:
+      myanimelist: ["anime:38", "manga:38"]
+      anilist: ["tag:34"]
+      mangadex: ["tag:ac72833b-c4e9-4878-b9db-6c8a4a99444a"]
+  - slug: music
+    name: "Music"
+    category: theme
+    aliases:
+      myanimelist: ["anime:19", "manga:19"]
+      anilist: ["genre:music"]
+      mangadex: ["tag:f42fbf9e-188a-447b-9fdc-f19dc1e4d685"]
+  - slug: mythology
+    name: "Mythology"
+    category: theme
+    aliases:
+      myanimelist: ["anime:6", "manga:6"]
+      anilist: ["tag:208"]
+  - slug: organized-crime
+    name: "Organized Crime"
+    category: theme
+    aliases:
+      myanimelist: ["anime:68", "manga:69"]
+      anilist: ["tag:1589"]
+  - slug: otaku-culture
+    name: "Otaku Culture"
+    category: theme
+    aliases:
+      myanimelist: ["anime:69", "manga:70"]
+      anilist: ["tag:97"]
+  - slug: parody
+    name: "Parody"
+    category: theme
+    aliases:
+      myanimelist: ["anime:20", "manga:20"]
+      anilist: ["tag:39"]
+  - slug: performing-arts
+    name: "Performing Arts"
+    category: theme
+    aliases:
+      myanimelist: ["anime:70", "manga:71"]
+  - slug: pets
+    name: "Pets"
+    category: theme
+    aliases:
+      myanimelist: ["anime:71", "manga:72"]
+  - slug: psychological
+    name: "Psychological"
+    category: theme
+    aliases:
+      myanimelist: ["anime:40", "manga:40"]
+      anilist: ["genre:psychological"]
+      mangadex: ["tag:3b60b75c-a2d7-4860-ab56-05f391bb889c"]
+  - slug: racing
+    name: "Racing"
+    category: theme
+    aliases:
+      myanimelist: ["anime:3", "manga:3"]
+  - slug: reincarnation
+    name: "Reincarnation"
+    category: theme
+    aliases:
+      myanimelist: ["anime:72", "manga:73"]
+      anilist: ["tag:243"]
+      mangadex: ["tag:0bc90acb-ccc1-44ca-a34a-b9f3a73259d0"]
+  - slug: reverse-harem
+    name: "Reverse Harem"
+    category: theme
+    aliases:
+      myanimelist: ["anime:73", "manga:74"]
+      anilist: ["tag:123"]
+      mangadex: ["tag:65761a2a-415e-47f3-bef2-a9dababba7a6"]
+  - slug: samurai
+    name: "Samurai"
+    category: theme
+    aliases:
+      myanimelist: ["anime:21", "manga:21"]
+      anilist: ["tag:291"]
+      mangadex: ["tag:81183756-1453-4c81-aa9e-f6e1b63be016"]
+  - slug: school
+    name: "School"
+    category: setting
+    aliases:
+      myanimelist: ["anime:23", "manga:23"]
+      anilist: ["tag:46"]
+      mangadex: ["tag:caaa44eb-cd40-4177-b930-79d3ef2afe87"]
+  - slug: showbiz
+    name: "Showbiz"
+    category: theme
+    aliases:
+      myanimelist: ["anime:75", "manga:76"]
+  - slug: space
+    name: "Space"
+    category: setting
+    aliases:
+      myanimelist: ["anime:29", "manga:29"]
+      anilist: ["tag:63"]
+  - slug: strategy-game
+    name: "Strategy Game"
+    category: theme
+    aliases:
+      myanimelist: ["anime:11", "manga:11"]
+  - slug: super-power
+    name: "Super Power"
+    category: theme
+    aliases:
+      myanimelist: ["anime:31", "manga:31"]
+      anilist: ["tag:66"]
+  - slug: survival
+    name: "Survival"
+    category: theme
+    aliases:
+      myanimelist: ["anime:76", "manga:77"]
+      anilist: ["tag:143"]
+      mangadex: ["tag:5fff9cde-849c-4d78-aab0-0d52b2ee1d25"]
+  - slug: team-sports
+    name: "Team Sports"
+    category: theme
+    aliases:
+      myanimelist: ["anime:77", "manga:78"]
+  - slug: time-travel
+    name: "Time Travel"
+    category: theme
+    aliases:
+      myanimelist: ["anime:78", "manga:79"]
+      mangadex: ["tag:292e862b-2d17-4062-90a2-0356caa4ae27"]
+  - slug: urban-fantasy
+    name: "Urban Fantasy"
+    category: setting
+    aliases:
+      myanimelist: ["anime:82", "manga:83"]
+      anilist: ["tag:321"]
+  - slug: vampire
+    name: "Vampire"
+    category: theme
+    aliases:
+      myanimelist: ["anime:32", "manga:32"]
+      anilist: ["tag:74"]
+      mangadex: ["tag:d7d1730f-6eb0-4ba6-9437-602cac38664c"]
+  - slug: video-game
+    name: "Video Game"
+    category: theme
+    aliases:
+      myanimelist: ["anime:79", "manga:80"]
+      anilist: ["tag:308"]
+      mangadex: ["tag:9438db5a-7e2a-4ac0-b39e-e0d95a34b8a8"]
+  - slug: villainess
+    name: "Villainess"
+    category: theme
+    aliases:
+      myanimelist: ["anime:83", "manga:81"]
+      anilist: ["tag:857"]
+      mangadex: ["tag:d14322ac-4d6f-4e9b-afd9-629d5f4d8a41"]
+  - slug: visual-arts
+    name: "Visual Arts"
+    category: theme
+    aliases:
+      myanimelist: ["anime:80", "manga:82"]
+  - slug: workplace
+    name: "Workplace"
+    category: setting
+    aliases:
+      myanimelist: ["anime:48", "manga:48"]
+      anilist: ["tag:145"]
+      mangadex: ["tag:92d6d951-ca5e-429c-ac78-451071cbf064"]
+
+  # --- AniList tags MAL has no word for (grouped by AniList category) ---
+  - slug: anti-hero
+    name: "Anti-Hero"
+    category: theme
+    aliases:
+      anilist: ["tag:104"]
+  - slug: elderly-protagonist
+    name: "Elderly Protagonist"
+    category: theme
+    aliases:
+      anilist: ["tag:1666"]
+  - slug: ensemble-cast
+    name: "Ensemble Cast"
+    category: theme
+    aliases:
+      anilist: ["tag:105"]
+  - slug: estranged-family
+    name: "Estranged Family"
+    category: theme
+    aliases:
+      anilist: ["tag:1564"]
+  - slug: female-protagonist
+    name: "Female Protagonist"
+    category: theme
+    aliases:
+      anilist: ["tag:98"]
+  - slug: male-protagonist
+    name: "Male Protagonist"
+    category: theme
+    aliases:
+      anilist: ["tag:82"]
+  - slug: primarily-animal-cast
+    name: "Primarily Animal Cast"
+    category: theme
+    aliases:
+      anilist: ["tag:1601"]
+  - slug: primarily-child-cast
+    name: "Primarily Child Cast"
+    category: theme
+    aliases:
+      anilist: ["tag:446"]
+  - slug: primarily-female-cast
+    name: "Primarily Female Cast"
+    category: theme
+    aliases:
+      anilist: ["tag:86"]
+  - slug: primarily-male-cast
+    name: "Primarily Male Cast"
+    category: theme
+    aliases:
+      anilist: ["tag:88"]
+  - slug: primarily-teen-cast
+    name: "Primarily Teen Cast"
+    category: theme
+    aliases:
+      anilist: ["tag:1228"]
+  - slug: age-regression
+    name: "Age Regression"
+    category: theme
+    aliases:
+      anilist: ["tag:488"]
+  - slug: agender
+    name: "Agender"
+    category: theme
+    aliases:
+      anilist: ["tag:334"]
+  - slug: aliens
+    name: "Aliens"
+    category: theme
+    aliases:
+      anilist: ["tag:191"]
+      mangadex: ["tag:e64f6742-c834-471d-8d72-dd51fc02b835"]
+  - slug: amnesia
+    name: "Amnesia"
+    category: theme
+    aliases:
+      anilist: ["tag:240"]
+  - slug: angels
+    name: "Angels"
+    category: theme
+    aliases:
+      anilist: ["tag:1068"]
+  - slug: aromantic
+    name: "Aromantic"
+    category: theme
+    aliases:
+      anilist: ["tag:1681"]
+  - slug: arranged-marriage
+    name: "Arranged Marriage"
+    category: theme
+    aliases:
+      anilist: ["tag:1578"]
+  - slug: artificial-intelligence
+    name: "Artificial Intelligence"
+    category: theme
+    aliases:
+      anilist: ["tag:517"]
+  - slug: asexual
+    name: "Asexual"
+    category: theme
+    aliases:
+      anilist: ["tag:622"]
+  - slug: bisexual
+    name: "Bisexual"
+    category: theme
+    aliases:
+      anilist: ["tag:294"]
+  - slug: butler
+    name: "Butler"
+    category: theme
+    aliases:
+      anilist: ["tag:812"]
+  - slug: centaur
+    name: "Centaur"
+    category: theme
+    aliases:
+      anilist: ["tag:632"]
+  - slug: chimera
+    name: "Chimera"
+    category: theme
+    aliases:
+      anilist: ["tag:774"]
+  - slug: chuunibyou
+    name: "Chuunibyou"
+    category: theme
+    aliases:
+      anilist: ["tag:267"]
+  - slug: clone
+    name: "Clone"
+    category: theme
+    aliases:
+      anilist: ["tag:1342"]
+  - slug: cosplay
+    name: "Cosplay"
+    category: theme
+    aliases:
+      anilist: ["tag:328"]
+  - slug: cowboys
+    name: "Cowboys"
+    category: theme
+    aliases:
+      anilist: ["tag:1648"]
+  - slug: cyborg
+    name: "Cyborg"
+    category: theme
+    aliases:
+      anilist: ["tag:801"]
+  - slug: demons
+    name: "Demons"
+    category: theme
+    aliases:
+      anilist: ["tag:15"]
+      mangadex: ["tag:39730448-9a5f-48a2-85b0-a70db87b1233"]
+  - slug: dinosaurs
+    name: "Dinosaurs"
+    category: theme
+    aliases:
+      anilist: ["tag:704"]
+  - slug: disability
+    name: "Disability"
+    category: theme
+    aliases:
+      anilist: ["tag:1219"]
+  - slug: dissociative-identities
+    name: "Dissociative Identities"
+    category: theme
+    aliases:
+      anilist: ["tag:536"]
+  - slug: dragons
+    name: "Dragons"
+    category: theme
+    aliases:
+      anilist: ["tag:224"]
+  - slug: dullahan
+    name: "Dullahan"
+    category: theme
+    aliases:
+      anilist: ["tag:658"]
+  - slug: elf
+    name: "Elf"
+    category: theme
+    aliases:
+      anilist: ["tag:598"]
+  - slug: fairy
+    name: "Fairy"
+    category: theme
+    aliases:
+      anilist: ["tag:1455"]
+  - slug: femboy
+    name: "Femboy"
+    category: theme
+    aliases:
+      anilist: ["tag:1456"]
+  - slug: ghosts
+    name: "Ghosts"
+    category: theme
+    aliases:
+      anilist: ["tag:220"]
+      mangadex: ["tag:3bb26d85-09d5-4d2e-880c-c34b974339e9"]
+  - slug: goblin
+    name: "Goblin"
+    category: theme
+    aliases:
+      anilist: ["tag:480"]
+  - slug: gods
+    name: "Gods"
+    category: theme
+    aliases:
+      anilist: ["tag:253"]
+  - slug: gyaru
+    name: "Gyaru"
+    category: theme
+    aliases:
+      anilist: ["tag:356"]
+      mangadex: ["tag:fad12b5e-68ba-460e-b933-9ae8318f5b65"]
+  - slug: hikikomori
+    name: "Hikikomori"
+    category: theme
+    aliases:
+      anilist: ["tag:282"]
+  - slug: homeless
+    name: "Homeless"
+    category: theme
+    aliases:
+      anilist: ["tag:1379"]
+  - slug: idols
+    name: "Idols"
+    category: theme
+    aliases:
+      anilist: ["tag:115"]
+  - slug: kemonomimi
+    name: "Kemonomimi"
+    category: theme
+    aliases:
+      anilist: ["tag:254"]
+  - slug: kuudere
+    name: "Kuudere"
+    category: theme
+    aliases:
+      anilist: ["tag:779"]
+  - slug: maids
+    name: "Maids"
+    category: theme
+    aliases:
+      anilist: ["tag:249"]
+  - slug: mermaid
+    name: "Mermaid"
+    category: theme
+    aliases:
+      anilist: ["tag:558"]
+  - slug: monster-boys
+    name: "Monster Boys"
+    category: theme
+    parent: monsters
+    aliases:
+      anilist: ["tag:1090"]
+  - slug: monster-girls
+    name: "Monster Girls"
+    category: theme
+    parent: monsters
+    aliases:
+      anilist: ["tag:259"]
+      mangadex: ["tag:dd1f77c5-dea9-4e2b-97ae-224af09caf99"]
+  - slug: nekomimi
+    name: "Nekomimi"
+    category: theme
+    parent: kemonomimi
+    aliases:
+      anilist: ["tag:113"]
+  - slug: ninja
+    name: "Ninja"
+    category: theme
+    aliases:
+      anilist: ["tag:255"]
+      mangadex: ["tag:489dd859-9b61-4c37-af75-5b18e88daafc"]
+  - slug: nun
+    name: "Nun"
+    category: theme
+    aliases:
+      anilist: ["tag:614"]
+  - slug: office-lady
+    name: "Office Lady"
+    category: theme
+    aliases:
+      anilist: ["tag:653"]
+  - slug: oiran
+    name: "Oiran"
+    category: theme
+    aliases:
+      anilist: ["tag:593"]
+  - slug: ojou-sama
+    name: "Ojou-sama"
+    category: theme
+    aliases:
+      anilist: ["tag:780"]
+  - slug: orphan
+    name: "Orphan"
+    category: theme
+    aliases:
+      anilist: ["tag:1382"]
+  - slug: pirates
+    name: "Pirates"
+    category: theme
+    aliases:
+      anilist: ["tag:201"]
+  - slug: robots
+    name: "Robots"
+    category: theme
+    aliases:
+      anilist: ["tag:175"]
+  - slug: shrine-maiden
+    name: "Shrine Maiden"
+    category: theme
+    aliases:
+      anilist: ["tag:468"]
+  - slug: skeleton
+    name: "Skeleton"
+    category: theme
+    aliases:
+      anilist: ["tag:499"]
+  - slug: succubus
+    name: "Succubus"
+    category: theme
+    aliases:
+      anilist: ["tag:665"]
+  - slug: tanned-skin
+    name: "Tanned Skin"
+    category: theme
+    aliases:
+      anilist: ["tag:335"]
+  - slug: teacher
+    name: "Teacher"
+    category: theme
+    aliases:
+      anilist: ["tag:165"]
+  - slug: tomboy
+    name: "Tomboy"
+    category: theme
+    aliases:
+      anilist: ["tag:931"]
+  - slug: transgender
+    name: "Transgender"
+    category: theme
+    aliases:
+      anilist: ["tag:1165"]
+  - slug: tsundere
+    name: "Tsundere"
+    category: theme
+    aliases:
+      anilist: ["tag:164"]
+  - slug: twins
+    name: "Twins"
+    category: theme
+    aliases:
+      anilist: ["tag:494"]
+  - slug: vtuber
+    name: "VTuber"
+    category: theme
+    aliases:
+      anilist: ["tag:1047"]
+  - slug: veterinarian
+    name: "Veterinarian"
+    category: theme
+    aliases:
+      anilist: ["tag:1574"]
+  - slug: vikings
+    name: "Vikings"
+    category: theme
+    aliases:
+      anilist: ["tag:618"]
+  - slug: werewolf
+    name: "Werewolf"
+    category: theme
+    aliases:
+      anilist: ["tag:534"]
+  - slug: witch
+    name: "Witch"
+    category: theme
+    aliases:
+      anilist: ["tag:179"]
+  - slug: yandere
+    name: "Yandere"
+    category: theme
+    aliases:
+      anilist: ["tag:163"]
+  - slug: zombies
+    name: "Zombies"
+    category: theme
+    aliases:
+      anilist: ["tag:152"]
+      mangadex: ["tag:631ef465-9aba-4afb-b0fc-ea10efe274a8"]
+  - slug: bar
+    name: "Bar"
+    category: setting
+    aliases:
+      anilist: ["tag:161"]
+  - slug: boarding-school
+    name: "Boarding School"
+    category: setting
+    parent: school
+    aliases:
+      anilist: ["tag:1489"]
+  - slug: camping
+    name: "Camping"
+    category: setting
+    aliases:
+      anilist: ["tag:1724"]
+  - slug: circus
+    name: "Circus"
+    category: setting
+    aliases:
+      anilist: ["tag:476"]
+  - slug: coastal
+    name: "Coastal"
+    category: setting
+    aliases:
+      anilist: ["tag:1537"]
+  - slug: college
+    name: "College"
+    category: setting
+    parent: school
+    aliases:
+      anilist: ["tag:404"]
+  - slug: desert
+    name: "Desert"
+    category: setting
+    aliases:
+      anilist: ["tag:1453"]
+  - slug: dungeon
+    name: "Dungeon"
+    category: setting
+    aliases:
+      anilist: ["tag:604"]
+  - slug: foreign
+    name: "Foreign"
+    category: setting
+    aliases:
+      anilist: ["tag:198"]
+  - slug: inn
+    name: "Inn"
+    category: setting
+    aliases:
+      anilist: ["tag:1523"]
+  - slug: konbini
+    name: "Konbini"
+    category: setting
+    aliases:
+      anilist: ["tag:1607"]
+  - slug: middle-east
+    name: "Middle East"
+    category: setting
+    aliases:
+      anilist: ["tag:1929"]
+  - slug: natural-disaster
+    name: "Natural Disaster"
+    category: setting
+    aliases:
+      anilist: ["tag:1501"]
+  - slug: office
+    name: "Office"
+    category: setting
+    parent: workplace
+    aliases:
+      anilist: ["tag:1571"]
+  - slug: outdoor-activities
+    name: "Outdoor Activities"
+    category: setting
+    aliases:
+      anilist: ["tag:262"]
+  - slug: prison
+    name: "Prison"
+    category: setting
+    aliases:
+      anilist: ["tag:1427"]
+  - slug: restaurant
+    name: "Restaurant"
+    category: setting
+    aliases:
+      anilist: ["tag:1647"]
+  - slug: rural
+    name: "Rural"
+    category: setting
+    aliases:
+      anilist: ["tag:250"]
+  - slug: school-club
+    name: "School Club"
+    category: setting
+    parent: school
+    aliases:
+      anilist: ["tag:84"]
+  - slug: snowscape
+    name: "Snowscape"
+    category: setting
+    aliases:
+      anilist: ["tag:1616"]
+  - slug: urban
+    name: "Urban"
+    category: setting
+    aliases:
+      anilist: ["tag:595"]
+  - slug: wilderness
+    name: "Wilderness"
+    category: setting
+    aliases:
+      anilist: ["tag:1760"]
+  - slug: achronological-order
+    name: "Achronological Order"
+    category: setting
+    aliases:
+      anilist: ["tag:156"]
+  - slug: anachronism
+    name: "Anachronism"
+    category: setting
+    aliases:
+      anilist: ["tag:490"]
+  - slug: ancient-china
+    name: "Ancient China"
+    category: setting
+    parent: historical
+    aliases:
+      anilist: ["tag:1598"]
+  - slug: dystopian
+    name: "Dystopian"
+    category: setting
+    aliases:
+      anilist: ["tag:217"]
+  - slug: medieval
+    name: "Medieval"
+    category: setting
+    aliases:
+      anilist: ["tag:1752"]
+  - slug: time-skip
+    name: "Time Skip"
+    category: setting
+    aliases:
+      anilist: ["tag:153"]
+  - slug: afterlife
+    name: "Afterlife"
+    category: setting
+    aliases:
+      anilist: ["tag:147"]
+  - slug: alternate-universe
+    name: "Alternate Universe"
+    category: setting
+    aliases:
+      anilist: ["tag:146"]
+  - slug: augmented-reality
+    name: "Augmented Reality"
+    category: setting
+    aliases:
+      anilist: ["tag:364"]
+  - slug: omegaverse
+    name: "Omegaverse"
+    category: setting
+    adult: true
+    aliases:
+      anilist: ["tag:533"]
+  - slug: post-apocalyptic
+    name: "Post-Apocalyptic"
+    category: setting
+    aliases:
+      anilist: ["tag:93"]
+      mangadex: ["tag:9467335a-1b83-4497-9231-765337a00b96"]
+  - slug: virtual-world
+    name: "Virtual World"
+    category: setting
+    aliases:
+      anilist: ["tag:112"]
+      mangadex: ["tag:8c86611e-fab7-4986-9dec-d1a2f44acdd5"]
+  - slug: ahegao
+    name: "Ahegao"
+    category: content
+    adult: true
+    aliases:
+      anilist: ["tag:279"]
+  - slug: amputation
+    name: "Amputation"
+    category: content
+    adult: true
+    aliases:
+      anilist: ["tag:652"]
+  - slug: anal-sex
+    name: "Anal Sex"
+    category: content
+    adult: true
+    aliases:
+      anilist: ["tag:185"]
+  - slug: armpits
+    name: "Armpits"
+    category: content
+    adult: true
+    aliases:
+      anilist: ["tag:629"]
+  - slug: ashikoki
+    name: "Ashikoki"
+    category: content
+    adult: true
+    aliases:
+      anilist: ["tag:315"]
+  - slug: asphyxiation
+    name: "Asphyxiation"
+    category: content
+    adult: true
+    aliases:
+      anilist: ["tag:651"]
+  - slug: bondage
+    name: "Bondage"
+    category: content
+    adult: true
+    aliases:
+      anilist: ["tag:246"]
+  - slug: boobjob
+    name: "Boobjob"
+    category: content
+    adult: true
+    aliases:
+      anilist: ["tag:126"]
+  - slug: cervix-penetration
+    name: "Cervix Penetration"
+    category: content
+    adult: true
+    aliases:
+      anilist: ["tag:1573"]
+  - slug: cumflation
+    name: "Cumflation"
+    category: content
+    adult: true
+    aliases:
+      anilist: ["tag:1273"]
+  - slug: cunnilingus
+    name: "Cunnilingus"
+    category: content
+    adult: true
+    aliases:
+      anilist: ["tag:135"]
+  - slug: dilf
+    name: "DILF"
+    category: content
+    adult: true
+    aliases:
+      anilist: ["tag:1038"]
+  - slug: deepthroat
+    name: "Deepthroat"
+    category: content
+    adult: true
+    aliases:
+      anilist: ["tag:1234"]
+  - slug: defloration
+    name: "Defloration"
+    category: content
+    adult: true
+    aliases:
+      anilist: ["tag:129"]
+  - slug: double-penetration
+    name: "Double Penetration"
+    category: content
+    adult: true
+    aliases:
+      anilist: ["tag:1511"]
+  - slug: erotic-piercings
+    name: "Erotic Piercings"
+    category: content
+    adult: true
+    aliases:
+      anilist: ["tag:1722"]
+  - slug: exhibitionism
+    name: "Exhibitionism"
+    category: content
+    adult: true
+    aliases:
+      anilist: ["tag:901"]
+  - slug: facial
+    name: "Facial"
+    category: content
+    adult: true
+    aliases:
+      anilist: ["tag:130"]
+  - slug: feet
+    name: "Feet"
+    category: content
+    adult: true
+    aliases:
+      anilist: ["tag:631"]
+  - slug: fellatio
+    name: "Fellatio"
+    category: content
+    adult: true
+    aliases:
+      anilist: ["tag:134"]
+  - slug: femdom
+    name: "Femdom"
+    category: content
+    adult: true
+    aliases:
+      anilist: ["tag:1146"]
+  - slug: fingering
+    name: "Fingering"
+    category: content
+    adult: true
+    aliases:
+      anilist: ["tag:1807"]
+  - slug: fisting
+    name: "Fisting"
+    category: content
+    adult: true
+    aliases:
+      anilist: ["tag:1659"]
+  - slug: flat-chest
+    name: "Flat Chest"
+    category: content
+    adult: true
+    aliases:
+      anilist: ["tag:136"]
+  - slug: futanari
+    name: "Futanari"
+    category: content
+    adult: true
+    aliases:
+      anilist: ["tag:188"]
+  - slug: group-sex
+    name: "Group Sex"
+    category: content
+    adult: true
+    aliases:
+      anilist: ["tag:830"]
+  - slug: hair-pulling
+    name: "Hair Pulling"
+    category: content
+    adult: true
+    aliases:
+      anilist: ["tag:1591"]
+  - slug: handjob
+    name: "Handjob"
+    category: content
+    adult: true
+    aliases:
+      anilist: ["tag:317"]
+  - slug: human-pet
+    name: "Human Pet"
+    category: content
+    adult: true
+    aliases:
+      anilist: ["tag:181"]
+  - slug: hypersexuality
+    name: "Hypersexuality"
+    category: content
+    adult: true
+    aliases:
+      anilist: ["tag:1367"]
+  - slug: irrumatio
+    name: "Irrumatio"
+    category: content
+    adult: true
+    aliases:
+      anilist: ["tag:359"]
+  - slug: lactation
+    name: "Lactation"
+    category: content
+    adult: true
+    aliases:
+      anilist: ["tag:650"]
+  - slug: large-breasts
+    name: "Large Breasts"
+    category: content
+    adult: true
+    aliases:
+      anilist: ["tag:137"]
+  - slug: milf
+    name: "MILF"
+    category: content
+    adult: true
+    aliases:
+      anilist: ["tag:187"]
+  - slug: male-pregnancy
+    name: "Male Pregnancy"
+    category: content
+    adult: true
+    aliases:
+      anilist: ["tag:1450"]
+  - slug: masochism
+    name: "Masochism"
+    category: content
+    adult: true
+    aliases:
+      anilist: ["tag:999"]
+  - slug: masturbation
+    name: "Masturbation"
+    category: content
+    adult: true
+    aliases:
+      anilist: ["tag:131"]
+  - slug: mating-press
+    name: "Mating Press"
+    category: content
+    adult: true
+    aliases:
+      anilist: ["tag:1653"]
+  - slug: nakadashi
+    name: "Nakadashi"
+    category: content
+    adult: true
+    aliases:
+      anilist: ["tag:125"]
+  - slug: netorare
+    name: "Netorare"
+    category: content
+    adult: true
+    aliases:
+      anilist: ["tag:124"]
+  - slug: netorase
+    name: "Netorase"
+    category: content
+    adult: true
+    aliases:
+      anilist: ["tag:280"]
+  - slug: netori
+    name: "Netori"
+    category: content
+    adult: true
+    aliases:
+      anilist: ["tag:316"]
+  - slug: oyakodon
+    name: "Oyakodon"
+    category: content
+    adult: true
+    aliases:
+      anilist: ["tag:1903"]
+  - slug: pet-play
+    name: "Pet Play"
+    category: content
+    adult: true
+    aliases:
+      anilist: ["tag:1515"]
+  - slug: prostitution
+    name: "Prostitution"
+    category: content
+    adult: true
+    aliases:
+      anilist: ["tag:190"]
+  - slug: public-sex
+    name: "Public Sex"
+    category: content
+    adult: true
+    aliases:
+      anilist: ["tag:127"]
+  - slug: rape
+    name: "Rape"
+    category: content
+    adult: true
+    parent: sexual-violence
+    aliases:
+      anilist: ["tag:155"]
+  - slug: rimjob
+    name: "Rimjob"
+    category: content
+    adult: true
+    aliases:
+      anilist: ["tag:845"]
+  - slug: sadism
+    name: "Sadism"
+    category: content
+    adult: true
+    aliases:
+      anilist: ["tag:723"]
+  - slug: scat
+    name: "Scat"
+    category: content
+    adult: true
+    aliases:
+      anilist: ["tag:387"]
+  - slug: scissoring
+    name: "Scissoring"
+    category: content
+    adult: true
+    aliases:
+      anilist: ["tag:1039"]
+  - slug: sex-toys
+    name: "Sex Toys"
+    category: content
+    adult: true
+    aliases:
+      anilist: ["tag:133"]
+  - slug: shimaidon
+    name: "Shimaidon"
+    category: content
+    adult: true
+    aliases:
+      anilist: ["tag:1732"]
+  - slug: sixty-nine
+    name: "Sixty-nine"
+    category: content
+    adult: true
+    aliases:
+      anilist: ["tag:1982"]
+  - slug: squirting
+    name: "Squirting"
+    category: content
+    adult: true
+    aliases:
+      anilist: ["tag:1235"]
+  - slug: strap-on
+    name: "Strap-on"
+    category: content
+    adult: true
+    aliases:
+      anilist: ["tag:1926"]
+  - slug: sumata
+    name: "Sumata"
+    category: content
+    adult: true
+    aliases:
+      anilist: ["tag:360"]
+  - slug: swapping
+    name: "Swapping"
+    category: content
+    adult: true
+    aliases:
+      anilist: ["tag:1902"]
+  - slug: sweat
+    name: "Sweat"
+    category: content
+    adult: true
+    aliases:
+      anilist: ["tag:630"]
+  - slug: tentacles
+    name: "Tentacles"
+    category: content
+    adult: true
+    aliases:
+      anilist: ["tag:189"]
+  - slug: threesome
+    name: "Threesome"
+    category: content
+    adult: true
+    aliases:
+      anilist: ["tag:132"]
+  - slug: virginity
+    name: "Virginity"
+    category: content
+    adult: true
+    aliases:
+      anilist: ["tag:380"]
+  - slug: vore
+    name: "Vore"
+    category: content
+    adult: true
+    aliases:
+      anilist: ["tag:624"]
+  - slug: voyeur
+    name: "Voyeur"
+    category: content
+    adult: true
+    aliases:
+      anilist: ["tag:318"]
+  - slug: watersports
+    name: "Watersports"
+    category: content
+    adult: true
+    aliases:
+      anilist: ["tag:180"]
+  - slug: zoophilia
+    name: "Zoophilia"
+    category: content
+    adult: true
+    aliases:
+      anilist: ["tag:1446"]
+  - slug: 4-koma
+    name: "4-koma"
+    category: format
+    aliases:
+      anilist: ["tag:206"]
+      mangadex: ["tag:b11fda93-8f1d-4bef-b2ed-8803d3733170"]
+  - slug: achromatic
+    name: "Achromatic"
+    category: format
+    aliases:
+      anilist: ["tag:710"]
+  - slug: advertisement
+    name: "Advertisement"
+    category: format
+    aliases:
+      anilist: ["tag:505"]
+  - slug: anthology
+    name: "Anthology"
+    category: format
+    aliases:
+      anilist: ["tag:471"]
+      mangadex: ["tag:51d83883-4103-437c-b4b1-731cb73d786c"]
+  - slug: cgi
+    name: "CGI"
+    category: format
+    aliases:
+      anilist: ["tag:90"]
+  - slug: episodic
+    name: "Episodic"
+    category: format
+    aliases:
+      anilist: ["tag:193"]
+  - slug: flash
+    name: "Flash"
+    category: format
+    aliases:
+      anilist: ["tag:242"]
+  - slug: full-cgi
+    name: "Full CGI"
+    category: format
+    parent: cgi
+    aliases:
+      anilist: ["tag:89"]
+  - slug: full-color
+    name: "Full Color"
+    category: format
+    aliases:
+      anilist: ["tag:207"]
+      mangadex: ["tag:f5ba408b-0e7a-484d-8d49-4e9125ac96de"]
+  - slug: gekiga
+    name: "Gekiga"
+    category: format
+    aliases:
+      anilist: ["tag:1813"]
+  - slug: graduation-project
+    name: "Graduation Project"
+    category: format
+    aliases:
+      anilist: ["tag:1908"]
+  - slug: long-strip
+    name: "Long Strip"
+    category: format
+    aliases:
+      anilist: ["tag:1789"]
+      mangadex: ["tag:3e2b8dae-350e-4ab8-a8ce-016e844b9f0d"]
+  - slug: mixed-media
+    name: "Mixed Media"
+    category: format
+    aliases:
+      anilist: ["tag:1742"]
+  - slug: no-dialogue
+    name: "No Dialogue"
+    category: format
+    aliases:
+      anilist: ["tag:341"]
+  - slug: non-fiction
+    name: "Non-fiction"
+    category: genre
+    aliases:
+      anilist: ["tag:1337"]
+  - slug: pov
+    name: "POV"
+    category: format
+    aliases:
+      anilist: ["tag:215"]
+  - slug: puppetry
+    name: "Puppetry"
+    category: format
+    aliases:
+      anilist: ["tag:325"]
+  - slug: rotoscoping
+    name: "Rotoscoping"
+    category: format
+    aliases:
+      anilist: ["tag:683"]
+  - slug: short-form-chapter
+    name: "Short-Form Chapter"
+    category: format
+    aliases:
+      anilist: ["tag:1891"]
+  - slug: stop-motion
+    name: "Stop Motion"
+    category: format
+    aliases:
+      anilist: ["tag:323"]
+  - slug: vertical-video
+    name: "Vertical Video"
+    category: format
+    aliases:
+      anilist: ["tag:1790"]
+  - slug: archery
+    name: "Archery"
+    category: theme
+    aliases:
+      anilist: ["tag:251"]
+  - slug: battle-royale
+    name: "Battle Royale"
+    category: theme
+    aliases:
+      anilist: ["tag:101"]
+  - slug: espionage
+    name: "Espionage"
+    category: theme
+    aliases:
+      anilist: ["tag:310"]
+  - slug: fugitive
+    name: "Fugitive"
+    category: theme
+    aliases:
+      anilist: ["tag:226"]
+  - slug: guns
+    name: "Guns"
+    category: theme
+    aliases:
+      anilist: ["tag:157"]
+  - slug: spearplay
+    name: "Spearplay"
+    category: theme
+    aliases:
+      anilist: ["tag:1292"]
+  - slug: swordplay
+    name: "Swordplay"
+    category: theme
+    aliases:
+      anilist: ["tag:43"]
+  - slug: acting
+    name: "Acting"
+    category: theme
+    parent: performing-arts
+    aliases:
+      anilist: ["tag:548"]
+  - slug: ballet
+    name: "Ballet"
+    category: theme
+    parent: performing-arts
+    aliases:
+      anilist: ["tag:1867"]
+  - slug: calligraphy
+    name: "Calligraphy"
+    category: theme
+    parent: visual-arts
+    aliases:
+      anilist: ["tag:204"]
+  - slug: classic-literature
+    name: "Classic Literature"
+    category: theme
+    aliases:
+      anilist: ["tag:227"]
+  - slug: crafts
+    name: "Crafts"
+    category: theme
+    aliases:
+      anilist: ["tag:1850"]
+  - slug: drawing
+    name: "Drawing"
+    category: theme
+    parent: visual-arts
+    aliases:
+      anilist: ["tag:118"]
+  - slug: fashion
+    name: "Fashion"
+    category: theme
+    aliases:
+      anilist: ["tag:410"]
+  - slug: kabuki
+    name: "Kabuki"
+    category: theme
+    parent: performing-arts
+    aliases:
+      anilist: ["tag:1866"]
+  - slug: makeup
+    name: "Makeup"
+    category: theme
+    aliases:
+      anilist: ["tag:1140"]
+  - slug: manzai
+    name: "Manzai"
+    category: theme
+    parent: performing-arts
+    aliases:
+      anilist: ["tag:1835"]
+  - slug: modeling
+    name: "Modeling"
+    category: theme
+    aliases:
+      anilist: ["tag:1848"]
+  - slug: photography
+    name: "Photography"
+    category: theme
+    parent: visual-arts
+    aliases:
+      anilist: ["tag:195"]
+  - slug: rakugo
+    name: "Rakugo"
+    category: theme
+    parent: performing-arts
+    aliases:
+      anilist: ["tag:481"]
+  - slug: writing
+    name: "Writing"
+    category: theme
+    aliases:
+      anilist: ["tag:394"]
+  - slug: band
+    name: "Band"
+    category: theme
+    parent: music
+    aliases:
+      anilist: ["tag:110"]
+  - slug: classical-music
+    name: "Classical Music"
+    category: theme
+    parent: music
+    aliases:
+      anilist: ["tag:1673"]
+  - slug: dancing
+    name: "Dancing"
+    category: theme
+    parent: performing-arts
+    aliases:
+      anilist: ["tag:209"]
+  - slug: hip-hop-music
+    name: "Hip-hop Music"
+    category: theme
+    parent: music
+    aliases:
+      anilist: ["tag:1615"]
+  - slug: jazz-music
+    name: "Jazz Music"
+    category: theme
+    parent: music
+    aliases:
+      anilist: ["tag:1672"]
+  - slug: metal-music
+    name: "Metal Music"
+    category: theme
+    parent: music
+    aliases:
+      anilist: ["tag:1675"]
+  - slug: musical-theater
+    name: "Musical Theater"
+    category: theme
+    parent: performing-arts
+    aliases:
+      anilist: ["tag:265"]
+  - slug: rock-music
+    name: "Rock Music"
+    category: theme
+    parent: music
+    aliases:
+      anilist: ["tag:1674"]
+  - slug: satire
+    name: "Satire"
+    category: theme
+    parent: comedy
+    aliases:
+      anilist: ["tag:80"]
+  - slug: slapstick
+    name: "Slapstick"
+    category: theme
+    parent: comedy
+    aliases:
+      anilist: ["tag:83"]
+  - slug: surreal-comedy
+    name: "Surreal Comedy"
+    category: theme
+    parent: comedy
+    aliases:
+      anilist: ["tag:281"]
+  - slug: bullying
+    name: "Bullying"
+    category: theme
+    aliases:
+      anilist: ["tag:171"]
+  - slug: class-struggle
+    name: "Class Struggle"
+    category: theme
+    aliases:
+      anilist: ["tag:1403"]
+  - slug: coming-of-age
+    name: "Coming of Age"
+    category: theme
+    aliases:
+      anilist: ["tag:102"]
+  - slug: conspiracy
+    name: "Conspiracy"
+    category: theme
+    aliases:
+      anilist: ["tag:456"]
+  - slug: eco-horror
+    name: "Eco-Horror"
+    category: theme
+    parent: horror
+    aliases:
+      anilist: ["tag:1667"]
+  - slug: fake-relationship
+    name: "Fake Relationship"
+    category: theme
+    aliases:
+      anilist: ["tag:1657"]
+  - slug: kingdom-management
+    name: "Kingdom Management"
+    category: theme
+    aliases:
+      anilist: ["tag:1419"]
+  - slug: rehabilitation
+    name: "Rehabilitation"
+    category: theme
+    aliases:
+      anilist: ["tag:311"]
+  - slug: revenge
+    name: "Revenge"
+    category: theme
+    aliases:
+      anilist: ["tag:252"]
+  - slug: suicide
+    name: "Suicide"
+    category: theme
+    aliases:
+      anilist: ["tag:1046"]
+  - slug: tragedy
+    name: "Tragedy"
+    category: theme
+    aliases:
+      anilist: ["tag:85"]
+      mangadex: ["tag:f8f62932-27da-4fe4-8ee1-6779a8c5edba"]
+  - slug: alchemy
+    name: "Alchemy"
+    category: theme
+    aliases:
+      anilist: ["tag:1291"]
+  - slug: body-swapping
+    name: "Body Swapping"
+    category: theme
+    aliases:
+      anilist: ["tag:154"]
+  - slug: cultivation
+    name: "Cultivation"
+    category: theme
+    aliases:
+      anilist: ["tag:326"]
+  - slug: curses
+    name: "Curses"
+    category: theme
+    aliases:
+      anilist: ["tag:1689"]
+  - slug: exorcism
+    name: "Exorcism"
+    category: theme
+    aliases:
+      anilist: ["tag:1719"]
+  - slug: fairy-tale
+    name: "Fairy Tale"
+    category: theme
+    aliases:
+      anilist: ["tag:400"]
+  - slug: henshin
+    name: "Henshin"
+    category: theme
+    aliases:
+      anilist: ["tag:99"]
+  - slug: kaiju
+    name: "Kaiju"
+    category: theme
+    aliases:
+      anilist: ["tag:276"]
+  - slug: magic
+    name: "Magic"
+    category: theme
+    aliases:
+      anilist: ["tag:29"]
+      mangadex: ["tag:a1f53773-c69a-4ce5-8cab-fffcd90b1565"]
+  - slug: necromancy
+    name: "Necromancy"
+    category: theme
+    aliases:
+      anilist: ["tag:1243"]
+  - slug: reverse-isekai
+    name: "Reverse Isekai"
+    category: theme
+    parent: isekai
+    aliases:
+      anilist: ["tag:1907"]
+  - slug: shapeshifting
+    name: "Shapeshifting"
+    category: theme
+    aliases:
+      anilist: ["tag:772"]
+  - slug: steampunk
+    name: "Steampunk"
+    category: theme
+    aliases:
+      anilist: ["tag:95"]
+  - slug: superhero
+    name: "Superhero"
+    category: theme
+    aliases:
+      anilist: ["tag:172"]
+      mangadex: ["tag:7064a261-a137-4d3a-8848-2d385de3a99c"]
+  - slug: wuxia
+    name: "Wuxia"
+    category: theme
+    aliases:
+      anilist: ["tag:303"]
+      mangadex: ["tag:acc803a4-c95a-4c22-86fc-eb6b582d82a2"]
+  - slug: youkai
+    name: "Youkai"
+    category: theme
+    aliases:
+      anilist: ["tag:233"]
+  - slug: board-game
+    name: "Board Game"
+    category: theme
+    aliases:
+      anilist: ["tag:1492"]
+  - slug: e-sports
+    name: "E-Sports"
+    category: theme
+    parent: video-game
+    aliases:
+      anilist: ["tag:792"]
+  - slug: card-battle
+    name: "Card Battle"
+    category: theme
+    aliases:
+      anilist: ["tag:178"]
+  - slug: go
+    name: "Go"
+    category: theme
+    parent: board-game
+    aliases:
+      anilist: ["tag:443"]
+  - slug: karuta
+    name: "Karuta"
+    category: theme
+    aliases:
+      anilist: ["tag:182"]
+  - slug: mahjong
+    name: "Mahjong"
+    category: theme
+    aliases:
+      anilist: ["tag:117"]
+      mangadex: ["tag:cb562697-929f-4d28-9d66-6d3995bf2592"]
+  - slug: poker
+    name: "Poker"
+    category: theme
+    aliases:
+      anilist: ["tag:183"]
+  - slug: shogi
+    name: "Shogi"
+    category: theme
+    parent: board-game
+    aliases:
+      anilist: ["tag:121"]
+  - slug: acrobatics
+    name: "Acrobatics"
+    category: theme
+    parent: sports
+    aliases:
+      anilist: ["tag:1612"]
+  - slug: airsoft
+    name: "Airsoft"
+    category: theme
+    aliases:
+      anilist: ["tag:167"]
+  - slug: american-football
+    name: "American Football"
+    category: theme
+    parent: team-sports
+    aliases:
+      anilist: ["tag:314"]
+  - slug: athletics
+    name: "Athletics"
+    category: theme
+    parent: sports
+    aliases:
+      anilist: ["tag:264"]
+  - slug: badminton
+    name: "Badminton"
+    category: theme
+    parent: sports
+    aliases:
+      anilist: ["tag:235"]
+  - slug: baseball
+    name: "Baseball"
+    category: theme
+    parent: team-sports
+    aliases:
+      anilist: ["tag:149"]
+  - slug: basketball
+    name: "Basketball"
+    category: theme
+    parent: team-sports
+    aliases:
+      anilist: ["tag:192"]
+  - slug: bowling
+    name: "Bowling"
+    category: theme
+    parent: sports
+    aliases:
+      anilist: ["tag:1632"]
+  - slug: boxing
+    name: "Boxing"
+    category: theme
+    parent: combat-sports
+    aliases:
+      anilist: ["tag:169"]
+  - slug: cheerleading
+    name: "Cheerleading"
+    category: theme
+    parent: sports
+    aliases:
+      anilist: ["tag:646"]
+  - slug: cycling
+    name: "Cycling"
+    category: theme
+    parent: sports
+    aliases:
+      anilist: ["tag:151"]
+  - slug: fencing
+    name: "Fencing"
+    category: theme
+    parent: combat-sports
+    aliases:
+      anilist: ["tag:1132"]
+  - slug: fishing
+    name: "Fishing"
+    category: theme
+    aliases:
+      anilist: ["tag:212"]
+  - slug: fitness
+    name: "Fitness"
+    category: theme
+    parent: sports
+    aliases:
+      anilist: ["tag:170"]
+  - slug: football
+    name: "Football"
+    category: theme
+    parent: team-sports
+    aliases:
+      anilist: ["tag:148"]
+  - slug: golf
+    name: "Golf"
+    category: theme
+    parent: sports
+    aliases:
+      anilist: ["tag:532"]
+  - slug: handball
+    name: "Handball"
+    category: theme
+    parent: team-sports
+    aliases:
+      anilist: ["tag:1396"]
+  - slug: ice-sports
+    name: "Ice Sports"
+    category: theme
+    parent: sports
+    aliases:
+      anilist: ["tag:228"]
+  - slug: judo
+    name: "Judo"
+    category: theme
+    parent: combat-sports
+    aliases:
+      anilist: ["tag:1105"]
+  - slug: lacrosse
+    name: "Lacrosse"
+    category: theme
+    parent: team-sports
+    aliases:
+      anilist: ["tag:437"]
+  - slug: parkour
+    name: "Parkour"
+    category: theme
+    parent: sports
+    aliases:
+      anilist: ["tag:949"]
+  - slug: rugby
+    name: "Rugby"
+    category: theme
+    parent: team-sports
+    aliases:
+      anilist: ["tag:221"]
+  - slug: scuba-diving
+    name: "Scuba Diving"
+    category: theme
+    aliases:
+      anilist: ["tag:811"]
+  - slug: skateboarding
+    name: "Skateboarding"
+    category: theme
+    parent: sports
+    aliases:
+      anilist: ["tag:809"]
+  - slug: sumo
+    name: "Sumo"
+    category: theme
+    parent: combat-sports
+    aliases:
+      anilist: ["tag:1080"]
+  - slug: surfing
+    name: "Surfing"
+    category: theme
+    parent: sports
+    aliases:
+      anilist: ["tag:678"]
+  - slug: swimming
+    name: "Swimming"
+    category: theme
+    parent: sports
+    aliases:
+      anilist: ["tag:150"]
+  - slug: table-tennis
+    name: "Table Tennis"
+    category: theme
+    parent: sports
+    aliases:
+      anilist: ["tag:120"]
+  - slug: tennis
+    name: "Tennis"
+    category: theme
+    parent: sports
+    aliases:
+      anilist: ["tag:194"]
+  - slug: volleyball
+    name: "Volleyball"
+    category: theme
+    parent: team-sports
+    aliases:
+      anilist: ["tag:116"]
+  - slug: wrestling
+    name: "Wrestling"
+    category: theme
+    parent: combat-sports
+    aliases:
+      anilist: ["tag:231"]
+  - slug: adoption
+    name: "Adoption"
+    category: theme
+    aliases:
+      anilist: ["tag:1052"]
+  - slug: animals
+    name: "Animals"
+    category: theme
+    aliases:
+      anilist: ["tag:433"]
+      mangadex: ["tag:3de8c75d-8ee3-48ff-98ee-e20a65c86451"]
+  - slug: astronomy
+    name: "Astronomy"
+    category: theme
+    aliases:
+      anilist: ["tag:623"]
+  - slug: biographical
+    name: "Biographical"
+    category: theme
+    aliases:
+      anilist: ["tag:239"]
+  - slug: blackmail
+    name: "Blackmail"
+    category: theme
+    aliases:
+      anilist: ["tag:309"]
+  - slug: body-horror
+    name: "Body Horror"
+    category: theme
+    parent: horror
+    aliases:
+      anilist: ["tag:639"]
+  - slug: body-image
+    name: "Body Image"
+    category: theme
+    aliases:
+      anilist: ["tag:1779"]
+  - slug: brainwashing
+    name: "Brainwashing"
+    category: theme
+    aliases:
+      anilist: ["tag:1899"]
+  - slug: cannibalism
+    name: "Cannibalism"
+    category: theme
+    aliases:
+      anilist: ["tag:870"]
+  - slug: chibi
+    name: "Chibi"
+    category: theme
+    aliases:
+      anilist: ["tag:324"]
+  - slug: cosmic-horror
+    name: "Cosmic Horror"
+    category: theme
+    parent: horror
+    aliases:
+      anilist: ["tag:636"]
+  - slug: creature-taming
+    name: "Creature Taming"
+    category: theme
+    aliases:
+      anilist: ["tag:1771"]
+  - slug: crime
+    name: "Crime"
+    category: theme
+    aliases:
+      anilist: ["tag:648"]
+      mangadex: ["tag:5ca48985-9a9d-4bd8-be29-80dc0303db72"]
+  - slug: crossover
+    name: "Crossover"
+    category: theme
+    aliases:
+      anilist: ["tag:158"]
+  - slug: death-game
+    name: "Death Game"
+    category: theme
+    parent: high-stakes-game
+    aliases:
+      anilist: ["tag:615"]
+  - slug: denpa
+    name: "Denpa"
+    category: theme
+    aliases:
+      anilist: ["tag:654"]
+  - slug: drugs
+    name: "Drugs"
+    category: theme
+    aliases:
+      anilist: ["tag:489"]
+  - slug: economics
+    name: "Economics"
+    category: theme
+    aliases:
+      anilist: ["tag:248"]
+  - slug: environmental
+    name: "Environmental"
+    category: theme
+    aliases:
+      anilist: ["tag:342"]
+  - slug: exiled
+    name: "Exiled"
+    category: theme
+    aliases:
+      anilist: ["tag:1870"]
+  - slug: filmmaking
+    name: "Filmmaking"
+    category: theme
+    aliases:
+      anilist: ["tag:1422"]
+  - slug: found-family
+    name: "Found Family"
+    category: theme
+    aliases:
+      anilist: ["tag:1277"]
+  - slug: gambling
+    name: "Gambling"
+    category: theme
+    aliases:
+      anilist: ["tag:91"]
+  - slug: human-experimentation
+    name: "Human Experimentation"
+    category: theme
+    aliases:
+      anilist: ["tag:1923"]
+  - slug: indigenous-cultures
+    name: "Indigenous Cultures"
+    category: theme
+    aliases:
+      anilist: ["tag:1788"]
+  - slug: lgbtq-themes
+    name: "LGBTQ+ Themes"
+    category: theme
+    aliases:
+      anilist: ["tag:483"]
+  - slug: language-barrier
+    name: "Language Barrier"
+    category: theme
+    aliases:
+      anilist: ["tag:516"]
+  - slug: lost-civilization
+    name: "Lost Civilization"
+    category: theme
+    aliases:
+      anilist: ["tag:466"]
+  - slug: marriage
+    name: "Marriage"
+    category: theme
+    aliases:
+      anilist: ["tag:1433"]
+  - slug: matriarchy
+    name: "Matriarchy"
+    category: theme
+    aliases:
+      anilist: ["tag:1526"]
+  - slug: memory-manipulation
+    name: "Memory Manipulation"
+    category: theme
+    aliases:
+      anilist: ["tag:365"]
+  - slug: meta
+    name: "Meta"
+    category: theme
+    aliases:
+      anilist: ["tag:144"]
+  - slug: mountaineering
+    name: "Mountaineering"
+    category: theme
+    aliases:
+      anilist: ["tag:1544"]
+  - slug: noir
+    name: "Noir"
+    category: theme
+    aliases:
+      anilist: ["tag:327"]
+  - slug: pandemic
+    name: "Pandemic"
+    category: theme
+    aliases:
+      anilist: ["tag:874"]
+  - slug: philosophy
+    name: "Philosophy"
+    category: theme
+    aliases:
+      anilist: ["tag:391"]
+      mangadex: ["tag:b1e97889-25b4-4258-b28b-cd7f4d28ea9b"]
+  - slug: politics
+    name: "Politics"
+    category: theme
+    aliases:
+      anilist: ["tag:103"]
+  - slug: pregnancy
+    name: "Pregnancy"
+    category: theme
+    aliases:
+      anilist: ["tag:397"]
+  - slug: prophecy
+    name: "Prophecy"
+    category: theme
+    aliases:
+      anilist: ["tag:2008"]
+  - slug: proxy-battle
+    name: "Proxy Battle"
+    category: theme
+    aliases:
+      anilist: ["tag:1490"]
+  - slug: psychosexual
+    name: "Psychosexual"
+    category: theme
+    aliases:
+      anilist: ["tag:1670"]
+  - slug: religion
+    name: "Religion"
+    category: theme
+    aliases:
+      anilist: ["tag:1091"]
+  - slug: rescue
+    name: "Rescue"
+    category: theme
+    aliases:
+      anilist: ["tag:1745"]
+  - slug: royal-affairs
+    name: "Royal Affairs"
+    category: theme
+    aliases:
+      anilist: ["tag:1327"]
+  - slug: slavery
+    name: "Slavery"
+    category: theme
+    aliases:
+      anilist: ["tag:247"]
+  - slug: software-development
+    name: "Software Development"
+    category: theme
+    aliases:
+      anilist: ["tag:386"]
+  - slug: terrorism
+    name: "Terrorism"
+    category: theme
+    aliases:
+      anilist: ["tag:285"]
+  - slug: torture
+    name: "Torture"
+    category: theme
+    aliases:
+      anilist: ["tag:1121"]
+  - slug: travel
+    name: "Travel"
+    category: theme
+    aliases:
+      anilist: ["tag:1310"]
+  - slug: vocal-synth
+    name: "Vocal Synth"
+    category: theme
+    aliases:
+      anilist: ["tag:1690"]
+  - slug: war
+    name: "War"
+    category: theme
+    aliases:
+      anilist: ["tag:111"]
+  - slug: assassins
+    name: "Assassins"
+    category: theme
+    aliases:
+      anilist: ["tag:322"]
+  - slug: cult
+    name: "Cult"
+    category: theme
+    aliases:
+      anilist: ["tag:586"]
+  - slug: firefighters
+    name: "Firefighters"
+    category: theme
+    aliases:
+      anilist: ["tag:613"]
+  - slug: gangs
+    name: "Gangs"
+    category: theme
+    parent: organized-crime
+    aliases:
+      anilist: ["tag:106"]
+  - slug: mafia
+    name: "Mafia"
+    category: theme
+    parent: organized-crime
+    aliases:
+      anilist: ["tag:107"]
+      mangadex: ["tag:85daba54-a71c-4554-8a28-9901a8b0afad"]
+  - slug: police
+    name: "Police"
+    category: theme
+    aliases:
+      anilist: ["tag:40"]
+      mangadex: ["tag:df33b754-73a3-4c54-80e6-1a74a8058539"]
+  - slug: triads
+    name: "Triads"
+    category: theme
+    parent: organized-crime
+    aliases:
+      anilist: ["tag:214"]
+  - slug: yakuza
+    name: "Yakuza"
+    category: theme
+    parent: organized-crime
+    aliases:
+      anilist: ["tag:199"]
+  - slug: aviation
+    name: "Aviation"
+    category: theme
+    aliases:
+      anilist: ["tag:355"]
+  - slug: cars
+    name: "Cars"
+    category: theme
+    aliases:
+      anilist: ["tag:10"]
+  - slug: mopeds
+    name: "Mopeds"
+    category: theme
+    aliases:
+      anilist: ["tag:176"]
+  - slug: motorcycles
+    name: "Motorcycles"
+    category: theme
+    aliases:
+      anilist: ["tag:173"]
+  - slug: ships
+    name: "Ships"
+    category: theme
+    aliases:
+      anilist: ["tag:305"]
+  - slug: tanks
+    name: "Tanks"
+    category: theme
+    aliases:
+      anilist: ["tag:174"]
+  - slug: trains
+    name: "Trains"
+    category: theme
+    aliases:
+      anilist: ["tag:122"]
+  - slug: age-gap
+    name: "Age Gap"
+    category: theme
+    aliases:
+      anilist: ["tag:138"]
+  - slug: cheating
+    name: "Cheating"
+    category: theme
+    aliases:
+      anilist: ["tag:1709"]
+  - slug: cohabitation
+    name: "Cohabitation"
+    category: theme
+    aliases:
+      anilist: ["tag:1753"]
+  - slug: heterosexual
+    name: "Heterosexual"
+    category: theme
+    aliases:
+      anilist: ["tag:1045"]
+  - slug: incest
+    name: "Incest"
+    category: theme
+    aliases:
+      anilist: ["tag:128"]
+      mangadex: ["tag:5bd0e105-4481-44ca-b6e7-7544da56b1a3"]
+  - slug: inseki
+    name: "Inseki"
+    category: theme
+    aliases:
+      anilist: ["tag:1102"]
+  - slug: interspecies
+    name: "Interspecies"
+    category: theme
+    aliases:
+      anilist: ["tag:1937"]
+  - slug: matchmaking
+    name: "Matchmaking"
+    category: theme
+    aliases:
+      anilist: ["tag:1624"]
+  - slug: mixed-gender-harem
+    name: "Mixed Gender Harem"
+    category: theme
+    aliases:
+      anilist: ["tag:1361"]
+  - slug: polyamorous
+    name: "Polyamorous"
+    category: theme
+    aliases:
+      anilist: ["tag:1459"]
+  - slug: teens-love
+    name: "Teens' Love"
+    category: theme
+    aliases:
+      anilist: ["tag:649"]
+  - slug: unrequited-love
+    name: "Unrequited Love"
+    category: theme
+    aliases:
+      anilist: ["tag:1539"]
+  - slug: cyberpunk
+    name: "Cyberpunk"
+    category: theme
+    parent: science-fiction
+    aliases:
+      anilist: ["tag:108"]
+  - slug: space-opera
+    name: "Space Opera"
+    category: theme
+    parent: science-fiction
+    aliases:
+      anilist: ["tag:162"]
+  - slug: time-loop
+    name: "Time Loop"
+    category: theme
+    aliases:
+      anilist: ["tag:1596"]
+  - slug: time-manipulation
+    name: "Time Manipulation"
+    category: theme
+    aliases:
+      anilist: ["tag:96"]
+  - slug: tokusatsu
+    name: "Tokusatsu"
+    category: theme
+    aliases:
+      anilist: ["tag:513"]
+  - slug: real-robot
+    name: "Real Robot"
+    category: theme
+    parent: mecha
+    aliases:
+      anilist: ["tag:160"]
+  - slug: super-robot
+    name: "Super Robot"
+    category: theme
+    parent: mecha
+    aliases:
+      anilist: ["tag:159"]
+  - slug: agriculture
+    name: "Agriculture"
+    category: theme
+    aliases:
+      anilist: ["tag:909"]
+  - slug: cute-boys-doing-cute-things
+    name: "Cute Boys Doing Cute Things"
+    category: theme
+    aliases:
+      anilist: ["tag:1063"]
+  - slug: family-life
+    name: "Family Life"
+    category: theme
+    aliases:
+      anilist: ["tag:87"]
+  - slug: horticulture
+    name: "Horticulture"
+    category: theme
+    aliases:
+      anilist: ["tag:1525"]
+  - slug: poverty
+    name: "Poverty"
+    category: theme
+    aliases:
+      anilist: ["tag:2091"]
+
+  # --- MangaDex tags neither MAL nor AniList has ---
+  - slug: monsters
+    name: "Monsters"
+    category: theme
+    aliases:
+      mangadex: ["tag:36fd93ea-e8b8-445e-b836-358f02b3d33d"]
+  - slug: traditional-games
+    name: "Traditional Games"
+    category: theme
+    aliases:
+      mangadex: ["tag:31932a7e-5b8e-49a6-9f12-2afa39dc544c"]
+  - slug: oneshot
+    name: "Oneshot"
+    category: format
+    aliases:
+      mangadex: ["tag:0234a31e-a729-4e28-9d6a-3f87c4966b9e"]
+  - slug: doujinshi
+    name: "Doujinshi"
+    category: format
+    aliases:
+      mangadex: ["tag:b13b2a48-c720-44a9-9c77-39c9979373fb"]
+  - slug: self-published
+    name: "Self-Published"
+    category: format
+    aliases:
+      mangadex: ["tag:891cf039-b895-47f0-9229-bef4c96eccd4"]
+  - slug: web-comic
+    name: "Web Comic"
+    category: format
+    aliases:
+      mangadex: ["tag:e197df38-d0e7-43b5-9b09-2842d0c326dd"]
+
+ignore:
+  - source: myanimelist
+    key: "anime:46"
+    note: "Recognition, not a property of the story; awards would belong on the media record."
+  - source: myanimelist
+    key: "manga:46"
+    note: "Recognition, not a property of the story; awards would belong on the media record."
+  - source: mangadex
+    key: "tag:0a39b5a1-b235-4886-a747-1d05d216532d"
+    note: "Recognition, not a property of the story; awards would belong on the media record."
+  - source: mangadex
+    key: "tag:320831a8-4026-470b-94f6-8353740e6f04"
+    note: "Edition attribute (an official colour release of a black-and-white work), not a property of the work."
+  - source: mangadex
+    key: "tag:7b2ce280-79ef-4c09-9b58-12b7c23a9b78"
+    note: "Edition attribute (fan-coloured scans), not a property of the work."
+  - source: mangadex
+    key: "tag:f4122d1c-3b44-44d0-9936-ff7502c39ad3"
+    note: "Says the work adapts another; that is relation/source data, not a tag."

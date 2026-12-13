@@ -33,6 +33,8 @@ func newRootCmd() *cobra.Command {
 		newValidateCmd(),
 		newMigrateCmd(),
 		newSyncCmd(),
+		newBackfillTagsCmd(),
+		newTaxonomyCmd(),
 	)
 	return root
 }

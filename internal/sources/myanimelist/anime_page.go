@@ -13,6 +13,7 @@ import (
 	"github.com/weeb-vip/anime-scraper-go/internal/fetch"
 	"github.com/weeb-vip/anime-scraper-go/internal/progress"
 	"github.com/weeb-vip/anime-scraper-go/internal/sources/myanimelist/parse"
+	"github.com/weeb-vip/anime-scraper-go/internal/taxonomy"
 )
 
 // animePageScraper scrapes an anime page into the anime table, links it to
@@ -66,6 +67,7 @@ func (s *animePageScraper) Handle(ctx context.Context, data progress.Data) error
 		source = *parsed.Source
 	}
 	s.captureSourceWork(ctx, page.Doc, saved.ID, source)
+	recordTags(ctx, d, page.Doc, taxonomy.MediaAnime, saved.ID)
 
 	if seasonYear != "" && saved.ID != "" {
 		if err := d.Anime.AddSeason(ctx, saved.ID, seasonYear, anime_season.StatusUnknown); err != nil {

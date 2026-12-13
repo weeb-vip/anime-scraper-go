@@ -34,6 +34,8 @@ anime-scraper deduplicate
 anime-scraper validate
 anime-scraper migrate up|down                            # new: golang-migrate
 anime-scraper sync anilist --season WINTER_2027 [--kind anime|manga] [--ids 5114,21] [--updated-since 7d] [--limit N] [--dry-run]
+anime-scraper taxonomy load                              # insert missing tags/aliases from tags.yaml
+anime-scraper taxonomy retag                             # re-derive media_tag for every title
 ```
 
 `-h` is `--headless` (help is `--help`). The Node CLI's two-letter flags
@@ -70,7 +72,13 @@ anime-scraper sync anilist --season WINTER_2027 [--kind anime|manga] [--ids 5114
 - `internal/db/repositories/` — one package per table (entity + Repository
   interface + gorm implementation). Only services use repositories.
 - `internal/services/` — anime, work, links (myanimelist_link), scrape_record,
-  deduplicate.
+  deduplicate, taxonomy (tag normalisation: source tags -> media_tag through
+  tag_alias, the unmapped_tag queue, the tags.yaml loader and `Validate`).
+- `internal/taxonomy/` — the tag contract (`Tagger`, `Admin`, key formats);
+  `seed/tags.yaml` is loaded insert-only at the start of every run.
+  media_tag is derived only by the SQL functions `retag_media`,
+  `retag_source_key`, `retag_all` (scraper-api calls them too: keep their
+  signatures).
 - `db/migrations/` — the schema, idempotent; production's schema was built by
   the Node repo's TypeORM migrations and these are a no-op against it.
 

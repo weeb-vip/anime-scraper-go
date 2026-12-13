@@ -63,6 +63,10 @@ type Repository interface {
 	Duplicates(ctx context.Context) ([]Anime, error)
 	Delete(ctx context.Context, id string) error
 	Count(ctx context.Context) (int64, error)
+	// WithGenresAfter is up to limit anime with a non-empty genres list and
+	// an id after afterID ("" starts at the beginning), ordered by id. Only
+	// ID, TitleEn, TitleJp and Genres are filled in.
+	WithGenresAfter(ctx context.Context, afterID string, limit int) ([]Anime, error)
 	// LinkedCount is anime with a myanimelist_link pointing at them.
 	LinkedCount(ctx context.Context) (int64, error)
 	// Orphaned is anime no myanimelist_link points at.

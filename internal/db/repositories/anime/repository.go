@@ -145,6 +145,21 @@ func (r *AnimeRepository) Delete(ctx context.Context, id string) error {
 	return r.db.DB.WithContext(ctx).Exec(`DELETE FROM "anime" WHERE "id" = ?`, id).Error
 }
 
+// WithGenresAfter is keyset paging over anime whose genres column holds a
+// list (not NULL, "", "[]" or "null"), by id. Only id, the titles and genres
+// are read.
+func (r *AnimeRepository) WithGenresAfter(ctx context.Context, afterID string, limit int) ([]Anime, error) {
+	q := r.db.DB.WithContext(ctx).Table(table).
+		Select("id", "title_en", "title_jp", "genres").
+		Where("genres IS NOT NULL AND btrim(genres) NOT IN ('', '[]', 'null')")
+	if afterID != "" {
+		q = q.Where("id > ?", afterID)
+	}
+	var out []Anime
+	err := q.Order("id").Limit(limit).Find(&out).Error
+	return out, err
+}
+
 func (r *AnimeRepository) Count(ctx context.Context) (int64, error) {
 	var n int64
 	err := r.db.DB.WithContext(ctx).Table(table).Count(&n).Error

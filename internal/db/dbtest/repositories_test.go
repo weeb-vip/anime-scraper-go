@@ -156,6 +156,43 @@ func TestAnimeQueries(t *testing.T) {
 	assert.Equal(t, int64(0), rawInt(t, `SELECT count(*) FROM anime_seasons`), "seasons cascade")
 }
 
+func TestAnimeWithGenresAfter(t *testing.T) {
+	reset(t)
+	repo := anime.NewAnimeRepository(database)
+	var withGenres []string
+	for i := 0; i < 5; i++ {
+		a, err := repo.Upsert(ctx(), &anime.Anime{TitleEn: ptr(fmt.Sprintf("G%d", i)), Genres: types.JSONList{"Action", fmt.Sprint(i)}})
+		require.NoError(t, err)
+		withGenres = append(withGenres, a.ID)
+	}
+	_, err := repo.Upsert(ctx(), &anime.Anime{TitleEn: ptr("no genres")})
+	require.NoError(t, err)
+	for _, raw := range []string{"[]", "", "null", " [] "} {
+		require.NoError(t, database.DB.Exec(`INSERT INTO anime (title_en, genres) VALUES ('empty', ?)`, raw).Error)
+	}
+
+	var got []anime.Anime
+	after := ""
+	for {
+		page, err := repo.WithGenresAfter(ctx(), after, 2)
+		require.NoError(t, err)
+		if len(page) == 0 {
+			break
+		}
+		assert.LessOrEqual(t, len(page), 2)
+		got = append(got, page...)
+		after = page[len(page)-1].ID
+	}
+	ids := []string{}
+	for _, a := range got {
+		ids = append(ids, a.ID)
+		assert.Equal(t, "Action", a.Genres[0])
+		assert.NotNil(t, a.TitleEn)
+	}
+	assert.ElementsMatch(t, withGenres, ids)
+	assert.IsIncreasing(t, ids)
+}
+
 func TestMyanimelistLinkUpsert(t *testing.T) {
 	reset(t)
 	repo := linkrepo.NewMyanimelistLinkRepository(database)
