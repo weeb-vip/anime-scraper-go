@@ -44,6 +44,17 @@ type Syncer struct {
 	Matcher *Matcher
 	Merger  *Merger
 	Log     logger.Logger
+	// Progress, when set, hears about each title (the admin panel's
+	// per-item progress events).
+	Progress TitleProgress
+}
+
+// TitleProgress follows a sync title by title.
+type TitleProgress interface {
+	// Begin is called as a title's sync starts. It returns the context to
+	// sync it in (log lines written in it belong to the title) and the
+	// function to call with how it ended: nil, or the error that failed it.
+	Begin(ctx context.Context, rec *Record) (context.Context, func(error))
 }
 
 // Run syncs the titles opts selects. It stops early only when the source
@@ -55,13 +66,20 @@ func (s *Syncer) Run(ctx context.Context, opts SyncOptions) (Summary, error) {
 			return errLimit
 		}
 		sum.Seen++
-		if err := s.syncOne(ctx, f, opts.DryRun, &sum); err != nil {
-			if ctx.Err() != nil {
-				return ctx.Err()
-			}
-			sum.Failed++
-			s.Log.Warn(ctx, "Could not sync %s: %s", refString(f.Record.Ref), err)
+		tctx, done := ctx, func(error) {}
+		if s.Progress != nil {
+			tctx, done = s.Progress.Begin(ctx, f.Record)
 		}
+		err := s.syncOne(tctx, f, opts.DryRun, &sum)
+		if err != nil && ctx.Err() != nil {
+			done(ctx.Err())
+			return ctx.Err()
+		}
+		if err != nil {
+			sum.Failed++
+			s.Log.Warn(tctx, "Could not sync %s: %s", refString(f.Record.Ref), err)
+		}
+		done(err)
 		return nil
 	}
 
@@ -256,6 +274,9 @@ func howMatched(m *Match) string {
 	}
 	return "matched by " + m.By
 }
+
+// Title is the record's English title, else its romaji, else its Japanese.
+func (r *Record) Title() string { return titleOf(r) }
 
 func titleOf(rec *Record) string {
 	for _, lang := range []string{"en", "romaji", "ja"} {

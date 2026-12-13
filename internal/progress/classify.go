@@ -75,19 +75,29 @@ var typeKinds = map[string]Kind{
 	"episodes":         KindEpisodes,
 	"character":        KindCharacter,
 	"voice_actor":      KindPerson,
+	"anilist":          KindAniList,
+	"mangadex":         KindMangaDex,
+	"mangaupdates":     KindMangaUpdates,
 }
 
+// syncKinds are the titles a catalog sync reports: their item id is the
+// source's own id (kind:id), whatever the URL looks like.
+var syncKinds = map[Kind]bool{KindAniList: true, KindMangaDex: true, KindMangaUpdates: true}
+
 var kindNouns = map[Kind]string{
-	KindSeason:    "season page",
-	KindAnime:     "anime",
-	KindCast:      "cast list",
-	KindEpisodes:  "episode list",
-	KindCharacter: "character",
-	KindPerson:    "voice actor",
-	KindManga:     "manga",
-	KindMangaCast: "manga cast list",
-	KindListing:   "listing page",
-	KindPage:      "page",
+	KindSeason:       "season page",
+	KindAnime:        "anime",
+	KindCast:         "cast list",
+	KindEpisodes:     "episode list",
+	KindCharacter:    "character",
+	KindPerson:       "voice actor",
+	KindManga:        "manga",
+	KindMangaCast:    "manga cast list",
+	KindListing:      "listing page",
+	KindAniList:      "AniList title",
+	KindMangaDex:     "MangaDex title",
+	KindMangaUpdates: "MangaUpdates series",
+	KindPage:         "page",
 }
 
 var (

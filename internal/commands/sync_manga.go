@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
 	"strings"
 	"time"
 
@@ -12,6 +13,8 @@ import (
 	"github.com/weeb-vip/anime-scraper-go/internal/catalog/httpapi"
 	"github.com/weeb-vip/anime-scraper-go/internal/catalog/mangadex"
 	"github.com/weeb-vip/anime-scraper-go/internal/catalog/mangaupdates"
+	"github.com/weeb-vip/anime-scraper-go/internal/logger"
+	"github.com/weeb-vip/anime-scraper-go/internal/progress"
 	"github.com/weeb-vip/anime-scraper-go/internal/taxonomy"
 )
 
@@ -54,7 +57,7 @@ A first, full crosswalk walks everything: --updated-since 2018-01-01.`,
 			if f.endpoint != "" {
 				client.BaseURL = strings.TrimRight(f.endpoint, "/")
 			}
-			return runSync(cmd.Context(), a, "MangaDex", mangadex.NewSource(client), client, opts)
+			return runSync(cmd.Context(), a, "MangaDex", progress.KindMangaDex, mangadex.NewSource(client), client, opts)
 		},
 	}
 	fl := cmd.Flags()
@@ -95,7 +98,7 @@ there is no --updated-since; --limit takes the N least recently fetched.`,
 			src := mangaupdates.NewSource(client, func(ctx context.Context, limit int) ([]string, error) {
 				return data.SourceIDs(ctx, string(taxonomy.MediaWork), taxonomy.SourceMangaUpdate, limit)
 			})
-			return runSync(cmd.Context(), a, "MangaUpdates", src, client, opts)
+			return runSync(cmd.Context(), a, "MangaUpdates", progress.KindMangaUpdates, src, client, opts)
 		},
 	}
 	cmd.Flags().StringVar(&f.ids, "ids", "", "comma-separated MangaUpdates series ids, slugs (pb8uwds) or series URLs")
@@ -180,7 +183,9 @@ func (f mangaSyncFlags) mangaUpdatesOptions() (catalog.SyncOptions, error) {
 	return opts, nil
 }
 
-func runSync(ctx context.Context, a *app, name string, src catalog.Source, client *httpapi.Client, opts catalog.SyncOptions) error {
+// runSync runs one manga source's sync, reporting each title as a progress
+// item of kind, the way sync anilist does.
+func runSync(ctx context.Context, a *app, name string, kind progress.Kind, src catalog.Source, client *httpapi.Client, opts catalog.SyncOptions) error {
 	mode := ""
 	if opts.DryRun {
 		mode = " (dry run: nothing is written)"
@@ -196,8 +201,16 @@ func runSync(ctx context.Context, a *app, name string, src catalog.Source, clien
 		what += fmt.Sprintf(" (at most %d)", opts.Query.Limit)
 	}
 	a.log.Info(ctx, "Syncing %s from %s at up to %d requests a minute%s", what, name, client.PerMinute(), mode)
-	sum, err := a.catalog.Syncer(src).Run(ctx, opts)
+	syncer := a.catalog.Syncer(src)
+	sink := progress.NewSink(a.cfg.ProgressConfig.NatsURL, a.cfg.ProgressConfig.Run, a.cfg.ProgressConfig.SubjectPrefix, logger.SinkLog(a.log))
+	tracker := newSyncTracker(a.cfg.ProgressConfig.Run, sink, a.log)
+	syncer.Progress = syncProgress{tracker: tracker, kind: kind}
+	tracker.RunStarted(strings.Join(os.Args[1:], " "), 1)
+
+	sum, err := syncer.Run(ctx, opts)
 	a.log.Info(ctx, "%s sync finished: %s", name, sum)
+	tracker.RunSummary()
+	sink.Flush()
 	if err != nil {
 		return err
 	}

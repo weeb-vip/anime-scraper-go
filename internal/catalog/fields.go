@@ -294,3 +294,25 @@ func positive(n *int) *int {
 	}
 	return n
 }
+
+// StatusEnum is the Record status for a status column's word (MAL's
+// vocabulary, as anime.status and work.status hold it), or "" for a word
+// with no enum.
+func StatusEnum(kind taxonomy.MediaKind, word string) string {
+	table := animeStatus
+	if kind == taxonomy.MediaWork {
+		table = workStatus
+	}
+	for enum, w := range table {
+		if w == word {
+			return enum
+		}
+	}
+	return ""
+}
+
+// NominalImageWidth is the width a source's picture is taken to have when
+// the source does not say (0 for a source with none on record).
+func NominalImageWidth(source string) int {
+	return nominalImageWidth[source]
+}

@@ -2,6 +2,7 @@ package external_id
 
 import (
 	"context"
+	"fmt"
 
 	"github.com/weeb-vip/anime-scraper-go/internal/db"
 	"github.com/weeb-vip/anime-scraper-go/internal/db/rowsql"
@@ -33,6 +34,28 @@ func (r *ExternalIDRepository) ForMedia(ctx context.Context, kind, mediaID strin
 		Order("source, source_id").
 		Find(&out).Error
 	return out, err
+}
+
+func (r *ExternalIDRepository) RepointOrphaned(ctx context.Context, in *ExternalID) (bool, error) {
+	var table string
+	switch in.MediaKind {
+	case "anime":
+		table = `"anime"`
+	case "work":
+		table = `"work"`
+	default:
+		return false, fmt.Errorf("external_id: unknown media kind %q", in.MediaKind)
+	}
+	matchedBy := in.MatchedBy
+	if matchedBy == "" {
+		matchedBy = MatchedSource
+	}
+	res := r.db.DB.WithContext(ctx).Exec(`
+		UPDATE "external_id" e SET "media_id" = ?, "url" = COALESCE(?, e."url"), "matched_by" = ?
+		WHERE e."media_kind" = ? AND e."source" = ? AND e."source_id" = ?
+		  AND NOT EXISTS (SELECT 1 FROM `+table+` t WHERE t."id" = e."media_id")`,
+		in.MediaID, in.URL, matchedBy, in.MediaKind, in.Source, in.SourceID)
+	return res.RowsAffected == 1, res.Error
 }
 
 func (r *ExternalIDRepository) Insert(ctx context.Context, in *ExternalID) (bool, error) {

@@ -7,8 +7,34 @@ import (
 	workrepo "github.com/weeb-vip/anime-scraper-go/internal/db/repositories/work"
 )
 
+// How UpsertFromMyAnimeList found its work.
+const (
+	MatchedByExternalID = "external_id"
+	MatchedByLink       = "myanimelist_link"
+	MatchedByMalID      = "mal_id"
+	MatchedByNone       = "created"
+)
+
+// WorkUpsert is what UpsertFromMyAnimeList wrote.
+type WorkUpsert struct {
+	Work      *workrepo.Work
+	Created   bool
+	MatchedBy string
+	// MalIDHeldBy is another work that already holds the MAL id (unique);
+	// the matched work was updated without it.
+	MalIDHeldBy string
+}
+
 type WorkServiceImpl interface {
 	Upsert(ctx context.Context, w *workrepo.Work) (*workrepo.Work, error)
+	// UpsertFromMyAnimeList is the MAL manga scrape's write: matched by id
+	// (external_id, the manga link, mal_id), with skipOnUpdate columns left
+	// out of a write to an existing work.
+	UpsertFromMyAnimeList(ctx context.Context, w *workrepo.Work, malURL string, skipOnUpdate []string) (*WorkUpsert, error)
+	// RecordLink points the MAL manga link at workID, matched on the URL
+	// (then the same MAL id under another slug form). It returns another
+	// existing work the link named before, "" when none.
+	RecordLink(ctx context.Context, name, malURL, workID string) (repointedFrom string, err error)
 	FindByMalID(ctx context.Context, malID int) (*workrepo.Work, error)
 	FindByID(ctx context.Context, id string) (*workrepo.Work, error)
 	// Create inserts a new work with a fresh id (no mal_id matching: the

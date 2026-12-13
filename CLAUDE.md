@@ -15,7 +15,7 @@ Build and test with `GOWORK=off` (the parent `~/weeb-vip` has a `go.work`):
 ```bash
 GOWORK=off go build ./...
 GOWORK=off go test ./...
-GOWORK=off go test -tags integration ./internal/db/...   # needs Docker
+GOWORK=off go test -tags integration ./internal/db/... ./internal/scraper/   # needs Docker
 ```
 
 ## Commands (same as the Node CLI)
@@ -65,17 +65,22 @@ anime-scraper taxonomy retag                             # re-derive media_tag f
   AniList's idMal; never by title), merger (field precedence in
   `precedence.go` — the one place to change who wins a field), `Syncer`.
   `anilist/` is the AniList GraphQL client (rate limited, see client.go) and
-  mapping, with recorded responses in `testdata/`. `httpapi/` is the shared
-  REST client (budget, 429/403 pause, 5xx retry, ErrStopRun) used by
-  `mangadex/` and `mangaupdates/`. Both are match-only (`catalog.MatchOnly`):
-  a record matching none of our titles is skipped, never created.
-  MangaUpdates series carry no MAL/AniList ids; `sync mangadex` matches
-  MangaDex manga by their MAL link and links their `mu` link as the work's
-  `mangaupdates` external_id (base36 slug decoded to the decimal id; old
-  numeric ids are retired), and `sync mangaupdates` syncs those rows.
+  mapping, with recorded responses in `testdata/`. `scrape.go` is
+  `ScrapeMerge`: the MAL handlers' way into the same merger (see Rules).
+  `httpapi/` is the shared REST client (budget, 429/403 pause, 5xx retry,
+  ErrStopRun) used by `mangadex/` and `mangaupdates/`. Both are match-only
+  (`catalog.MatchOnly`): a record matching none of our titles is skipped,
+  never created. MangaUpdates series carry no MAL/AniList ids; `sync
+  mangadex` matches MangaDex manga by their MAL link and links their `mu`
+  link as the work's `mangaupdates` external_id (base36 slug decoded to the
+  decimal id; old numeric ids are retired), and `sync mangaupdates` syncs
+  those rows.
 - `internal/progress/` — per-item events to NATS JetStream
   (`scrape.runs.<run>.items`). The JSON is a contract with scraper-api's
-  `scrape_progress` — change both together.
+  `scrape_progress` — change both together. `sync anilist`, `sync mangadex`
+  and `sync mangaupdates` send the same events, one item per title (kinds
+  `anilist`, `mangadex`, `mangaupdates`; id `<kind>:<source id>`), through
+  `catalog.TitleProgress`.
 - `internal/logger/` — the log line format the admin panel parses
   (`[Scraper] - yy-MM-dd HH:mm:ss\tLEVEL [Service] [item:<id>] msg`). A Warn
   logged during a task makes that item "partial".
@@ -107,6 +112,28 @@ anime-scraper taxonomy retag                             # re-derive media_tag f
   through 429s. Terms: credit MangaUpdates and MangaDex; MangaDex forbids ads
   or paid services on sites using its API. Record test fixtures sparingly.
 - Keep log levels as they are: Warn vs Info/Debug changes an item's outcome.
+  One deliberate exception: during a MAL scrape, `catalog.Merger` logs
+  another source's unreadable stored record at Info, not Warn
+  (`QuietUnreadable`, set by `NewScrapeMerge`), because that record's problem
+  should not make the MAL item partial. The AniList sync still warns.
+- MAL scrapes never write a merged column (anything `catalog.MergedColumns`
+  lists) directly: the anime/work services' `UpsertFromMyAnimeList` leaves
+  them out of the update and `Deps.Catalog` (`catalog.ScrapeMerge`) merges
+  MAL's exact page values by precedence, records provenance, the MAL
+  external_id and MAL's source_record. That includes `source_work_id`
+  (`mergeSourceWork`). New merged fields go in `fields.go`/`precedence.go`
+  and the MAL mapping in `sources/myanimelist/catalog.go`.
+- MAL scrapes match rows by id (external_id, the MAL link, mal_id) before
+  title; the title fallback only reaches rows with no mal_id, no external_id
+  and no link. Don't widen it: a wrong match merges two titles. Check link
+  ids with `myanimelist_link.IsRowID`/`RowTarget` before comparing them with a
+  uuid column (legacy ids aren't uuids), record MAL links with
+  `UpsertByLink`/`RecordByLink` (the name+type fallback rewrites remakes'
+  links; `Links.Record` is no longer used by any handler), take the first
+  *live* row from `MalIDTargets` (earlier links can name deleted rows), and
+  never write a `work.mal_id` another work holds (unique index).
+  States the scraper resolves itself (link repointed, mal_id held elsewhere)
+  are Info, not Warn.
 - Queued `progress.Data` keys (`url`, `id`, `type`, `seasonYear`, `title`,
   `characterName`, `malCharacterId`, `givenName`, `familyName`, ...) are part of
   the retry contract with scraper-api.

@@ -66,7 +66,9 @@ func newApp(ctx context.Context) (*app, error) {
 		return nil, err
 	}
 
-	links := links.NewLinkService(linkrepo.NewMyanimelistLinkRepository(database))
+	linkRepo := linkrepo.NewMyanimelistLinkRepository(database)
+	externalIDs := external_id.NewExternalIDRepository(database)
+	links := links.NewLinkService(linkRepo)
 	animeService := anime.NewAnimeService(
 		animerepo.NewAnimeRepository(database),
 		anime_episode.NewAnimeEpisodeRepository(database),
@@ -74,24 +76,26 @@ func newApp(ctx context.Context) (*app, error) {
 		anime_staff.NewAnimeStaffRepository(database),
 		anime_character_staff_link.NewAnimeCharacterStaffLinkRepository(database),
 		anime_season.NewAnimeSeasonRepository(database),
-		linkrepo.NewMyanimelistLinkRepository(database),
+		linkRepo,
 		anime_character_anime_link.NewAnimeCharacterAnimeLinkRepository(database),
+		externalIDs,
 	)
 	workService := work.NewWorkService(
 		workrepo.NewWorkRepository(database),
 		work_character_link.NewWorkCharacterLinkRepository(database),
+		linkRepo,
+		externalIDs,
 	)
 	catalogData := catalogdata.NewCatalogDataService(
-		external_id.NewExternalIDRepository(database),
+		externalIDs,
 		source_record.NewSourceRecordRepository(database),
 		field_provenance.NewFieldProvenanceRepository(database),
 	)
 
 	records := scrape_record.NewScrapeRecordService(cfg.AppConfig.ScrapeRecordFile)
 	tags := taxonomysvc.NewTaxonomyService(taxonomysvc.NewStore(database))
-	pipeline := catalog.NewPipeline(catalogData,
-		&catalog.ServiceMedia{Anime: animeService, Works: workService, Links: links},
-		tags, log.Named("CatalogSync"))
+	media := &catalog.ServiceMedia{Anime: animeService, Works: workService, Links: links}
+	pipeline := catalog.NewPipeline(catalogData, media, tags, log.Named("CatalogSync"))
 	seedLog := log.Named("TaxonomyService")
 
 	runs := scraper.NewRunFactory(cfg.ProgressConfig, scraper.Services{
@@ -100,6 +104,8 @@ func newApp(ctx context.Context) (*app, error) {
 		Links:   links,
 		Records: records,
 		Tags:    tags,
+		// MAL scrapes merge the catalog's columns by precedence.
+		Catalog: catalog.NewScrapeMerge(catalogData, media, log.Named("CatalogMerge")),
 		SeedTags: func(ctx context.Context) error {
 			res, err := tags.LoadSeed(ctx)
 			if err == nil {

@@ -48,7 +48,11 @@ func (r *WorkRepository) FindAllByType(ctx context.Context, t Type) ([]Work, err
 //
 // On insert the list columns are always written: the entity's transformer
 // turned an absent list into "[]".
-func (r *WorkRepository) Upsert(ctx context.Context, in *Work) (*Work, error) {
+//
+// With in.ID set, that row is the one updated when it exists (the caller has
+// matched it already); skipOnUpdate columns are not written to an existing
+// row.
+func (r *WorkRepository) Upsert(ctx context.Context, in *Work, skipOnUpdate ...string) (*Work, error) {
 	clean := types.Columns(in, types.Defined, "created_at", "updated_at")
 	if in.Authors != nil {
 		clean["authors"] = types.JSONList(types.CleanScrapedList(in.Authors))
@@ -58,7 +62,13 @@ func (r *WorkRepository) Upsert(ctx context.Context, in *Work) (*Work, error) {
 	}
 
 	var existing *Work
-	if in.MalID != nil && *in.MalID != 0 {
+	if in.ID != "" {
+		var err error
+		if existing, err = r.FindByID(ctx, in.ID); err != nil {
+			return nil, err
+		}
+	}
+	if existing == nil && in.MalID != nil && *in.MalID != 0 {
 		var err error
 		if existing, err = r.FindByMalID(ctx, *in.MalID); err != nil {
 			return nil, err
@@ -68,6 +78,9 @@ func (r *WorkRepository) Upsert(ctx context.Context, in *Work) (*Work, error) {
 	var out Work
 	if existing != nil {
 		delete(clean, "id")
+		for _, col := range skipOnUpdate {
+			delete(clean, col)
+		}
 		if _, err := rowsql.Update(ctx, r.db.DB, table, clean, true, &out, "id = ?", existing.ID); err != nil {
 			return nil, err
 		}

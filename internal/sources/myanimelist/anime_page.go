@@ -56,16 +56,65 @@ func (s *animePageScraper) Handle(ctx context.Context, data progress.Data) error
 		name = "Unknown"
 	}
 
-	saved, err := d.Anime.UpsertWithMyAnimeListLink(ctx, toAnime(parsed), StripQuery(url), name)
+	malURL := StripQuery(url)
+	scraped := toAnime(parsed)
+	scraped.MalID = animeMalID(malURL)
+	// Without a MAL id there is no catalog record to merge, so every column
+	// is written as before.
+	var merged []string
+	if scraped.MalID != nil {
+		merged = mergedColumns(d, taxonomy.MediaAnime)
+	}
+	res, err := d.Anime.UpsertFromMyAnimeList(ctx, scraped, malURL, name, merged)
 	if err != nil {
 		return err
 	}
-	title := orUndefined(saved.TitleEn)
+	saved := res.Anime
+	if res.RepointedFrom != "" {
+		// Resolved here, so not a warning: external_id (the catalog's match)
+		// wins and the link follows it. The other row is likely a duplicate.
+		d.Log.Info(ctx, "Repointed MyAnimeList link %s from anime %s to anime %s (matched by %s); %s may be a duplicate",
+			malURL, res.RepointedFrom, saved.ID, res.MatchedBy, res.RepointedFrom)
+	}
+	d.Log.Debug(ctx, "Anime %s for %s: %s", saved.ID, malURL, res.MatchedBy)
 
 	source := ""
 	if parsed.Source != nil {
 		source = *parsed.Source
 	}
+	if len(merged) > 0 {
+		adaptedFrom := parse.PickSourceAdaptation(parse.ReadAdaptations(page.Doc), source)
+		rec, vals := animeCatalog(malURL, scraped, adaptedFrom)
+		plan, err := d.Catalog.Merge(ctx, saved.ID, rec, vals, res.Created)
+		if err != nil {
+			return err
+		}
+		if plan.Foreign != "" && res.Created {
+			// Another worker scraping the same MAL id created its row and
+			// recorded the external_id first. The row this scrape just
+			// inserted is a duplicate nothing else refers to yet: drop it and
+			// write to the winner instead (matched by external_id now).
+			if err := d.Anime.Delete(ctx, saved.ID); err != nil {
+				return err
+			}
+			d.Log.Info(ctx, "Anime %s for %s was created by another scrape first; dropped the duplicate %s", plan.Foreign, malURL, saved.ID)
+			if res, err = d.Anime.UpsertFromMyAnimeList(ctx, scraped, malURL, name, merged); err != nil {
+				return err
+			}
+			saved = res.Anime
+			if _, err := d.Catalog.Merge(ctx, saved.ID, rec, vals, res.Created); err != nil {
+				return err
+			}
+		}
+	}
+	// The page's title, as the log lines always named it: the row's
+	// title_en can be another source's after the merge.
+	titleEn := scraped.TitleEn
+	if titleEn == nil {
+		titleEn = saved.TitleEn
+	}
+	title := orUndefined(titleEn)
+
 	s.captureSourceWork(ctx, page.Doc, saved.ID, source)
 	recordTags(ctx, d, page.Doc, taxonomy.MediaAnime, saved.ID)
 
@@ -117,23 +166,23 @@ func (s *animePageScraper) linkSourceWork(ctx context.Context, doc *goquery.Docu
 	}
 	link := StripQuery(picked.Href)
 
-	resolved, err := s.d.Links.Resolve(ctx, link)
+	workID, err := s.resolveWork(ctx, link)
 	if err != nil {
 		return err
 	}
-	if resolved != nil && resolved.RecordID != "" {
-		if err := s.d.Anime.SetSourceWork(ctx, animeID, resolved.RecordID); err != nil {
-			return err
-		}
-		s.d.Log.Debug(ctx, "Linked anime %s to work %s", animeID, resolved.RecordID)
-		return nil
+	if workID != "" {
+		return mergeSourceWork(ctx, s.d, animeID, workID)
 	}
 
-	if _, err := s.d.Links.Record(ctx, linkrepo.UpsertInput{Name: picked.Title, Link: link, Type: linkrepo.RecordManga}); err != nil {
+	if _, err := s.d.Links.RecordByLink(ctx, linkrepo.UpsertInput{Name: picked.Title, Link: link, Type: linkrepo.RecordManga}); err != nil {
 		return err
 	}
 	s.d.Log.Debug(ctx, "Recorded unresolved source work %s for anime %s", link, animeID)
 	return nil
+}
+
+func (s *animePageScraper) resolveWork(ctx context.Context, link string) (string, error) {
+	return resolveLinked(ctx, s.d, link, linkrepo.RecordManga)
 }
 
 // toAnime is Node's parsedData. mal_id is filled in from the URL by the

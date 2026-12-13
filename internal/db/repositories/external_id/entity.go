@@ -42,4 +42,9 @@ type Repository interface {
 	// the ones whose source_record is oldest (or missing) first; limit 0 is
 	// all of them.
 	SourceIDs(ctx context.Context, kind, source string, limit int) ([]string, error)
+	// RepointOrphaned moves the (kind, source, source_id) row to in.MediaID
+	// only when the title it names no longer exists (deleted by
+	// deduplicate); a row naming a live title is left. It reports whether
+	// it moved the row.
+	RepointOrphaned(ctx context.Context, in *ExternalID) (bool, error)
 }

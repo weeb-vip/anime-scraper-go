@@ -2,7 +2,10 @@ package work
 
 import (
 	"context"
+	"strconv"
 
+	"github.com/weeb-vip/anime-scraper-go/internal/db/repositories/external_id"
+	linkrepo "github.com/weeb-vip/anime-scraper-go/internal/db/repositories/myanimelist_link"
 	workrepo "github.com/weeb-vip/anime-scraper-go/internal/db/repositories/work"
 	"github.com/weeb-vip/anime-scraper-go/internal/db/repositories/work_character_link"
 )
@@ -10,10 +13,129 @@ import (
 type WorkService struct {
 	Works          workrepo.Repository
 	CharacterLinks work_character_link.Repository
+	// Links and ExternalIDs are read to match a MAL scrape by id; nil skips
+	// that step.
+	Links       linkrepo.Repository
+	ExternalIDs external_id.Repository
 }
 
-func NewWorkService(works workrepo.Repository, characterLinks work_character_link.Repository) WorkServiceImpl {
-	return &WorkService{Works: works, CharacterLinks: characterLinks}
+func NewWorkService(works workrepo.Repository, characterLinks work_character_link.Repository, links linkrepo.Repository, externalIDs external_id.Repository) WorkServiceImpl {
+	return &WorkService{Works: works, CharacterLinks: characterLinks, Links: links, ExternalIDs: externalIDs}
+}
+
+// UpsertFromMyAnimeList finds the work by id, in the order the anime side
+// uses: external_id for the MAL id, the recorded manga link (the URL as
+// given, then any link for the same MAL id), then mal_id. Works were never
+// matched by title, and are not now. skipOnUpdate columns are not written to
+// an existing work; a new one gets every column.
+//
+// work.mal_id is unique. When the work matched (by external_id or link) is
+// not the one already holding the MAL id -- AniList created a work without
+// a mal_id before the MAL scrape's older row was linked to it -- mal_id is
+// left where it is and MalIDHeldBy names the holder: the scrape still
+// updates the matched work, every run, rather than failing on the index.
+func (s *WorkService) UpsertFromMyAnimeList(ctx context.Context, w *workrepo.Work, malURL string, skipOnUpdate []string) (*WorkUpsert, error) {
+	data := *w
+	data.ID = ""
+	id, by, err := s.matchMyAnimeList(ctx, data.MalID, malURL)
+	if err != nil {
+		return nil, err
+	}
+	if id == "" {
+		// Upsert, not Insert: it cleans the list columns the way the scrape
+		// always has. Nothing has this mal_id, so it inserts.
+		saved, err := s.Works.Upsert(ctx, &data)
+		if err != nil {
+			return nil, err
+		}
+		return &WorkUpsert{Work: saved, Created: true, MatchedBy: MatchedByNone}, nil
+	}
+	res := &WorkUpsert{MatchedBy: by}
+	if data.MalID != nil && *data.MalID != 0 && by != MatchedByMalID {
+		holder, err := s.Works.FindByMalID(ctx, *data.MalID)
+		if err != nil {
+			return nil, err
+		}
+		if holder != nil && holder.ID != id {
+			data.MalID = nil
+			res.MalIDHeldBy = holder.ID
+		}
+	}
+	data.ID = id
+	if res.Work, err = s.Works.Upsert(ctx, &data, skipOnUpdate...); err != nil {
+		return nil, err
+	}
+	return res, nil
+}
+
+// RecordLink points the manga link at workID, keyed on the URL alone (no
+// name fallback that could rewrite another title's link). It returns the
+// other existing work the link named before, if any. Without Links it does
+// nothing.
+func (s *WorkService) RecordLink(ctx context.Context, name, malURL, workID string) (string, error) {
+	if s.Links == nil {
+		return "", nil
+	}
+	_, previous, err := s.Links.UpsertByLink(ctx, linkrepo.UpsertInput{Name: name, Link: malURL, Type: linkrepo.RecordManga, RecordID: workID})
+	if err != nil || previous == "" || previous == workID {
+		return "", err
+	}
+	w, err := s.Works.FindByID(ctx, previous)
+	if err != nil || w == nil {
+		return "", err
+	}
+	return previous, nil
+}
+
+func (s *WorkService) matchMyAnimeList(ctx context.Context, malID *int, malURL string) (string, string, error) {
+	live := func(id string) (bool, error) {
+		if !linkrepo.IsRowID(id) {
+			return false, nil
+		}
+		w, err := s.Works.FindByID(ctx, id)
+		return w != nil, err
+	}
+	hasMalID := malID != nil && *malID != 0
+	if hasMalID && s.ExternalIDs != nil {
+		e, err := s.ExternalIDs.Find(ctx, "work", "myanimelist", strconv.Itoa(*malID))
+		if err != nil {
+			return "", "", err
+		}
+		if e != nil {
+			if ok, err := live(e.MediaID); err != nil || ok {
+				return e.MediaID, MatchedByExternalID, err
+			}
+		}
+	}
+	if s.Links != nil {
+		if malURL != "" {
+			l, err := s.Links.FindByLink(ctx, malURL)
+			if err != nil {
+				return "", "", err
+			}
+			if l != nil && l.Type == linkrepo.RecordManga {
+				if ok, err := live(l.RowTarget()); err != nil || ok {
+					return l.RowTarget(), MatchedByLink, err
+				}
+			}
+		}
+		if hasMalID {
+			id, err := linkrepo.FirstLive(ctx, s.Links, linkrepo.RecordManga, *malID, func(_ context.Context, id string) (bool, error) {
+				return live(id)
+			})
+			if err != nil || id != "" {
+				return id, MatchedByLink, err
+			}
+		}
+	}
+	if hasMalID {
+		found, err := s.Works.FindByMalID(ctx, *malID)
+		if err != nil || found == nil {
+			return "", "", err
+		}
+		return found.ID, MatchedByMalID, nil
+	}
+	return "", "", nil
 }
 
 func (s *WorkService) Upsert(ctx context.Context, w *workrepo.Work) (*workrepo.Work, error) {

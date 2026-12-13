@@ -37,6 +37,9 @@ type Services struct {
 	Works   work.WorkServiceImpl
 	Links   links.LinkServiceImpl
 	Records scrape_record.ScrapeRecordServiceImpl
+	// Catalog merges the columns the multi-source catalog decides; nil
+	// writes them straight from the scrape (the pre-catalog behaviour).
+	Catalog myanimelist.CatalogMerge
 	// Tags normalises source tags; nil skips tagging.
 	Tags taxonomy.Tagger
 	// SeedTags loads tags.yaml entries the database lacks at the start of
@@ -146,6 +149,7 @@ func (f *RunFactory) Start(ctx context.Context, opts RunOptions) (*Run, error) {
 		Works:     f.services.Works,
 		Links:     f.services.Links,
 		Records:   f.services.Records,
+		Catalog:   f.services.Catalog,
 		Tags:      tags,
 		Log:       f.log.Named("MyAnimeListService"),
 		DataTypes: myanimelist.NewDataTypes(opts.DataTypes),

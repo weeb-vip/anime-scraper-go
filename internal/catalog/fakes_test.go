@@ -22,10 +22,13 @@ type fakeData struct {
 	records map[string]source_record.SourceRecord
 	prov    map[string]field_provenance.FieldProvenance
 	writes  int
+	// deleted is titles that no longer exist (for repointing).
+	deleted map[string]bool
 }
 
 func newFakeData() *fakeData {
 	return &fakeData{
+		deleted: map[string]bool{},
 		ids:     map[string]external_id.ExternalID{},
 		records: map[string]source_record.SourceRecord{},
 		prov:    map[string]field_provenance.FieldProvenance{},
@@ -71,6 +74,18 @@ func (d *fakeData) SourceIDs(_ context.Context, kind, source string, limit int) 
 		out = out[:limit]
 	}
 	return out, nil
+}
+
+// RepointOrphanedExternalID moves the row when its title is in d.deleted.
+func (d *fakeData) RepointOrphanedExternalID(_ context.Context, e *external_id.ExternalID) (bool, error) {
+	k := key(e.MediaKind, e.Source, e.SourceID)
+	cur, ok := d.ids[k]
+	if !ok || !d.deleted[cur.MediaID] {
+		return false, nil
+	}
+	d.writes++
+	d.ids[k] = *e
+	return true, nil
 }
 
 func (d *fakeData) SourceRecord(_ context.Context, kind, source, id string) (*source_record.SourceRecord, error) {

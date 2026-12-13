@@ -47,7 +47,8 @@ func newCatalogData() catalogdata.CatalogDataServiceImpl {
 }
 
 func newWorkService() workservice.WorkServiceImpl {
-	return workservice.NewWorkService(work.NewWorkRepository(database), work_character_link.NewWorkCharacterLinkRepository(database))
+	return workservice.NewWorkService(work.NewWorkRepository(database), work_character_link.NewWorkCharacterLinkRepository(database),
+		linkrepo.NewMyanimelistLinkRepository(database), external_id.NewExternalIDRepository(database))
 }
 
 func TestExternalIDRepository(t *testing.T) {
@@ -198,18 +199,18 @@ func TestCatalogServiceMethods(t *testing.T) {
 	_, err = linkSvc.Record(ctx(), linkrepo.UpsertInput{Type: linkrepo.RecordManga, Name: "Unresolved", Link: "https://myanimelist.net/manga/3/Unresolved"})
 	require.NoError(t, err)
 
-	r, err := linkSvc.ResolveMalID(ctx(), linkrepo.RecordAnime, 5114)
-	require.NoError(t, err)
-	assert.Equal(t, a.ID, r.RecordID)
-	r, err = linkSvc.ResolveMalID(ctx(), linkrepo.RecordManga, 2)
-	require.NoError(t, err)
-	assert.Equal(t, w.ID, r.RecordID)
-	r, err = linkSvc.ResolveMalID(ctx(), linkrepo.RecordManga, 3)
-	require.NoError(t, err)
-	assert.Nil(t, r, "an unresolved link is no match")
-	r, err = linkSvc.ResolveMalID(ctx(), linkrepo.RecordAnime, 511)
-	require.NoError(t, err)
-	assert.Nil(t, r, "5114 and 51140 are not 511")
+	first := func(kind linkrepo.RecordType, id int) string {
+		rs, err := linkSvc.MalIDTargets(ctx(), kind, id)
+		require.NoError(t, err)
+		if len(rs) == 0 {
+			return ""
+		}
+		return rs[0].RecordID
+	}
+	assert.Equal(t, a.ID, first(linkrepo.RecordAnime, 5114))
+	assert.Equal(t, w.ID, first(linkrepo.RecordManga, 2))
+	assert.Empty(t, first(linkrepo.RecordManga, 3), "an unresolved link is no match")
+	assert.Empty(t, first(linkrepo.RecordAnime, 511), "5114 and 51140 are not 511")
 }
 
 type recordingTagger struct{ calls []string }

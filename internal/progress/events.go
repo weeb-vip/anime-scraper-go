@@ -27,7 +27,12 @@ const (
 	KindManga     Kind = "manga"      // a manga page; queues its character list
 	KindMangaCast Kind = "manga_cast" // a manga's characters page
 	KindListing   Kind = "listing"    // a ranking or "just added" page read by collect
-	KindPage      Kind = "page"       // anything not recognised above
+	KindAniList   Kind = "anilist"    // a title synced from AniList (sync anilist); not retried as items
+	// KindMangaDex and KindMangaUpdates are titles synced from those sources
+	// (sync mangadex, sync mangaupdates); like AniList's, not retried as items.
+	KindMangaDex     Kind = "mangadex"
+	KindMangaUpdates Kind = "mangaupdates"
+	KindPage         Kind = "page" // anything not recognised above
 )
 
 // FailureClass buckets an error for the admin panel.
