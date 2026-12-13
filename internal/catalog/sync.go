@@ -1,0 +1,272 @@
+package catalog
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"strings"
+
+	"github.com/weeb-vip/anime-scraper-go/internal/logger"
+	"github.com/weeb-vip/anime-scraper-go/internal/taxonomy"
+)
+
+// SyncOptions is one sync run.
+type SyncOptions struct {
+	// Query discovers the titles, unless IDs is set.
+	Query DiscoverQuery
+	// IDs are the source's ids to fetch (of Query.Kind).
+	IDs []string
+	// DryRun fetches and maps but writes nothing; the plan is logged.
+	DryRun bool
+}
+
+// Summary counts a run's titles.
+type Summary struct {
+	Seen, Unchanged, Created, Matched, Changed, Failed int
+}
+
+func (s Summary) String() string {
+	return fmt.Sprintf("%d seen: %d created, %d matched (%d with changes), %d unchanged, %d failed",
+		s.Seen, s.Created, s.Matched, s.Changed, s.Unchanged, s.Failed)
+}
+
+// Syncer runs one source through the pipeline: discover, fetch, store,
+// match, merge.
+type Syncer struct {
+	Source  Source
+	Store   *Store
+	Matcher *Matcher
+	Merger  *Merger
+	Log     logger.Logger
+}
+
+// Run syncs the titles opts selects. It stops early only when the source
+// says to (ErrStopRun) or ctx ends; a title that fails is logged and counted.
+func (s *Syncer) Run(ctx context.Context, opts SyncOptions) (Summary, error) {
+	var sum Summary
+	handle := func(f Fetched) error {
+		if opts.Query.Limit > 0 && sum.Seen >= opts.Query.Limit {
+			return errLimit
+		}
+		sum.Seen++
+		if err := s.syncOne(ctx, f, opts.DryRun, &sum); err != nil {
+			if ctx.Err() != nil {
+				return ctx.Err()
+			}
+			sum.Failed++
+			s.Log.Warn(ctx, "Could not sync %s: %s", refString(f.Record.Ref), err)
+		}
+		return nil
+	}
+
+	full := func() bool { return opts.Query.Limit > 0 && sum.Seen >= opts.Query.Limit }
+	err := s.walk(ctx, opts, handle, full)
+	if errors.Is(err, errLimit) {
+		err = nil
+	}
+	return sum, err
+}
+
+var errLimit = errors.New("limit reached")
+
+func (s *Syncer) walk(ctx context.Context, opts SyncOptions, handle func(Fetched) error, full func() bool) error {
+	kind := opts.Query.Kind
+	if len(opts.IDs) > 0 {
+		ids := opts.IDs
+		if opts.Query.Limit > 0 && len(ids) > opts.Query.Limit {
+			ids = ids[:opts.Query.Limit]
+		}
+		var fetched []Fetched
+		if b, ok := s.Source.(BatchFetcher); ok {
+			var err error
+			if fetched, err = b.FetchBatch(ctx, kind, ids); err != nil {
+				return err
+			}
+		} else {
+			for _, id := range ids {
+				if ctx.Err() != nil {
+					return ctx.Err()
+				}
+				f, err := s.fetch(ctx, Ref{Kind: kind, Source: s.Source.Name(), SourceID: id})
+				if err != nil {
+					if errors.Is(err, ErrStopRun) || ctx.Err() != nil {
+						return err
+					}
+					s.Log.Warn(ctx, "Could not fetch %s %s %s: %s", s.Source.Name(), kind, id, err)
+					continue
+				}
+				fetched = append(fetched, f)
+			}
+		}
+		got := map[string]bool{}
+		for _, f := range fetched {
+			got[f.Record.Ref.SourceID] = true
+			if err := handle(f); err != nil {
+				return err
+			}
+		}
+		for _, id := range ids {
+			if !got[id] {
+				s.Log.Warn(ctx, "%s has no %s with id %s", s.Source.Name(), kind, id)
+			}
+		}
+		return nil
+	}
+
+	if d, ok := s.Source.(RecordDiscoverer); ok {
+		return d.DiscoverRecords(ctx, opts.Query, handle)
+	}
+	refs, err := s.Source.Discover(ctx, opts.Query)
+	if err != nil {
+		return err
+	}
+	for _, ref := range refs {
+		if full() {
+			return nil
+		}
+		f, err := s.fetch(ctx, ref)
+		if err != nil {
+			if errors.Is(err, ErrStopRun) || ctx.Err() != nil {
+				return err
+			}
+			s.Log.Warn(ctx, "Could not fetch %s: %s", refString(ref), err)
+			continue
+		}
+		if err := handle(f); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (s *Syncer) fetch(ctx context.Context, ref Ref) (Fetched, error) {
+	if p, ok := s.Source.(PayloadFetcher); ok {
+		return p.FetchPayload(ctx, ref)
+	}
+	rec, err := s.Source.Fetch(ctx, ref)
+	if err != nil {
+		return Fetched{}, err
+	}
+	return Fetched{Record: rec}, nil
+}
+
+func (s *Syncer) syncOne(ctx context.Context, f Fetched, dryRun bool, sum *Summary) error {
+	rec := f.Record
+	unchanged, _, err := s.Store.Unchanged(ctx, f)
+	if err != nil {
+		return err
+	}
+	if unchanged {
+		// Skipped only when the title was matched before: an earlier run
+		// that stored the record but failed to match is finished now.
+		own, err := s.Store.Data.FindExternalID(ctx, string(rec.Ref.Kind), rec.Ref.Source, rec.Ref.SourceID)
+		if err != nil {
+			return err
+		}
+		if own != nil {
+			sum.Unchanged++
+			s.Log.Debug(ctx, "Unchanged since the last sync: %s (%s %s)", refString(rec.Ref), rec.Ref.Kind, own.MediaID)
+			return nil
+		}
+	}
+
+	match, err := s.Matcher.Match(ctx, rec, dryRun)
+	if err != nil {
+		return fmt.Errorf("matching: %w", err)
+	}
+	plan, err := s.Merger.Plan(ctx, rec.Ref.Kind, match.MediaID, rec, match.Created())
+	if err != nil {
+		return fmt.Errorf("merging: %w", err)
+	}
+	if match.Created() {
+		sum.Created++
+	} else {
+		sum.Matched++
+		if len(plan.Changes) > 0 {
+			sum.Changed++
+		}
+	}
+
+	if dryRun {
+		s.logPlan(ctx, rec, match, plan)
+		return nil
+	}
+	if err := s.Merger.Apply(ctx, plan, rec); err != nil {
+		return fmt.Errorf("merging: %w", err)
+	}
+	// Stored last: a run that fails above stores nothing, so the next run
+	// does not skip the title as unchanged.
+	if err := s.Store.Save(ctx, f); err != nil {
+		return fmt.Errorf("storing: %w", err)
+	}
+	s.Log.Info(ctx, "Synced %s %q: %s %s (%s), %d fields changed",
+		refString(rec.Ref), titleOf(rec), rec.Ref.Kind, match.MediaID, howMatched(match), len(plan.Changes))
+	return nil
+}
+
+func (s *Syncer) logPlan(ctx context.Context, rec *Record, match *Match, plan *Plan) {
+	target := fmt.Sprintf("%s %s (%s)", rec.Ref.Kind, match.MediaID, howMatched(match))
+	if match.Created() {
+		target = "would create a new " + string(rec.Ref.Kind)
+	}
+	s.Log.Info(ctx, "[dry-run] %s %q: %s", refString(rec.Ref), titleOf(rec), target)
+	for _, c := range plan.Changes {
+		s.Log.Info(ctx, "[dry-run]   %s: %s -> %s (%s)", c.Column, Display(c.Old), Display(c.New), c.Source)
+	}
+	if len(plan.Locked) > 0 {
+		s.Log.Info(ctx, "[dry-run]   locked, left alone: %s", strings.Join(plan.Locked, ", "))
+	}
+	if len(plan.Stale) > 0 {
+		s.Log.Info(ctx, "[dry-run]   stale sources demoted: %s", strings.Join(plan.Stale, ", "))
+	}
+	for _, c := range match.Conflicts {
+		s.Log.Info(ctx, "[dry-run]   crossref conflict: %s", c)
+	}
+	if len(rec.Tags) > 0 {
+		s.Log.Info(ctx, "[dry-run]   %d %s tags to the tagger", len(rec.Tags), rec.Ref.Source)
+	}
+}
+
+func howMatched(m *Match) string {
+	switch {
+	case m.Created():
+		return "created"
+	case m.Via != nil && m.By == MatchedByCrossRef:
+		return "matched by crossref " + refString(*m.Via)
+	}
+	return "matched by " + m.By
+}
+
+func titleOf(rec *Record) string {
+	for _, lang := range []string{"en", "romaji", "ja"} {
+		for _, t := range rec.Titles {
+			if t.Lang == lang && t.Text != "" {
+				return t.Text
+			}
+		}
+	}
+	return ""
+}
+
+// Pipeline is the store, matcher and merger every source's sync shares.
+type Pipeline struct {
+	Store   *Store
+	Matcher *Matcher
+	Merger  *Merger
+	Log     logger.Logger
+}
+
+// NewPipeline wires the pipeline. tagger may be nil (tags are then skipped).
+func NewPipeline(data Data, media MediaStore, tagger taxonomy.Tagger, log logger.Logger) *Pipeline {
+	return &Pipeline{
+		Store:   &Store{Data: data},
+		Matcher: &Matcher{Data: data, Media: media, Log: log},
+		Merger:  &Merger{Data: data, Media: media, Tagger: tagger, Log: log},
+		Log:     log,
+	}
+}
+
+// Syncer is the pipeline running src.
+func (p *Pipeline) Syncer(src Source) *Syncer {
+	return &Syncer{Source: src, Store: p.Store, Matcher: p.Matcher, Merger: p.Merger, Log: p.Log}
+}

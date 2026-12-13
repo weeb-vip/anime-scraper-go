@@ -33,6 +33,7 @@ anime-scraper items -h -l 1 <url-or-json>...             # admin-panel retry
 anime-scraper deduplicate
 anime-scraper validate
 anime-scraper migrate up|down                            # new: golang-migrate
+anime-scraper sync anilist --season WINTER_2027 [--kind anime|manga] [--ids 5114,21] [--updated-since 7d] [--limit N] [--dry-run]
 anime-scraper taxonomy load                              # insert missing tags/aliases from tags.yaml
 anime-scraper taxonomy retag                             # re-derive media_tag for every title
 ```
@@ -56,6 +57,12 @@ anime-scraper taxonomy retag                             # re-derive media_tag f
   maps kinds to handlers; `loader.go` loads pages and backs off on MAL's
   heavy-access page. `parse/` holds pure goquery parsers with fixtures in
   `parse/testdata/`.
+- `internal/catalog/` — multi-source catalog: `Source` contract, store
+  (source_record, hash skip), matcher (external_id, then crossrefs such as
+  AniList's idMal; never by title), merger (field precedence in
+  `precedence.go` — the one place to change who wins a field), `Syncer`.
+  `anilist/` is the AniList GraphQL client (rate limited, see client.go) and
+  mapping, with recorded responses in `testdata/`.
 - `internal/progress/` — per-item events to NATS JetStream
   (`scrape.runs.<run>.items`). The JSON is a contract with scraper-api's
   `scrape_progress` — change both together.

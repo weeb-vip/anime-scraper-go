@@ -60,4 +60,8 @@ type Repository interface {
 	// Upsert is keyed on mal_id; nil fields are left. Authors and synonyms
 	// are cleaned of MAL's placeholders on the way in.
 	Upsert(ctx context.Context, in *Work) (*Work, error)
+	// Insert writes a new row with a fresh id; nil fields take the defaults.
+	Insert(ctx context.Context, in *Work) (*Work, error)
+	// UpdateColumns sets exactly cols on the row (and moves updated_at).
+	UpdateColumns(ctx context.Context, id string, cols map[string]any) error
 }

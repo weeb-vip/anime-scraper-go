@@ -28,6 +28,33 @@ func (r *AnimeRepository) FindByID(ctx context.Context, id string) (*Anime, erro
 	return &a, nil
 }
 
+func (r *AnimeRepository) FindByMalID(ctx context.Context, malID int) (*Anime, error) {
+	var a Anime
+	err := r.db.DB.WithContext(ctx).Where("mal_id = ?", malID).Order("created_at, id").Take(&a).Error
+	if missing, err := rowsql.NotFound(err); missing || err != nil {
+		return nil, err
+	}
+	return &a, nil
+}
+
+func (r *AnimeRepository) Insert(ctx context.Context, in *Anime) (*Anime, error) {
+	clean := types.Columns(in, types.Truthy, "created_at", "updated_at")
+	clean["id"] = uuid.NewString()
+	var out Anime
+	if err := rowsql.Insert(ctx, r.db.DB, table, clean, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+func (r *AnimeRepository) UpdateColumns(ctx context.Context, id string, cols map[string]any) error {
+	if len(cols) == 0 {
+		return nil
+	}
+	_, err := rowsql.Update(ctx, r.db.DB, table, cols, true, nil, "id = ?", id)
+	return err
+}
+
 // Upsert ports AnimeRepository.upsert. Every falsy field is dropped first
 // (`!body[key]`). The row to update is the one with in.ID when it is given --
 // and when no row has that id, a new row is inserted with it. Otherwise it is

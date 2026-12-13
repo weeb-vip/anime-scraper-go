@@ -1,0 +1,328 @@
+{
+ "data": {
+  "Page": {
+   "pageInfo": {
+    "hasNextPage": true
+   },
+   "media": [
+    {
+     "id": 169579,
+     "idMal": 56732,
+     "type": "ANIME",
+     "format": "TV",
+     "status": "NOT_YET_RELEASED",
+     "countryOfOrigin": "JP",
+     "isAdult": false,
+     "siteUrl": "https://anilist.co/anime/169579",
+     "updatedAt": 1797174015,
+     "season": "WINTER",
+     "seasonYear": 2027,
+     "title": {
+      "romaji": "Sekai Saikou no Ansatsusha, Isekai Kizoku ni Tensei suru 2nd Season",
+      "english": null,
+      "native": "世界最高の暗殺者、異世界貴族に転生する 2ndシーズン"
+     },
+     "synonyms": [
+      "Ansatsu Kizoku"
+     ],
+     "description": "The second season of <i>Sekai Saikou no Ansatsusha, Isekai Kizoku ni Tensei suru.</i>",
+     "startDate": {
+      "year": 2027,
+      "month": 1,
+      "day": 6
+     },
+     "endDate": {
+      "year": null,
+      "month": null,
+      "day": null
+     },
+     "episodes": null,
+     "duration": null,
+     "chapters": null,
+     "volumes": null,
+     "coverImage": {
+      "extraLarge": "https://s4.anilist.co/file/anilistcdn/media/anime/cover/large/bx169579-KxMH0iq7jlPr.png",
+      "large": "https://s4.anilist.co/file/anilistcdn/media/anime/cover/medium/bx169579-KxMH0iq7jlPr.png"
+     },
+     "averageScore": null,
+     "popularity": 33366,
+     "genres": [
+      "Action",
+      "Adventure",
+      "Drama",
+      "Fantasy",
+      "Mystery",
+      "Romance"
+     ],
+     "tags": [
+      {
+       "id": 322,
+       "name": "Assassins",
+       "rank": 80,
+       "isMediaSpoiler": false,
+       "isGeneralSpoiler": false
+      },
+      {
+       "id": 244,
+       "name": "Isekai",
+       "rank": 75,
+       "isMediaSpoiler": false,
+       "isGeneralSpoiler": false
+      },
+      {
+       "id": 82,
+       "name": "Male Protagonist",
+       "rank": 60,
+       "isMediaSpoiler": false,
+       "isGeneralSpoiler": false
+      },
+      {
+       "id": 23,
+       "name": "Female Harem",
+       "rank": 50,
+       "isMediaSpoiler": false,
+       "isGeneralSpoiler": false
+      }
+     ],
+     "relations": {
+      "edges": [
+       {
+        "relationType": "SOURCE",
+        "node": {
+         "id": 107604,
+         "idMal": 120548,
+         "type": "MANGA"
+        }
+       },
+       {
+        "relationType": "PREQUEL",
+        "node": {
+         "id": 129898,
+         "idMal": 47790,
+         "type": "ANIME"
+        }
+       },
+       {
+        "relationType": "ALTERNATIVE",
+        "node": {
+         "id": 107603,
+         "idMal": 117886,
+         "type": "MANGA"
+        }
+       }
+      ]
+     }
+    },
+    {
+     "id": 171630,
+     "idMal": 57557,
+     "type": "ANIME",
+     "format": "ONA",
+     "status": "NOT_YET_RELEASED",
+     "countryOfOrigin": "JP",
+     "isAdult": false,
+     "siteUrl": "https://anilist.co/anime/171630",
+     "updatedAt": 1797174016,
+     "season": "WINTER",
+     "seasonYear": 2027,
+     "title": {
+      "romaji": "THE ONE PIECE",
+      "english": "THE ONE PIECE",
+      "native": "THE ONE PIECE"
+     },
+     "synonyms": [
+      "ザワンピース"
+     ],
+     "description": "To commemorate the <i>ONE PIECE</i> anime's 25th anniversary: <i>THE ONE PIECE</i> anime by WIT Studio will recreate the story of the original <i>ONE PIECE</i> manga, starting from the East Blue arc.<br><br>\n\nMonkey D. Luffy charts a course for the legendary One Piece, recruiting a ragtag crew as he chases his dream of becoming king of the pirates.<br><br>\n\n(Source: Netflix, edited)",
+     "startDate": {
+      "year": 2027,
+      "month": 2,
+      "day": 4
+     },
+     "endDate": {
+      "year": null,
+      "month": null,
+      "day": null
+     },
+     "episodes": 7,
+     "duration": 43,
+     "chapters": null,
+     "volumes": null,
+     "coverImage": {
+      "extraLarge": "https://s4.anilist.co/file/anilistcdn/media/anime/cover/large/bx171630-JDUHqR6V2prg.jpg",
+      "large": "https://s4.anilist.co/file/anilistcdn/media/anime/cover/medium/bx171630-JDUHqR6V2prg.jpg"
+     },
+     "averageScore": null,
+     "popularity": 33891,
+     "genres": [
+      "Adventure"
+     ],
+     "tags": [
+      {
+       "id": 1310,
+       "name": "Travel",
+       "rank": 96,
+       "isMediaSpoiler": false,
+       "isGeneralSpoiler": false
+      },
+      {
+       "id": 201,
+       "name": "Pirates",
+       "rank": 96,
+       "isMediaSpoiler": false,
+       "isGeneralSpoiler": false
+      },
+      {
+       "id": 56,
+       "name": "Shounen",
+       "rank": 93,
+       "isMediaSpoiler": false,
+       "isGeneralSpoiler": false
+      },
+      {
+       "id": 105,
+       "name": "Ensemble Cast",
+       "rank": 93,
+       "isMediaSpoiler": false,
+       "isGeneralSpoiler": false
+      },
+      {
+       "id": 1277,
+       "name": "Found Family",
+       "rank": 92,
+       "isMediaSpoiler": false,
+       "isGeneralSpoiler": false
+      },
+      {
+       "id": 66,
+       "name": "Super Power",
+       "rank": 89,
+       "isMediaSpoiler": false,
+       "isGeneralSpoiler": false
+      },
+      {
+       "id": 103,
+       "name": "Politics",
+       "rank": 83,
+       "isMediaSpoiler": false,
+       "isGeneralSpoiler": false
+      },
+      {
+       "id": 82,
+       "name": "Male Protagonist",
+       "rank": 82,
+       "isMediaSpoiler": false,
+       "isGeneralSpoiler": false
+      },
+      {
+       "id": 305,
+       "name": "Ships",
+       "rank": 82,
+       "isMediaSpoiler": false,
+       "isGeneralSpoiler": false
+      },
+      {
+       "id": 104,
+       "name": "Anti-Hero",
+       "rank": 62,
+       "isMediaSpoiler": false,
+       "isGeneralSpoiler": false
+      },
+      {
+       "id": 109,
+       "name": "Primarily Adult Cast",
+       "rank": 56,
+       "isMediaSpoiler": false,
+       "isGeneralSpoiler": false
+      },
+      {
+       "id": 43,
+       "name": "Swordplay",
+       "rank": 55,
+       "isMediaSpoiler": false,
+       "isGeneralSpoiler": false
+      }
+     ],
+     "relations": {
+      "edges": [
+       {
+        "relationType": "SOURCE",
+        "node": {
+         "id": 30013,
+         "idMal": 13,
+         "type": "MANGA"
+        }
+       },
+       {
+        "relationType": "ALTERNATIVE",
+        "node": {
+         "id": 21,
+         "idMal": 21,
+         "type": "ANIME"
+        }
+       }
+      ]
+     }
+    },
+    {
+     "id": 173334,
+     "idMal": 57821,
+     "type": "ANIME",
+     "format": "TV_SHORT",
+     "status": "NOT_YET_RELEASED",
+     "countryOfOrigin": "JP",
+     "isAdult": false,
+     "siteUrl": "https://anilist.co/anime/173334",
+     "updatedAt": 1797170522,
+     "season": "WINTER",
+     "seasonYear": 2027,
+     "title": {
+      "romaji": "Wanpaku! Touken Ranbu",
+      "english": null,
+      "native": "わんぱく！刀剣乱舞"
+     },
+     "synonyms": [
+      "Mischievous! Touken Ranbu"
+     ],
+     "description": "Announced at <i>Touken Ranbu Online Ninth Anniversary's Eve! Nine Big Announcements Starting at Nine</i>.",
+     "startDate": {
+      "year": 2027,
+      "month": 1,
+      "day": 6
+     },
+     "endDate": {
+      "year": null,
+      "month": null,
+      "day": null
+     },
+     "episodes": null,
+     "duration": null,
+     "chapters": null,
+     "volumes": null,
+     "coverImage": {
+      "extraLarge": "https://s4.anilist.co/file/anilistcdn/media/anime/cover/large/bx173334-rtALPI5XZ0nG.png",
+      "large": "https://s4.anilist.co/file/anilistcdn/media/anime/cover/medium/bx173334-rtALPI5XZ0nG.png"
+     },
+     "averageScore": null,
+     "popularity": 296,
+     "genres": [
+      "Comedy"
+     ],
+     "tags": [],
+     "relations": {
+      "edges": [
+       {
+        "relationType": "PARENT",
+        "node": {
+         "id": 21741,
+         "idMal": 33023,
+         "type": "ANIME"
+        }
+       }
+      ]
+     }
+    }
+   ]
+  }
+ }
+}

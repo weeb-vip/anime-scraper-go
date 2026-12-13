@@ -47,6 +47,15 @@ type AnimeServiceImpl interface {
 	// AddSeason records that an anime aired in season (e.g. SUMMER_2025).
 	AddSeason(ctx context.Context, animeID, season string, status anime_season.Status) error
 
+	// FindByID is the anime, or nil.
+	FindByID(ctx context.Context, id string) (*animerepo.Anime, error)
+	// FindByMalID is the oldest anime whose mal_id is malID, or nil.
+	FindByMalID(ctx context.Context, malID int) (*animerepo.Anime, error)
+	// Create inserts a new anime with a fresh id. Unlike the upserts it never
+	// matches an existing row by title: the catalog merge matches by id only.
+	Create(ctx context.Context, in *animerepo.Anime) (*animerepo.Anime, error)
+	// UpdateFields sets exactly cols (column name to value) on the anime.
+	UpdateFields(ctx context.Context, id string, cols map[string]any) error
 	// WithGenresAfter pages through anime that have stored genres, by id:
 	// up to limit rows after afterID ("" for the first page). Only ID,
 	// TitleEn, TitleJp and Genres are filled in.

@@ -5,6 +5,7 @@ import (
 	"os"
 
 	"github.com/weeb-vip/anime-scraper-go/config"
+	"github.com/weeb-vip/anime-scraper-go/internal/catalog"
 	"github.com/weeb-vip/anime-scraper-go/internal/db"
 	animerepo "github.com/weeb-vip/anime-scraper-go/internal/db/repositories/anime"
 	"github.com/weeb-vip/anime-scraper-go/internal/db/repositories/anime_character"
@@ -13,12 +14,16 @@ import (
 	"github.com/weeb-vip/anime-scraper-go/internal/db/repositories/anime_episode"
 	"github.com/weeb-vip/anime-scraper-go/internal/db/repositories/anime_season"
 	"github.com/weeb-vip/anime-scraper-go/internal/db/repositories/anime_staff"
+	"github.com/weeb-vip/anime-scraper-go/internal/db/repositories/external_id"
+	"github.com/weeb-vip/anime-scraper-go/internal/db/repositories/field_provenance"
 	linkrepo "github.com/weeb-vip/anime-scraper-go/internal/db/repositories/myanimelist_link"
+	"github.com/weeb-vip/anime-scraper-go/internal/db/repositories/source_record"
 	workrepo "github.com/weeb-vip/anime-scraper-go/internal/db/repositories/work"
 	"github.com/weeb-vip/anime-scraper-go/internal/db/repositories/work_character_link"
 	"github.com/weeb-vip/anime-scraper-go/internal/logger"
 	"github.com/weeb-vip/anime-scraper-go/internal/scraper"
 	"github.com/weeb-vip/anime-scraper-go/internal/services/anime"
+	"github.com/weeb-vip/anime-scraper-go/internal/services/catalogdata"
 	"github.com/weeb-vip/anime-scraper-go/internal/services/deduplicate"
 	"github.com/weeb-vip/anime-scraper-go/internal/services/links"
 	"github.com/weeb-vip/anime-scraper-go/internal/services/scrape_record"
@@ -35,6 +40,8 @@ type app struct {
 	anime   anime.AnimeServiceImpl
 	scraper scraper.ScraperServiceImpl
 	dedupe  deduplicate.DeduplicateServiceImpl
+	// catalog is the multi-source sync pipeline (sync commands).
+	catalog *catalog.Pipeline
 	// tags is the tag taxonomy (scrapes and backfill-tags write through it).
 	tags taxonomy.Tagger
 	// taxonomy is the same service as tags, for the taxonomy commands.
@@ -74,8 +81,17 @@ func newApp(ctx context.Context) (*app, error) {
 		workrepo.NewWorkRepository(database),
 		work_character_link.NewWorkCharacterLinkRepository(database),
 	)
+	catalogData := catalogdata.NewCatalogDataService(
+		external_id.NewExternalIDRepository(database),
+		source_record.NewSourceRecordRepository(database),
+		field_provenance.NewFieldProvenanceRepository(database),
+	)
+
 	records := scrape_record.NewScrapeRecordService(cfg.AppConfig.ScrapeRecordFile)
 	tags := taxonomysvc.NewTaxonomyService(taxonomysvc.NewStore(database))
+	pipeline := catalog.NewPipeline(catalogData,
+		&catalog.ServiceMedia{Anime: animeService, Works: workService, Links: links},
+		tags, log.Named("CatalogSync"))
 	seedLog := log.Named("TaxonomyService")
 
 	runs := scraper.NewRunFactory(cfg.ProgressConfig, scraper.Services{
@@ -102,6 +118,7 @@ func newApp(ctx context.Context) (*app, error) {
 		dedupe:   deduplicate.NewDeduplicateService(animeService, log),
 		tags:     tags,
 		taxonomy: tags,
+		catalog:  pipeline,
 	}, nil
 }
 

@@ -44,6 +44,13 @@ func (Anime) TableName() string { return "anime" }
 // Repository is anime's data access.
 type Repository interface {
 	FindByID(ctx context.Context, id string) (*Anime, error)
+	// FindByMalID is the oldest anime with that mal_id, or nil.
+	FindByMalID(ctx context.Context, malID int) (*Anime, error)
+	// Insert writes a new row with a fresh id, never matching an existing
+	// one (no title matching); nil and empty fields take the defaults.
+	Insert(ctx context.Context, in *Anime) (*Anime, error)
+	// UpdateColumns sets exactly cols on the row (and moves updated_at).
+	UpdateColumns(ctx context.Context, id string, cols map[string]any) error
 	// Upsert writes the anime's non-empty fields (the Node scraper skipped
 	// every falsy value: nil, "", 0). With in.ID set it updates that row;
 	// otherwise it matches on title_en and title_jp (both when both are set,
