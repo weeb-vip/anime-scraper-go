@@ -27,6 +27,9 @@ type Repository interface {
 	// Set records source as the field's supplier. A locked row is left as it
 	// is; it reports whether a row was written.
 	Set(ctx context.Context, kind, mediaID, field, source string) (bool, error)
+	// SetMany is Set for several fields of one title (field to source) in
+	// one statement; it reports how many rows were written.
+	SetMany(ctx context.Context, kind, mediaID string, sources map[string]string) (int, error)
 	// SetLocked locks or unlocks a field, creating the row (with source) when
 	// there is none.
 	SetLocked(ctx context.Context, kind, mediaID, field, source string, locked bool) error

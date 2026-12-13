@@ -7,6 +7,7 @@ import (
 	"github.com/weeb-vip/anime-scraper-go/internal/db"
 	"github.com/weeb-vip/anime-scraper-go/internal/db/rowsql"
 	"github.com/weeb-vip/anime-scraper-go/internal/db/types"
+	"gorm.io/gorm"
 )
 
 const table = "anime_character"
@@ -45,6 +46,19 @@ func (r *AnimeCharacterRepository) merge(ctx context.Context, found *AnimeCharac
 		return nil, err
 	}
 	return &out, nil
+}
+
+// recoverable runs a write whose unique violation the caller answers (by
+// re-reading the winner) as rowsql.Recoverable: in a savepoint inside a
+// transaction, so the transaction survives it.
+func (r *AnimeCharacterRepository) recoverable(ctx context.Context, fn func(r *AnimeCharacterRepository) (*AnimeCharacter, error)) (*AnimeCharacter, error) {
+	var out *AnimeCharacter
+	err := rowsql.Recoverable(ctx, r.db.DB, func(tx *gorm.DB) error {
+		var err error
+		out, err = fn(&AnimeCharacterRepository{db: &db.DB{DB: tx}})
+		return err
+	})
+	return out, err
 }
 
 func (r *AnimeCharacterRepository) insert(ctx context.Context, cols map[string]any) (*AnimeCharacter, error) {
@@ -101,7 +115,7 @@ func (r *AnimeCharacterRepository) UpsertByMalCharacterID(ctx context.Context, m
 			cols[col] = ""
 		}
 	}
-	saved, err := r.insert(ctx, cols)
+	saved, err := r.recoverable(ctx, func(r *AnimeCharacterRepository) (*AnimeCharacter, error) { return r.insert(ctx, cols) })
 	if err == nil {
 		return saved, nil
 	}
@@ -158,10 +172,14 @@ func (r *AnimeCharacterRepository) ResolveCanonical(ctx context.Context, legacy 
 		return nil, err
 	}
 	if current != nil {
-		saved, err = r.merge(ctx, current, types.Columns(&promoted, types.Defined, meta...))
+		saved, err = r.recoverable(ctx, func(r *AnimeCharacterRepository) (*AnimeCharacter, error) {
+			return r.merge(ctx, current, types.Columns(&promoted, types.Defined, meta...))
+		})
 	} else {
 		// save() of an entity whose row is gone inserts it.
-		saved, err = r.insert(ctx, types.Columns(&promoted, types.InsertValue, "created_at", "updated_at"))
+		saved, err = r.recoverable(ctx, func(r *AnimeCharacterRepository) (*AnimeCharacter, error) {
+			return r.insert(ctx, types.Columns(&promoted, types.InsertValue, "created_at", "updated_at"))
+		})
 	}
 	if err == nil {
 		return saved, nil

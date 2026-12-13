@@ -10,6 +10,7 @@ import (
 	"github.com/weeb-vip/anime-scraper-go/internal/db"
 	"github.com/weeb-vip/anime-scraper-go/internal/db/rowsql"
 	"github.com/weeb-vip/anime-scraper-go/internal/db/types"
+	"gorm.io/gorm"
 )
 
 const table = "work"
@@ -154,7 +155,12 @@ func (r *WorkRepository) ClaimMalID(ctx context.Context, id string, malID int) (
 		}
 		return holder.ID, nil
 	}
-	err = r.UpdateColumns(ctx, id, map[string]any{"mal_id": malID})
+	// Recoverable: losing the race to another writer is answered below,
+	// which inside a transaction needs the failed update in a savepoint.
+	err = rowsql.Recoverable(ctx, r.db.DB, func(tx *gorm.DB) error {
+		_, err := rowsql.Update(ctx, tx, table, map[string]any{"mal_id": malID}, true, nil, "id = ?", id)
+		return err
+	})
 	if c, ok := rowsql.UniqueConstraint(err); ok && isMalIDIndex(c) {
 		if holder, ferr := r.FindByMalID(ctx, malID); ferr == nil && holder != nil {
 			return holder.ID, nil

@@ -67,6 +67,8 @@ func newListed(t *testing.T, log logger.Logger, ids ...string) (*Syncer, *listed
 	}
 	p := NewPipeline(d, m, nil, log)
 	p.Merger.Now = func() time.Time { return now }
+	// Through the transaction path, as app.go wires it.
+	p.Tx = (&fakeTx{repos: Repos{Data: d, Media: m}}).run
 	return p.Syncer(src), src, d
 }
 

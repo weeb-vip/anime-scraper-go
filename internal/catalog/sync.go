@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"strings"
 
+	"github.com/weeb-vip/anime-scraper-go/internal/db/repositories/external_id"
 	"github.com/weeb-vip/anime-scraper-go/internal/logger"
 	"github.com/weeb-vip/anime-scraper-go/internal/taxonomy"
 )
@@ -51,6 +52,11 @@ type Syncer struct {
 	// Progress, when set, hears about each title (the admin panel's
 	// per-item progress events).
 	Progress TitleProgress
+	// Tx, when set, runs each title's writes in one transaction (TxOn):
+	// the sync of a fetched title, and the gone/moved bookkeeping of one
+	// that could not be fetched. Nil writes through Store, Matcher and
+	// Merger directly.
+	Tx Tx
 
 	// One run's tally of tries and retirements, for the retirement circuit
 	// breaker (see fetchFailed), and of fetches that failed.
@@ -129,7 +135,9 @@ func (s *Syncer) Run(ctx context.Context, opts SyncOptions) (Summary, error) {
 		if matchOnly && !opts.DryRun {
 			// Tried, whatever came of it: the least recently tried ids are
 			// synced first (MangaUpdates), so this one moves to the back.
-			// The source answered with the title, so it is not gone.
+			// The source answered with the title, so it is not gone. After
+			// the title's transaction, so a failed touch (a Warn) never
+			// undoes a good merge.
 			s.touch(ctx, f.Record.Ref, true)
 		}
 		begin() // a title that failed before it was known not to be ours
@@ -251,29 +259,33 @@ func (s *Syncer) fetchOne(ctx context.Context, ref Ref, dryRun bool, handle func
 func (s *Syncer) movedTo(ctx context.Context, ref Ref, moved *MovedError, handle func(Fetched) error) error {
 	to := moved.Fetched.Record.Ref
 	kind := string(ref.Kind)
-	fail := func(err error) error { return s.fetchFailed(ctx, ref, fmt.Errorf("%w: %w", moved, err), false) }
-	row, err := s.Store.Data.FindExternalID(ctx, kind, ref.Source, ref.SourceID)
+	// The move is one transaction of its own, before the new id's sync: it
+	// is a fact about the source's ids and stands even when that sync fails.
+	var row *external_id.ExternalID
+	var rekeyed bool
+	err := inTx(ctx, s.Tx, s.repos(), func(r Repos) error {
+		row, rekeyed = nil, false
+		var err error
+		if row, err = r.Data.FindExternalID(ctx, kind, ref.Source, ref.SourceID); err != nil || row == nil || row.Retired() {
+			return err
+		}
+		if rekeyed, err = r.Data.RekeyExternalID(ctx, kind, ref.Source, ref.SourceID, to.SourceID); err != nil || rekeyed {
+			return err
+		}
+		// The new id has a row already: the old one is a duplicate of it.
+		return r.Data.SoftRetireExternalID(ctx, kind, ref.Source, ref.SourceID)
+	})
 	if err != nil {
-		return fail(err)
+		return s.fetchFailed(ctx, ref, fmt.Errorf("%w: %w", moved, err), false)
 	}
 	switch {
 	case row == nil:
 		s.Log.Info(ctx, "%s answers as %s (merged); no row of ours to move", refString(ref), refString(to))
 	case row.Retired():
 		s.Log.Info(ctx, "%s answers as %s (merged); its row is retired", refString(ref), refString(to))
+	case rekeyed:
+		s.Log.Info(ctx, "Moved %s to %s on %s %s: the source merged it into that id", refString(ref), refString(to), ref.Kind, row.MediaID)
 	default:
-		ok, err := s.Store.Data.RekeyExternalID(ctx, kind, ref.Source, ref.SourceID, to.SourceID)
-		if err != nil {
-			return fail(err)
-		}
-		if ok {
-			s.Log.Info(ctx, "Moved %s to %s on %s %s: the source merged it into that id", refString(ref), refString(to), ref.Kind, row.MediaID)
-			break
-		}
-		// The new id has a row already: the old one is a duplicate of it.
-		if err := s.Store.Data.SoftRetireExternalID(ctx, kind, ref.Source, ref.SourceID); err != nil {
-			return fail(err)
-		}
 		s.Log.Info(ctx, "Retired %s on %s %s: the source merged it into %s, which has a row already", refString(ref), ref.Kind, row.MediaID, refString(to))
 	}
 	return handle(moved.Fetched)
@@ -314,30 +326,57 @@ func (s *Syncer) fetchFailed(ctx context.Context, ref Ref, err error, dryRun boo
 	case s.attempts >= goneShareMin && s.gone*goneShareDiv > s.attempts:
 		return fmt.Errorf("%w: %d of %d %s ids answered as gone; the source may be failing, not the ids (nothing marked for %s)", ErrStopRun, s.gone, s.attempts, ref.Source, refString(ref))
 	}
+	// Looking the row up, counting the answer and retiring it are one
+	// transaction: a retirement that fails leaves the count as it was, so
+	// the next "gone" tries again.
 	kind := string(ref.Kind)
-	row, ferr := s.Store.Data.FindExternalID(ctx, kind, ref.Source, ref.SourceID)
-	if ferr != nil {
+	var row *external_id.ExternalID
+	var n int
+	// failed is the step whose statement failed; "" when every step
+	// succeeded and the transaction itself (BEGIN or COMMIT) did not.
+	var failed string
+	terr := inTx(ctx, s.Tx, s.repos(), func(r Repos) error {
+		row, n, failed = nil, 0, ""
+		var err error
+		if row, err = r.Data.FindExternalID(ctx, kind, ref.Source, ref.SourceID); err != nil {
+			failed = "lookup"
+			return err
+		}
+		if row == nil || row.Retired() {
+			return nil
+		}
+		if n, err = r.Data.MarkExternalIDGone(ctx, kind, ref.Source, ref.SourceID); err != nil {
+			failed = "mark"
+			return err
+		}
+		if n < 2 {
+			return nil
+		}
+		if err = r.Data.SoftRetireExternalID(ctx, kind, ref.Source, ref.SourceID); err != nil {
+			failed = "retire"
+		}
+		return err
+	})
+	if terr != nil {
 		s.fetchFailures++
-		s.Log.Warn(ctx, "Could not fetch %s: %s; and could not look up its row: %s", refString(ref), err, ferr)
+		switch failed {
+		case "lookup":
+			s.Log.Warn(ctx, "Could not fetch %s: %s; and could not look up its row: %s", refString(ref), err, terr)
+		case "mark":
+			s.Log.Warn(ctx, "Could not record that %s is gone at the source: %s", refString(ref), terr)
+		case "retire":
+			s.Log.Warn(ctx, "Could not retire %s (gone at the source): %s", refString(ref), terr)
+		default:
+			s.Log.Warn(ctx, "Could not record that %s is gone at the source: its transaction failed, nothing was recorded: %s", refString(ref), terr)
+		}
 		return nil
 	}
 	if row == nil || row.Retired() {
 		s.Log.Info(ctx, "%s no longer exists at the source (no live row to retire)", refString(ref))
 		return nil
 	}
-	n, merr := s.Store.Data.MarkExternalIDGone(ctx, kind, ref.Source, ref.SourceID)
-	if merr != nil {
-		s.fetchFailures++
-		s.Log.Warn(ctx, "Could not record that %s is gone at the source: %s", refString(ref), merr)
-		return nil
-	}
 	if n < 2 {
 		s.Log.Info(ctx, "%s (%s %s) answered as gone; retired if it is gone again next time", refString(ref), ref.Kind, row.MediaID)
-		return nil
-	}
-	if rerr := s.Store.Data.SoftRetireExternalID(ctx, kind, ref.Source, ref.SourceID); rerr != nil {
-		s.fetchFailures++
-		s.Log.Warn(ctx, "Could not retire %s (gone at the source): %s", refString(ref), rerr)
 		return nil
 	}
 	s.Log.Info(ctx, "Retired %s from %s %s: the source answered it is gone %d times in a row", refString(ref), ref.Kind, row.MediaID, n)
@@ -373,7 +412,58 @@ func (s *Syncer) fetch(ctx context.Context, ref Ref) (Fetched, error) {
 // titles (every title is acted on), and for a match-only source only once
 // the title is known to be ours, so the many records of a catalog like
 // MangaDex that are not ours send no item at all.
+//
+// Everything it reads and writes (the match and a created row, external_id
+// links and replacements, the columns, field_provenance, tags,
+// source_record) is one transaction when the Syncer has a Tx: one commit
+// per title, and a title that fails leaves nothing behind. Its counts reach
+// sum, and its log lines the log, only once it committed (see inTitleTx).
 func (s *Syncer) syncOne(ctx context.Context, f Fetched, dryRun bool, sum *Summary, begin func() context.Context) error {
+	if dryRun {
+		return s.syncTitle(ctx, f, true, sum, begin)
+	}
+	var title Summary
+	err := inTitleTx(ctx, s.Tx, s.repos(), s.Log, refString(f.Record.Ref), begin, func(r Repos, buf *txLog) error {
+		title = Summary{}
+		return s.on(r, buf).syncTitle(ctx, f, false, &title, begin)
+	})
+	if err != nil {
+		return err
+	}
+	sum.add(title)
+	return nil
+}
+
+func (s *Summary) add(o Summary) {
+	s.Seen += o.Seen
+	s.Unchanged += o.Unchanged
+	s.Created += o.Created
+	s.Matched += o.Matched
+	s.Changed += o.Changed
+	s.Failed += o.Failed
+	s.Unmatched += o.Unmatched
+}
+
+// repos are the Syncer's own (outside a transaction).
+func (s *Syncer) repos() Repos {
+	return Repos{Data: s.Store.Data, Media: s.Matcher.Media, Tagger: s.Merger.Tagger}
+}
+
+// on is s with its store, matcher and merger on r, logging through buf.
+func (s *Syncer) on(r Repos, buf *txLog) *Syncer {
+	c := *s
+	c.Log = held(buf, s.Log)
+	c.Store = &Store{Data: r.Data}
+	m := *s.Matcher
+	m.Data, m.Media = r.Data, r.Media
+	m.Log = held(buf, s.Matcher.Log)
+	c.Matcher = &m
+	c.Merger = s.Merger.on(r, buf)
+	return &c
+}
+
+// syncTitle is syncOne's work, counting into sum.
+func (s *Syncer) syncTitle(ctx context.Context, f Fetched, dryRun bool, sum *Summary, begin func() context.Context) error {
 	rec := f.Record
 	matchOnly := s.matchOnly()
 	if !matchOnly {
@@ -512,6 +602,8 @@ type Pipeline struct {
 	Matcher *Matcher
 	Merger  *Merger
 	Log     logger.Logger
+	// Tx is each title's transaction (TxOn); nil for none.
+	Tx Tx
 }
 
 // NewPipeline wires the pipeline. tagger may be nil (tags are then skipped).
@@ -526,5 +618,5 @@ func NewPipeline(data Data, media MediaStore, tagger taxonomy.Tagger, log logger
 
 // Syncer is the pipeline running src.
 func (p *Pipeline) Syncer(src Source) *Syncer {
-	return &Syncer{Source: src, Store: p.Store, Matcher: p.Matcher, Merger: p.Merger, Log: p.Log}
+	return &Syncer{Source: src, Store: p.Store, Matcher: p.Matcher, Merger: p.Merger, Log: p.Log, Tx: p.Tx}
 }

@@ -294,7 +294,8 @@ func bestImage(cands map[string]Values, rowSrc string, current any, fresh string
 }
 
 // Apply writes a plan: the columns, then field_provenance, then the record's
-// tags through the Tagger (when one is set).
+// tags through the Tagger (when one is set). It does not open a transaction:
+// the Syncer runs it inside the title's.
 func (m *Merger) Apply(ctx context.Context, plan *Plan, rec *Record) error {
 	if plan.MediaID == "" {
 		return fmt.Errorf("merge of %s has no title to write to", refString(rec.Ref))
@@ -322,15 +323,9 @@ func (m *Merger) ApplyColumns(ctx context.Context, plan *Plan) error {
 	if err := m.Media.Update(ctx, plan.Kind, plan.MediaID, cols); err != nil {
 		return err
 	}
-	keys := make([]string, 0, len(plan.Provenance))
-	for col := range plan.Provenance {
-		keys = append(keys, col)
+	if len(plan.Provenance) == 0 {
+		return nil
 	}
-	sort.Strings(keys)
-	for _, col := range keys {
-		if err := m.Data.SetProvenance(ctx, string(plan.Kind), plan.MediaID, col, plan.Provenance[col]); err != nil {
-			return err
-		}
-	}
-	return nil
+	// One statement for every field (a locked one is left as it is).
+	return m.Data.SetProvenances(ctx, string(plan.Kind), plan.MediaID, plan.Provenance)
 }

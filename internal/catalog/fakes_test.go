@@ -241,6 +241,15 @@ func (d *fakeData) SetProvenance(_ context.Context, kind, mediaID, field, source
 	return nil
 }
 
+func (d *fakeData) SetProvenances(ctx context.Context, kind, mediaID string, sources map[string]string) error {
+	for field, source := range sources {
+		if err := d.SetProvenance(ctx, kind, mediaID, field, source); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 func (d *fakeData) LockField(_ context.Context, kind, mediaID, field, source string, locked bool) error {
 	d.prov[key(kind, mediaID, field)] = field_provenance.FieldProvenance{MediaKind: kind, MediaID: mediaID, Field: field, Source: source, Locked: locked}
 	return nil

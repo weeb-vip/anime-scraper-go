@@ -132,12 +132,34 @@ func IsURLSlug(constraint string) bool {
 // unique violation goes away on a second try (the trigger then sees the
 // winner's slug and picks another). One retry; any other error, or a
 // second slug collision, is returned as is.
+//
+// Each attempt is Recoverable, so the retry (and a caller's own recovery
+// from a mal_id or primary key violation) works inside a transaction too.
 func InsertNewSlug(ctx context.Context, db *gorm.DB, table string, cols map[string]any, out any) error {
-	err := Insert(ctx, db, table, cols, out)
+	insert := func(tx *gorm.DB) error { return Insert(ctx, tx, table, cols, out) }
+	err := Recoverable(ctx, db, insert)
 	if c, ok := UniqueConstraint(err); ok && IsURLSlug(c) {
-		err = Insert(ctx, db, table, cols, out)
+		err = Recoverable(ctx, db, insert)
 	}
 	return err
+}
+
+// Recoverable runs fn, a statement whose error the caller may recover from
+// (a unique violation it answers by re-reading or retrying). Inside a
+// transaction a failed statement aborts the whole transaction (every later
+// statement fails with 25P02), so there fn runs in a savepoint that is
+// rolled back on error; outside one it runs as it is.
+func Recoverable(ctx context.Context, db *gorm.DB, fn func(tx *gorm.DB) error) error {
+	if InTransaction(db) {
+		return db.WithContext(ctx).Transaction(fn)
+	}
+	return fn(db)
+}
+
+// InTransaction says db is a transaction's (its statements run in it).
+func InTransaction(db *gorm.DB) bool {
+	c, ok := db.Statement.ConnPool.(gorm.TxCommitter)
+	return ok && c != nil
 }
 
 // ErrRowGone is an update-only write's error when the row no longer exists

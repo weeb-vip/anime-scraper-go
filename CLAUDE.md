@@ -146,6 +146,21 @@ anime-scraper taxonomy retag                             # re-derive media_tag f
   never write a `work.mal_id` another work holds (unique index).
   States the scraper resolves itself (link repointed, mal_id held elsewhere)
   are Info, not Warn.
+- A title's catalog write is one transaction (`catalog.TxOn`, set as
+  `Pipeline.Tx` and `ScrapeMerge.Tx` in `app.go`, whose `servicesOn` builds
+  the per-transaction `catalog.Repos`): the sync of a fetched title (match,
+  created row, external_id, columns, field_provenance, tags, source_record),
+  a "gone" answer's count and retirement, a merged id's rekey, and each
+  `ScrapeMerge.Merge`/`SetField`. A match-only source's checked_at touch
+  runs after the title's commit (a Warn if it fails). Inside the closure,
+  write through the `Repos` handed to it, never the outer services; its log
+  lines are held until the commit (on a rollback only the Warns are
+  written), and its summary counts are added only once it committed.
+  field_provenance is written in one statement per title (`SetProvenances`).
+- A statement whose error a repository recovers from (a unique violation
+  answered by re-reading or retrying) goes through `rowsql.Recoverable`
+  (`InsertNewSlug` does): inside a transaction it runs in a savepoint,
+  otherwise a failed statement aborts the whole transaction (25P02).
 - Queued `progress.Data` keys (`url`, `id`, `type`, `seasonYear`, `title`,
   `characterName`, `malCharacterId`, `givenName`, `familyName`, ...) are part of
   the retry contract with scraper-api.
