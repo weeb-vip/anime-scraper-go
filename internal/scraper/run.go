@@ -6,6 +6,7 @@ package scraper
 import (
 	"context"
 	"fmt"
+	"github.com/weeb-vip/anime-scraper-go/internal/taxonomy"
 	"os"
 	"strings"
 
@@ -36,6 +37,8 @@ type Services struct {
 	Works   work.WorkServiceImpl
 	Links   links.LinkServiceImpl
 	Records scrape_record.ScrapeRecordServiceImpl
+	// Tags normalises source tags; nil skips tagging.
+	Tags taxonomy.Tagger
 }
 
 // FetcherFactory builds the page fetcher for a run.
@@ -127,6 +130,7 @@ func (f *RunFactory) Start(ctx context.Context, opts RunOptions) (*Run, error) {
 		Works:     f.services.Works,
 		Links:     f.services.Links,
 		Records:   f.services.Records,
+		Tags:      f.services.Tags,
 		Log:       f.log.Named("MyAnimeListService"),
 		DataTypes: myanimelist.NewDataTypes(opts.DataTypes),
 	}
