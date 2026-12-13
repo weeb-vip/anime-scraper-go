@@ -1,0 +1,192 @@
+package mangaupdates
+
+import (
+	"context"
+	"encoding/json"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"testing"
+	"time"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+
+	"github.com/weeb-vip/anime-scraper-go/internal/catalog"
+	"github.com/weeb-vip/anime-scraper-go/internal/catalog/httpapi"
+	"github.com/weeb-vip/anime-scraper-go/internal/logger"
+	"github.com/weeb-vip/anime-scraper-go/internal/taxonomy"
+)
+
+// testdata holds real answers of GET /v1/series/{id}, recorded 2026-12-13:
+// One Piece (55099564912, ongoing) and Hagane no Renkinjutsushi
+// (19001585632, complete, with other editions in its status).
+
+func fixture(t *testing.T, name string) []byte {
+	t.Helper()
+	b, err := os.ReadFile(filepath.Join("testdata", name))
+	require.NoError(t, err)
+	return b
+}
+
+func TestParseID(t *testing.T) {
+	for in, want := range map[string]string{
+		"55099564912":       "55099564912",
+		"pb8uwds":           "55099564912",
+		"PB8UWDS":           "55099564912",
+		"pb8uwds/one-piece": "55099564912",
+		"https://www.mangaupdates.com/series/pb8uwds/one-piece":   "55099564912",
+		"https://www.mangaupdates.com/series.html?id=48911469395": "48911469395",
+		" 19001585632 ": "19001585632",
+		"8q91xb4":       "19001585632",
+	} {
+		got, err := ParseID(in)
+		require.NoError(t, err, in)
+		assert.Equal(t, want, got, in)
+	}
+	for _, in := range []string{"33", "123456"} {
+		_, err := ParseID(in)
+		assert.ErrorIs(t, err, ErrLegacyID, in)
+	}
+	for _, in := range []string{"", "pb8uw-ds", "https://www.mangaupdates.com/author/e5v2cyo/oda", "0"} {
+		_, err := ParseID(in)
+		assert.Error(t, err, in)
+	}
+	assert.Equal(t, "pb8uwds", Slug("55099564912"))
+}
+
+func TestParseStatus(t *testing.T) {
+	str := func(s string) *string { return &s }
+	num := func(n int) *int { return &n }
+	for in, want := range map[string]Status{
+		"116 Volumes (Ongoing)  \n": {Status: str("RELEASING"), Volumes: num(116)},
+		"27 Volumes (Complete)  \n18 Kanzenban Volumes (Complete)  \n150 Webtoon Chapters (Ongoing)": {Status: str("FINISHED"), Volumes: num(27)},
+		"1 Volume (Complete)":            {Status: str("FINISHED"), Volumes: num(1)},
+		"150 Chapters (Complete)":        {Status: str("FINISHED"), Chapters: num(150)},
+		"\n12 Volumes (Hiatus)":          {Status: str("HIATUS"), Volumes: num(12)},
+		"3 Volumes (Cancelled)":          {Status: str("CANCELLED"), Volumes: num(3)},
+		"5 Volumes (Discontinued)":       {Status: str("CANCELLED"), Volumes: num(5)},
+		"(Ongoing)":                      {Status: str("RELEASING")},
+		"14 Volumes":                     {Volumes: num(14)},
+		"":                               {},
+		"Ongoing in Weekly Shounen Jump": {},
+	} {
+		assert.Equal(t, want, ParseStatus(in), "%q", in)
+	}
+}
+
+func TestMapSeriesOngoing(t *testing.T) {
+	rec, err := MapSeries(fixture(t, "series_55099564912.json"))
+	require.NoError(t, err)
+	assert.Equal(t, catalog.Ref{Kind: taxonomy.MediaWork, Source: "mangaupdates", SourceID: "55099564912"}, rec.Ref)
+	assert.Equal(t, "https://www.mangaupdates.com/series/pb8uwds/one-piece", rec.URL)
+	assert.Equal(t, "RELEASING", *rec.Status)
+	assert.Equal(t, 116, *rec.Volumes)
+	assert.Nil(t, rec.Chapters, "latest_chapter is not a chapter count")
+	assert.Equal(t, "MANGA", *rec.Format)
+	assert.Equal(t, catalog.Title{Lang: "romaji", Text: "One Piece"}, rec.Titles[0])
+	assert.Nil(t, rec.Synopsis)
+	assert.Nil(t, rec.ImageURL)
+	assert.Empty(t, rec.CrossRefs, "MangaUpdates names no other catalog's ids")
+	assert.InDelta(t, 8.89, *rec.Score, 0.001)
+	var keys []string
+	for _, tg := range rec.Tags {
+		assert.Equal(t, "mangaupdates", tg.Source)
+		keys = append(keys, tg.Key)
+	}
+	assert.Equal(t, []string{"genre:action", "genre:adventure", "genre:comedy", "genre:drama", "genre:fantasy", "genre:shounen"}, keys)
+
+	vals, err := catalog.RecordValues(context.Background(), taxonomy.MediaWork, rec, nil)
+	require.NoError(t, err)
+	assert.Equal(t, "Publishing", vals[catalog.FieldStatus], "in MAL's words")
+	assert.Equal(t, 116, vals[catalog.FieldVolumes])
+}
+
+func TestMapSeriesComplete(t *testing.T) {
+	rec, err := MapSeries(fixture(t, "series_19001585632.json"))
+	require.NoError(t, err)
+	assert.Equal(t, "FINISHED", *rec.Status, "the first line is the original release")
+	assert.Equal(t, 27, *rec.Volumes)
+	assert.Nil(t, rec.Chapters)
+	vals, err := catalog.RecordValues(context.Background(), taxonomy.MediaWork, rec, nil)
+	require.NoError(t, err)
+	assert.Equal(t, "Finished", vals[catalog.FieldStatus])
+	assert.Contains(t, keysOf(rec.Tags), "genre:sci-fi")
+}
+
+func keysOf(tags []taxonomy.SourceTag) []string {
+	var out []string
+	for _, t := range tags {
+		out = append(out, t.Key)
+	}
+	return out
+}
+
+func TestPayloadDropsVolatileFields(t *testing.T) {
+	p, err := Payload(fixture(t, "series_55099564912.json"))
+	require.NoError(t, err)
+	var m map[string]json.RawMessage
+	require.NoError(t, json.Unmarshal(p, &m))
+	assert.NotContains(t, m, "rank")
+	assert.NotContains(t, m, "recommendations")
+	assert.Contains(t, m, "status")
+	assert.Contains(t, m, "genres")
+}
+
+func testClient(t *testing.T, h http.HandlerFunc) *httpapi.Client {
+	t.Helper()
+	srv := httptest.NewServer(h)
+	t.Cleanup(srv.Close)
+	c := NewClient(0, logger.New(logger.LevelError, io.Discard))
+	assert.Equal(t, DefaultPerMinute, c.PerMinute())
+	c.BaseURL = srv.URL + "/v1"
+	c.Unlimited()
+	c.SetClock(time.Now, func(context.Context, time.Duration) error { return nil })
+	return c
+}
+
+func TestSourceFetchAndDiscover(t *testing.T) {
+	var paths []string
+	c := testClient(t, func(w http.ResponseWriter, r *http.Request) {
+		paths = append(paths, r.URL.Path)
+		assert.Equal(t, httpapi.UserAgent, r.Header.Get("User-Agent"))
+		switch r.URL.Path {
+		case "/v1/series/55099564912":
+			_, _ = w.Write(fixture(t, "series_55099564912.json"))
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	})
+	var limits []int
+	src := NewSource(c, func(_ context.Context, limit int) ([]string, error) {
+		limits = append(limits, limit)
+		return []string{"55099564912", "19001585632", "junk"}, nil
+	})
+	assert.True(t, src.MatchOnly())
+	assert.Equal(t, []taxonomy.MediaKind{taxonomy.MediaWork}, src.Kinds())
+
+	f, err := src.FetchPayload(context.Background(), catalog.Ref{Kind: taxonomy.MediaWork, Source: "mangaupdates", SourceID: "pb8uwds"})
+	require.NoError(t, err)
+	assert.Equal(t, "55099564912", f.Record.Ref.SourceID)
+	assert.NotContains(t, string(f.Payload), `"rank"`)
+
+	_, err = src.Fetch(context.Background(), catalog.Ref{Kind: taxonomy.MediaWork, SourceID: "19001585632"})
+	assert.ErrorIs(t, err, ErrNotFound)
+	_, err = src.Fetch(context.Background(), catalog.Ref{Kind: taxonomy.MediaWork, SourceID: "33"})
+	assert.ErrorIs(t, err, ErrLegacyID)
+	assert.Equal(t, []string{"/v1/series/55099564912", "/v1/series/19001585632"}, paths, "a legacy id is never requested")
+
+	refs, err := src.Discover(context.Background(), catalog.DiscoverQuery{Kind: taxonomy.MediaWork, Limit: 5})
+	require.NoError(t, err)
+	assert.Equal(t, []int{5}, limits)
+	require.Len(t, refs, 2, "junk ids dropped")
+	assert.Equal(t, "19001585632", refs[1].SourceID)
+
+	since := time.Now()
+	_, err = src.Discover(context.Background(), catalog.DiscoverQuery{Kind: taxonomy.MediaWork, UpdatedSince: &since})
+	assert.Error(t, err)
+	_, err = src.Discover(context.Background(), catalog.DiscoverQuery{Kind: taxonomy.MediaAnime})
+	assert.Error(t, err)
+}

@@ -1,0 +1,254 @@
+package mangadex
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/url"
+	"regexp"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/weeb-vip/anime-scraper-go/internal/catalog"
+	"github.com/weeb-vip/anime-scraper-go/internal/catalog/httpapi"
+	"github.com/weeb-vip/anime-scraper-go/internal/taxonomy"
+)
+
+const (
+	// PerPage is MangaDex's page size maximum.
+	PerPage = 100
+	// maxWindow is MangaDex's offset + limit cap.
+	maxWindow = 10000
+)
+
+// contentRatings are all of them: MAL lists erotica and pornographic manga
+// too, and MangaDex leaves pornographic out unless asked.
+var contentRatings = []string{"safe", "suggestive", "erotica", "pornographic"}
+
+var reUUID = regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$`)
+
+// ValidID says id is a MangaDex manga id (a lowercase UUID).
+func ValidID(id string) bool { return reUUID.MatchString(id) }
+
+// Source is MangaDex as a catalog.Source: match-only, batch fetches of 100
+// ids, and discovery by updatedAt whose pages carry the full manga.
+type Source struct {
+	Client  *httpapi.Client
+	PerPage int
+	// Window is MangaDex's offset + limit cap (tests lower it).
+	Window int
+}
+
+func NewSource(c *httpapi.Client) *Source {
+	return &Source{Client: c, PerPage: PerPage, Window: maxWindow}
+}
+
+var (
+	_ catalog.Source           = (*Source)(nil)
+	_ catalog.BatchFetcher     = (*Source)(nil)
+	_ catalog.RecordDiscoverer = (*Source)(nil)
+	_ catalog.PayloadFetcher   = (*Source)(nil)
+	_ catalog.MatchOnly        = (*Source)(nil)
+)
+
+func (s *Source) Name() string { return taxonomy.SourceMangaDex }
+
+func (s *Source) Kinds() []taxonomy.MediaKind { return []taxonomy.MediaKind{taxonomy.MediaWork} }
+
+func (s *Source) Limits() catalog.RateLimit {
+	return catalog.RateLimit{PerMinute: s.Client.PerMinute(), Burst: 1}
+}
+
+// MatchOnly: MangaDex lists far more than we carry; a manga whose MAL id is
+// not ours is skipped.
+func (s *Source) MatchOnly() bool { return true }
+
+func (s *Source) perPage() int {
+	if s.PerPage <= 0 || s.PerPage > PerPage {
+		return PerPage
+	}
+	return s.PerPage
+}
+
+func (s *Source) window() int {
+	if s.Window <= 0 || s.Window > maxWindow {
+		return maxWindow
+	}
+	return s.Window
+}
+
+func (s *Source) Fetch(ctx context.Context, ref catalog.Ref) (*catalog.Record, error) {
+	f, err := s.FetchPayload(ctx, ref)
+	if err != nil {
+		return nil, err
+	}
+	return f.Record, nil
+}
+
+func (s *Source) FetchPayload(ctx context.Context, ref catalog.Ref) (catalog.Fetched, error) {
+	id := strings.ToLower(strings.TrimSpace(ref.SourceID))
+	if !ValidID(id) {
+		return catalog.Fetched{}, fmt.Errorf("mangadex: bad id %q", ref.SourceID)
+	}
+	body, err := s.Client.Get(ctx, "/manga/"+id, nil)
+	if err != nil {
+		return catalog.Fetched{}, err
+	}
+	var entity struct {
+		Data json.RawMessage `json:"data"`
+	}
+	if err := json.Unmarshal(body, &entity); err != nil {
+		return catalog.Fetched{}, fmt.Errorf("mangadex: decoding manga: %w", err)
+	}
+	return fetched(entity.Data)
+}
+
+func fetched(raw json.RawMessage) (catalog.Fetched, error) {
+	rec, err := MapManga(raw)
+	if err != nil {
+		return catalog.Fetched{}, err
+	}
+	payload, err := Payload(raw)
+	if err != nil {
+		return catalog.Fetched{}, err
+	}
+	return catalog.Fetched{Record: rec, Payload: payload}, nil
+}
+
+type collection struct {
+	Data   []json.RawMessage `json:"data"`
+	Limit  int               `json:"limit"`
+	Offset int               `json:"offset"`
+	Total  int               `json:"total"`
+}
+
+func (s *Source) list(ctx context.Context, q url.Values) (collection, error) {
+	for _, r := range contentRatings {
+		q.Add("contentRating[]", r)
+	}
+	body, err := s.Client.Get(ctx, "/manga", q)
+	if err != nil {
+		return collection{}, err
+	}
+	var c collection
+	if err := json.Unmarshal(body, &c); err != nil {
+		return collection{}, fmt.Errorf("mangadex: decoding manga list: %w", err)
+	}
+	return c, nil
+}
+
+func (s *Source) FetchBatch(ctx context.Context, kind taxonomy.MediaKind, ids []string) ([]catalog.Fetched, error) {
+	if kind != taxonomy.MediaWork {
+		return nil, fmt.Errorf("mangadex: only works, not %s", kind)
+	}
+	var out []catalog.Fetched
+	for start := 0; start < len(ids); start += PerPage {
+		end := min(start+PerPage, len(ids))
+		q := url.Values{"limit": {strconv.Itoa(PerPage)}}
+		for _, id := range ids[start:end] {
+			id = strings.ToLower(strings.TrimSpace(id))
+			if !ValidID(id) {
+				return out, fmt.Errorf("mangadex: bad id %q", id)
+			}
+			q.Add("ids[]", id)
+		}
+		c, err := s.list(ctx, q)
+		if err != nil {
+			return out, err
+		}
+		for _, raw := range c.Data {
+			f, err := fetched(raw)
+			if err != nil {
+				return out, err
+			}
+			out = append(out, f)
+		}
+	}
+	return out, nil
+}
+
+// Discover lists the refs DiscoverRecords would walk.
+func (s *Source) Discover(ctx context.Context, q catalog.DiscoverQuery) ([]catalog.Ref, error) {
+	var refs []catalog.Ref
+	err := s.DiscoverRecords(ctx, q, func(f catalog.Fetched) error {
+		refs = append(refs, f.Record.Ref)
+		return nil
+	})
+	return refs, err
+}
+
+// DiscoverRecords walks every manga MangaDex changed since q.UpdatedSince,
+// oldest change first, PerPage at a time. MangaDex refuses offset + limit
+// past 10,000, so when a window is used up the walk starts a new one at the
+// last updatedAt seen (manga seen at that instant are not repeated). A full
+// crosswalk is a walk since a date before MangaDex (2018-01-01).
+func (s *Source) DiscoverRecords(ctx context.Context, q catalog.DiscoverQuery, fn func(catalog.Fetched) error) error {
+	if q.Kind != taxonomy.MediaWork {
+		return fmt.Errorf("mangadex: only works, not %s", q.Kind)
+	}
+	if q.Season != "" {
+		return errors.New("mangadex: no seasons")
+	}
+	if q.UpdatedSince == nil {
+		return errors.New("mangadex: discovery needs an updated-since time")
+	}
+	since := q.UpdatedSince.UTC().Truncate(time.Second)
+	per := s.perPage()
+	offset := 0
+	seen := 0
+	// ids already handed on at the instant the current window starts.
+	atSince := map[string]bool{}
+	var last time.Time
+	lastIDs := map[string]bool{}
+	for {
+		query := url.Values{
+			"limit":            {strconv.Itoa(per)},
+			"offset":           {strconv.Itoa(offset)},
+			"order[updatedAt]": {"asc"},
+			"updatedAtSince":   {since.Format("2006-01-02T15:04:05")},
+		}
+		c, err := s.list(ctx, query)
+		if err != nil {
+			return err
+		}
+		for _, raw := range c.Data {
+			at, id := updatedAt(raw)
+			if !at.IsZero() {
+				switch {
+				case at.After(last):
+					last, lastIDs = at, map[string]bool{id: true}
+				case at.Equal(last):
+					lastIDs[id] = true
+				}
+			}
+			if atSince[id] {
+				continue
+			}
+			f, err := fetched(raw)
+			if err != nil {
+				return err
+			}
+			if err := fn(f); err != nil {
+				return err
+			}
+			seen++
+			if q.Limit > 0 && seen >= q.Limit {
+				return nil
+			}
+		}
+		offset += len(c.Data)
+		if len(c.Data) == 0 || offset >= c.Total {
+			return nil
+		}
+		if offset+per > s.window() {
+			next := last.UTC().Truncate(time.Second)
+			if !next.After(since) {
+				// A whole window at one instant: cannot page past it.
+				return fmt.Errorf("mangadex: more than %d manga updated at %s; cannot page further", s.window(), since.Format(time.RFC3339))
+			}
+			since, offset, atSince = next, 0, lastIDs
+		}
+	}
+}

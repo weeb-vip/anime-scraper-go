@@ -55,3 +55,53 @@ func TestSyncCommandRejectsBadFlagsBeforeConnecting(t *testing.T) {
 	_, _, code := run(t, "sync", "anilist")
 	assert.Equal(t, 1, code)
 }
+
+func TestMangaSyncFlags(t *testing.T) {
+	now := time.Date(2026, 12, 13, 0, 0, 0, 0, time.UTC)
+
+	opts, err := mangaSyncFlags{updatedSince: "2018-01-01", limit: 3, dryRun: true}.mangaDexOptions(now)
+	require.NoError(t, err)
+	assert.Equal(t, taxonomy.MediaWork, opts.Query.Kind)
+	assert.Equal(t, time.Date(2018, 1, 1, 0, 0, 0, 0, time.UTC), *opts.Query.UpdatedSince)
+	assert.Equal(t, 3, opts.Query.Limit)
+	assert.True(t, opts.DryRun)
+
+	opts, err = mangaSyncFlags{ids: "801513BA-A712-498C-8F57-CAE55B38CC92"}.mangaDexOptions(now)
+	require.NoError(t, err)
+	assert.Equal(t, []string{"801513ba-a712-498c-8f57-cae55b38cc92"}, opts.IDs)
+
+	for name, f := range map[string]mangaSyncFlags{
+		"neither":        {},
+		"both":           {ids: "801513ba-a712-498c-8f57-cae55b38cc92", updatedSince: "7d"},
+		"bad id":         {ids: "2"},
+		"bad since":      {updatedSince: "soon"},
+		"negative limit": {updatedSince: "7d", limit: -1},
+	} {
+		_, err := f.mangaDexOptions(now)
+		assert.Error(t, err, name)
+	}
+
+	opts, err = mangaSyncFlags{}.mangaUpdatesOptions()
+	require.NoError(t, err)
+	assert.Empty(t, opts.IDs, "no ids: the crosswalked works")
+	assert.Equal(t, taxonomy.MediaWork, opts.Query.Kind)
+
+	opts, err = mangaSyncFlags{ids: "pb8uwds, 19001585632,https://www.mangaupdates.com/series/8q91xb4/x", limit: 2}.mangaUpdatesOptions()
+	require.NoError(t, err)
+	assert.Equal(t, []string{"55099564912", "19001585632", "19001585632"}, opts.IDs)
+	assert.Equal(t, 2, opts.Query.Limit)
+
+	_, err = mangaSyncFlags{ids: "33"}.mangaUpdatesOptions()
+	assert.ErrorContains(t, err, "legacy")
+	_, err = mangaSyncFlags{ids: " , "}.mangaUpdatesOptions()
+	assert.Error(t, err)
+	_, err = mangaSyncFlags{limit: -1}.mangaUpdatesOptions()
+	assert.Error(t, err)
+}
+
+func TestMangaSyncCommandsRejectBadFlagsBeforeConnecting(t *testing.T) {
+	_, _, code := run(t, "sync", "mangadex")
+	assert.Equal(t, 1, code)
+	_, _, code = run(t, "sync", "mangaupdates", "--ids", "33")
+	assert.Equal(t, 1, code)
+}

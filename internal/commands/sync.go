@@ -19,6 +19,7 @@ func newSyncCmd() *cobra.Command {
 		Short: "Sync titles from another catalog source into anime and work",
 	}
 	cmd.AddCommand(newSyncAniListCmd())
+	cmd.AddCommand(newSyncMangaDexCmd(), newSyncMangaUpdatesCmd())
 	return cmd
 }
 
