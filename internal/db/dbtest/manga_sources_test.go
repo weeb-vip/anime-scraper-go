@@ -29,8 +29,12 @@ import (
 	"github.com/weeb-vip/anime-scraper-go/internal/taxonomy"
 )
 
-// muGone as a route answers MangaUpdates' 404 for a series it does not have.
-const muGone = "@mangaupdates-gone"
+// muGone as a route answers MangaUpdates' 404 for a series it does not
+// have (empty body); muJSON404 a 404 with a JSON body, which is not that.
+const (
+	muGone    = "@mangaupdates-gone"
+	muJSON404 = "@json-404"
+)
 
 // fakeAPI serves recorded answers by path and counts the requests.
 type fakeAPI struct {
@@ -51,8 +55,15 @@ func (f *fakeAPI) server(t *testing.T, routes map[string]string) *httptest.Serve
 			return
 		}
 		if file == muGone {
+			// As observed 2026-12-13: 404, text/html, no content.
+			w.Header().Set("Content-Type", "text/html")
 			w.WriteHeader(http.StatusNotFound)
-			_, _ = w.Write([]byte(`{"status":"exception","reason":"The requested series does not exist.","context":{}}`))
+			return
+		}
+		if file == muJSON404 {
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusNotFound)
+			_, _ = w.Write([]byte(`{"status":"exception","reason":"not found"}`))
 			return
 		}
 		b, err := os.ReadFile(filepath.Join("..", "..", "catalog", file))
@@ -133,12 +144,14 @@ func TestMangaUpdatesSyncRotatesAndRetires(t *testing.T) {
 	link("One Piece", "55099564912")
 	link("Other", "19001585632")
 	goneWork := link("Gone", "33333333333")
+	link("JSON 404", "44444444444")
 
 	api := &fakeAPI{}
 	srv := api.server(t, map[string]string{
 		"/v1/series/55099564912": "mangaupdates/testdata/series_55099564912.json",
 		"/v1/series/19001585632": "mangaupdates/testdata/series_19001585632.json",
 		"/v1/series/33333333333": muGone,
+		"/v1/series/44444444444": muJSON404,
 	})
 	src := mangaupdates.NewSource(testHTTPClient(mangaupdates.NewClient(0, log), srv.URL+"/v1"),
 		func(ctx context.Context, limit int) ([]string, error) {
@@ -149,6 +162,7 @@ func TestMangaUpdatesSyncRotatesAndRetires(t *testing.T) {
 	require.NoError(t, err)
 	assert.Zero(t, rawInt(t, `SELECT count(*) FROM external_id WHERE source_id = '33333333333'`), "retired")
 	assert.Contains(t, logs.String(), "Retired mangaupdates:work:33333333333 from work "+goneWork)
+	assert.Equal(t, int64(1), rawInt(t, `SELECT count(*) FROM external_id WHERE source_id = '44444444444'`), "a 404 with a body is a failed try, not gone")
 
 	// Now everything is unchanged: --limit 1 still walks on.
 	api.mu.Lock()
@@ -158,11 +172,11 @@ func TestMangaUpdatesSyncRotatesAndRetires(t *testing.T) {
 	one.Query.Limit = 1
 	for i := 0; i < 4; i++ {
 		tick()
-		sum, err := pipeline.Syncer(src).Run(ctx(), one)
+		_, err := pipeline.Syncer(src).Run(ctx(), one)
 		require.NoError(t, err)
-		assert.Equal(t, 1, sum.Unchanged)
 	}
-	assert.Equal(t, []string{"/v1/series/19001585632", "/v1/series/55099564912", "/v1/series/19001585632", "/v1/series/55099564912"}, api.requests)
+	// The failing one takes its turn and goes to the back like the others.
+	assert.Equal(t, []string{"/v1/series/19001585632", "/v1/series/44444444444", "/v1/series/55099564912", "/v1/series/19001585632"}, api.requests)
 }
 
 // MangaDex ties One Piece (MAL 13, ours) to MangaUpdates 55099564912;

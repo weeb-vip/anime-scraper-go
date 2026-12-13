@@ -187,9 +187,10 @@ and `--max-read N` stops after reading N records, ours or not.
 N least recently tried). Every try is recorded in `external_id.checked_at`,
 whether the series was stored, unchanged or could not be fetched, so
 `--limit` walks on through the crosswalk run after run. A series
-MangaUpdates answers 404 for, with its own "no such series" error body, is
-retired: its `external_id` row is removed (logged at Info with the work and
-series ids). Any other 404 is a failed try, not a retirement. Five
+MangaUpdates answers 404 for, with an empty body (its answer for a missing
+series, observed 2026-12-13: 404, `text/html`, no content), is retired: its `external_id` row is removed (logged at Info with the work and
+series ids). A 404 with any body (an HTML error page from another host or a CDN, a
+JSON error) is a failed try, not a retirement. Five
 retirements in a row, or more than a tenth of at least 20 tries, stop the
 run instead: a source that suddenly says everything is gone is more likely
 broken. `--ids` takes series ids (`55099564912`), URL slugs

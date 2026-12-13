@@ -1,12 +1,11 @@
 package mangaupdates
 
 import (
+	"bytes"
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"strconv"
-	"strings"
 
 	"github.com/weeb-vip/anime-scraper-go/internal/catalog"
 	"github.com/weeb-vip/anime-scraper-go/internal/catalog/httpapi"
@@ -118,19 +117,13 @@ func (s *Source) Discover(ctx context.Context, q catalog.DiscoverQuery) ([]catal
 	return refs, nil
 }
 
-// seriesNotFound says a 404's body is MangaUpdates' own answer for a series
-// it does not have: its API error shape, {"status": "exception", "reason":
-// "..."}, with a reason about the series. Any other 404 (an HTML page, an
-// empty body, a route that moved) is not taken as the series being gone,
-// so it never retires a crosswalk row.
+// seriesNotFound says a 404 is MangaUpdates' answer for a series it does
+// not have. Observed 2026-12-13: GET /v1/series/<missing id> answers 404
+// with an empty body (content-type text/html, no content), while a wrong
+// path answers 405 with JSON. So only an empty (or whitespace-only) 404 to
+// the series request counts; a 404 with any body (an HTML error page from
+// another host or a CDN, a JSON error) is a failed try, never a reason to
+// retire a crosswalk row.
 func seriesNotFound(body []byte) bool {
-	var e struct {
-		Status string `json:"status"`
-		Reason string `json:"reason"`
-	}
-	if json.Unmarshal(body, &e) != nil || e.Status != "exception" {
-		return false
-	}
-	r := strings.ToLower(e.Reason)
-	return strings.Contains(r, "series") && (strings.Contains(r, "not found") || strings.Contains(r, "not exist") || strings.Contains(r, "does not exist") || strings.Contains(r, "no series"))
+	return len(bytes.TrimSpace(body)) == 0
 }

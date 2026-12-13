@@ -166,9 +166,13 @@ func TestSourceFetchAndDiscover(t *testing.T) {
 			// A 404 that is not MangaUpdates' answer (a proxy's page).
 			w.WriteHeader(http.StatusNotFound)
 			_, _ = w.Write([]byte("<html>404 Not Found</html>"))
-		default:
+		case "/v1/series/43434343434":
 			w.WriteHeader(http.StatusNotFound)
-			_, _ = w.Write([]byte(seriesGoneBody))
+			_, _ = w.Write([]byte(`{"status":"exception","reason":"Series not found"}`))
+		default:
+			// MangaUpdates' own 404 for a missing series: empty, text/html.
+			w.Header().Set("Content-Type", "text/html")
+			w.WriteHeader(http.StatusNotFound)
 		}
 	})
 	var limits []int
@@ -192,11 +196,13 @@ func TestSourceFetchAndDiscover(t *testing.T) {
 	_, err = src.Fetch(context.Background(), catalog.Ref{Kind: taxonomy.MediaWork, SourceID: "pb8uwds"})
 	assert.Error(t, err)
 	assert.Equal(t, []string{"/v1/series/55099564912", "/v1/series/19001585632"}, paths, "raw input is never requested")
-	// Any other 404 is not the series being gone.
-	_, err = src.Fetch(context.Background(), catalog.Ref{Kind: taxonomy.MediaWork, SourceID: "42424242424"})
-	assert.ErrorIs(t, err, ErrNotFound)
-	assert.NotErrorIs(t, err, catalog.ErrGone)
-	paths = paths[:len(paths)-1]
+	// A 404 with a body (HTML or JSON) is not the series being gone.
+	for _, id := range []string{"42424242424", "43434343434"} {
+		_, err = src.Fetch(context.Background(), catalog.Ref{Kind: taxonomy.MediaWork, SourceID: id})
+		assert.ErrorIs(t, err, ErrNotFound)
+		assert.NotErrorIs(t, err, catalog.ErrGone, id)
+	}
+	paths = paths[:len(paths)-2]
 
 	// Canonical ids are asked for as they are, however many digits: a
 	// 7-digit id is not read as a slug, a 6-digit one not as a legacy id.
@@ -220,17 +226,16 @@ func TestSourceFetchAndDiscover(t *testing.T) {
 	assert.Error(t, err)
 }
 
-// seriesGoneBody is the shape of MangaUpdates' API error answer (status,
-// reason, context) for a series id it does not have.
-const seriesGoneBody = `{"status":"exception","reason":"The requested series does not exist.","context":{}}`
+// seriesGoneBody is MangaUpdates' 404 for a missing series, as observed on
+// 2026-12-13: no content at all (content-type text/html).
+const seriesGoneBody = ""
 
 func TestSeriesNotFound(t *testing.T) {
-	assert.True(t, seriesNotFound([]byte(seriesGoneBody)))
-	assert.True(t, seriesNotFound([]byte(`{"status":"exception","reason":"Series not found"}`)))
-	assert.False(t, seriesNotFound([]byte(`{"status":"exception","reason":"Invalid token"}`)))
-	assert.False(t, seriesNotFound([]byte(`{"status":"success","reason":"series does not exist"}`)))
-	assert.False(t, seriesNotFound([]byte(`<html>404</html>`)))
-	assert.False(t, seriesNotFound(nil))
+	assert.True(t, seriesNotFound(nil))
+	assert.True(t, seriesNotFound([]byte("")))
+	assert.True(t, seriesNotFound([]byte(" \n")))
+	assert.False(t, seriesNotFound([]byte(`<html>404 Not Found</html>`)), "another host's or a CDN's page")
+	assert.False(t, seriesNotFound([]byte(`{"status":"exception","reason":"The requested series does not exist."}`)), "a JSON error is not the observed answer")
 }
 
 func TestPayloadDropsRatingsAndUploads(t *testing.T) {
