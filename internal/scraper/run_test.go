@@ -10,6 +10,8 @@ import (
 	"github.com/weeb-vip/anime-scraper-go/config"
 	"github.com/weeb-vip/anime-scraper-go/internal/fetch"
 	"github.com/weeb-vip/anime-scraper-go/internal/logger"
+	"github.com/weeb-vip/anime-scraper-go/internal/progress"
+	"github.com/weeb-vip/anime-scraper-go/internal/taxonomy"
 )
 
 func TestStartLoadsTheTagSeedAndCarriesOnWhenItFails(t *testing.T) {
@@ -24,4 +26,43 @@ func TestStartLoadsTheTagSeedAndCarriesOnWhenItFails(t *testing.T) {
 	assert.ErrorIs(t, err, noFetcher, "the run went on past the seed")
 	assert.Equal(t, 1, seeded)
 	assert.Contains(t, logs.String(), "bad seed")
+}
+
+type nopTagger struct{}
+
+func (nopTagger) SetSourceTags(context.Context, taxonomy.MediaKind, string, string, []taxonomy.SourceTag) error {
+	return nil
+}
+
+type nopFetcher struct{}
+
+func (nopFetcher) Fetch(context.Context, string, fetch.Options) (*fetch.Page, error) { return nil, nil }
+func (nopFetcher) Close() error                                                      { return nil }
+
+func TestARunWithoutTheTagTablesRecordsNoTags(t *testing.T) {
+	var logs bytes.Buffer
+	f := NewRunFactory(config.ProgressConfig{}, Services{
+		Tags:     nopTagger{},
+		SeedTags: func(context.Context) error { return errors.New(`relation "tag" does not exist`) },
+	}, func(RunOptions) (fetch.Fetcher, error) { return nopFetcher{}, nil }, logger.New(logger.LevelDebug, &logs))
+	f.NewSink = func() progress.Sink { return progress.NullSink{} }
+
+	run, err := f.Start(context.Background(), RunOptions{})
+	assert.NoError(t, err)
+	defer run.Close()
+	assert.Nil(t, run.tags, "tagging is off for the run, so pages don't each warn")
+	assert.Contains(t, logs.String(), "this run records no tags")
+}
+
+func TestARunWithTheTagTablesRecordsTags(t *testing.T) {
+	f := NewRunFactory(config.ProgressConfig{}, Services{
+		Tags:     nopTagger{},
+		SeedTags: func(context.Context) error { return nil },
+	}, func(RunOptions) (fetch.Fetcher, error) { return nopFetcher{}, nil }, logger.New(logger.LevelDebug, &bytes.Buffer{}))
+	f.NewSink = func() progress.Sink { return progress.NullSink{} }
+
+	run, err := f.Start(context.Background(), RunOptions{})
+	assert.NoError(t, err)
+	defer run.Close()
+	assert.NotNil(t, run.tags)
 }
