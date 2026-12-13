@@ -95,8 +95,10 @@ type mangaFakeWorks struct {
 	links    *mangaFakeLinks
 	ownLinks []string
 	heldBy   string
-	linked   [][4]string
-	linkErr  error
+	// repointedFrom is what RecordLink reports.
+	repointedFrom string
+	linked        [][4]string
+	linkErr       error
 }
 
 func (w *mangaFakeWorks) Upsert(_ context.Context, in *workrepo.Work) (*workrepo.Work, error) {
@@ -117,10 +119,10 @@ func (w *mangaFakeWorks) UpsertFromMyAnimeList(ctx context.Context, in *workrepo
 
 // RecordLink is the work's own MAL link, recorded through links so the
 // tests see every link in one place.
-func (w *mangaFakeWorks) RecordLink(ctx context.Context, name, malURL, workID string) error {
+func (w *mangaFakeWorks) RecordLink(ctx context.Context, name, malURL, workID string) (string, error) {
 	w.ownLinks = append(w.ownLinks, malURL)
 	_, err := w.links.Record(ctx, linkrepo.UpsertInput{Name: name, Link: malURL, Type: linkrepo.RecordManga, RecordID: workID})
-	return err
+	return w.repointedFrom, err
 }
 
 func (w *mangaFakeWorks) LinkCharacter(_ context.Context, workID, characterID, characterName, role string) error {

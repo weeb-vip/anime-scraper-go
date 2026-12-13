@@ -32,8 +32,9 @@ type WorkServiceImpl interface {
 	// out of a write to an existing work.
 	UpsertFromMyAnimeList(ctx context.Context, w *workrepo.Work, malURL string, skipOnUpdate []string) (*WorkUpsert, error)
 	// RecordLink points the MAL manga link at workID, matched on the URL
-	// alone.
-	RecordLink(ctx context.Context, name, malURL, workID string) error
+	// (then the same MAL id under another slug form). It returns another
+	// existing work the link named before, "" when none.
+	RecordLink(ctx context.Context, name, malURL, workID string) (repointedFrom string, err error)
 	FindByMalID(ctx context.Context, malID int) (*workrepo.Work, error)
 	FindByID(ctx context.Context, id string) (*workrepo.Work, error)
 	// Create inserts a new work with a fresh id (no mal_id matching: the

@@ -92,8 +92,10 @@ type Repository interface {
 	// UpsertByLink is Upsert matched on the link, then (anime and manga
 	// URLs) on the oldest link with the same MAL id under another slug form,
 	// which is moved to this URL. Never on name+type, so another title's
-	// link with the same name (a remake) is never rewritten.
-	UpsertByLink(ctx context.Context, in UpsertInput) (*MyanimelistLink, error)
+	// link with the same name (a remake) is never rewritten. previous is
+	// the row the updated link named before (its RowTarget; "" for a new
+	// link or one that named nothing).
+	UpsertByLink(ctx context.Context, in UpsertInput) (saved *MyanimelistLink, previous string, err error)
 	FindByLink(ctx context.Context, link string) (*MyanimelistLink, error)
 	// ResolveByLink returns what a MAL URL resolves to, or nil when it has
 	// never been seen or does not resolve yet. Not an error.

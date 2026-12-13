@@ -1,6 +1,7 @@
 package catalog
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"testing"
@@ -10,6 +11,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"github.com/weeb-vip/anime-scraper-go/internal/db/repositories/external_id"
 	"github.com/weeb-vip/anime-scraper-go/internal/db/repositories/source_record"
+	"github.com/weeb-vip/anime-scraper-go/internal/logger"
 	"github.com/weeb-vip/anime-scraper-go/internal/taxonomy"
 )
 
@@ -140,11 +142,17 @@ func TestScrapeMergeNewRowRecordsProvenanceOnly(t *testing.T) {
 func TestScrapeMergeExternalIDRepointOnlyFromDeletedTitles(t *testing.T) {
 	sm, d, m := newScrapeMerge()
 	m.rows["a2"] = Values{}
-	// Names a live title: never repointed.
+	// Names a live title: never repointed, and MAL's record and merge stay
+	// with that title (nothing filed under a2).
 	d.ids[key("anime", "myanimelist", "5")] = external_id.ExternalID{MediaKind: "anime", Source: "myanimelist", SourceID: "5", MediaID: "alive"}
-	_, err := sm.Merge(context.Background(), "a2", malAnimeRecord("5"), Values{FieldTitleEn: "x"}, true)
+	plan, err := sm.Merge(context.Background(), "a2", malAnimeRecord("5"), Values{FieldTitleEn: "x"}, true)
 	require.NoError(t, err)
 	assert.Equal(t, "alive", d.ids[key("anime", "myanimelist", "5")].MediaID)
+	assert.Empty(t, plan.Changes)
+	assert.Empty(t, plan.Provenance)
+	_, stored := d.records[key("anime", "myanimelist", "5")]
+	assert.False(t, stored, "the record would join to the other title")
+	assert.Empty(t, d.provSource(taxonomy.MediaAnime, "a2", "title_en"))
 
 	// Names a deleted title: moved to the live one, so MAL's record
 	// attaches to it.
@@ -203,4 +211,36 @@ func TestStatusEnumRoundTrips(t *testing.T) {
 		assert.Equal(t, enum, StatusEnum(taxonomy.MediaWork, word))
 	}
 	assert.Empty(t, StatusEnum(taxonomy.MediaAnime, "Finished"), "a work's word is not an anime's")
+}
+
+// An unreadable stored record is a Warn for the sync, but only Info inside a
+// scrape item (where a Warn makes the item partial).
+func TestUnreadableStoredRecordLogLevel(t *testing.T) {
+	for _, quiet := range []bool{false, true} {
+		d, m := newFakeData(), newFakeMedia()
+		var buf bytes.Buffer
+		log := logger.New(logger.LevelDebug, &buf)
+		var mg *Merger
+		if quiet {
+			mg = NewScrapeMerge(d, m, log).Merger
+		} else {
+			mg = &Merger{Data: d, Media: m, Log: log}
+		}
+		m.rows["a1"] = Values{}
+		d.ids[key("anime", "anilist", "1")] = external_id.ExternalID{MediaKind: "anime", Source: "anilist", SourceID: "1", MediaID: "a1"}
+		d.records[key("anime", "anilist", "1")] = source_record.SourceRecord{MediaKind: "anime", Source: "anilist", SourceID: "1", Record: "{not json", FetchedAt: now}
+		_, err := mg.PlanValues(context.Background(), taxonomy.MediaAnime, "a1", Candidate{Source: taxonomy.SourceMyAnimeList, Values: Values{}}, false)
+		require.NoError(t, err)
+		want := "WARN"
+		if quiet {
+			want = "INFO"
+		}
+		other := "INFO"
+		if quiet {
+			other = "WARN"
+		}
+		assert.Contains(t, buf.String(), want+" ", "quiet=%v: %s", quiet, buf.String())
+		assert.NotContains(t, buf.String(), other+" ", "quiet=%v: %s", quiet, buf.String())
+		assert.Contains(t, buf.String(), "Unreadable anilist record 1")
+	}
 }

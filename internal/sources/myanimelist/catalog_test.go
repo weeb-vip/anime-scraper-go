@@ -69,6 +69,7 @@ func TestAnimePageScraper_MergesThroughTheCatalog(t *testing.T) {
 	h.deps.Catalog = cat
 	h.anime.result.Created = true
 	h.links.resolved["https://myanimelist.net/manga/25/Fullmetal_Alchemist"] = &linkrepo.Resolved{Type: linkrepo.RecordManga, RecordID: work25ID}
+	h.works.live[work25ID] = true
 
 	if err := NewAnimePageScraper(h.deps).Handle(h.ctx, progress.Data{"url": fmabURL + "?q=1"}); err != nil {
 		t.Fatal(err)
@@ -230,6 +231,39 @@ func TestAnimePageScraper_SourceWorkByMalIDUnderAnotherSlug(t *testing.T) {
 	}
 }
 
+// The exact link names a work since deleted: fall through to the MAL id.
+func TestAnimePageScraper_DeletedSourceWorkFallsThrough(t *testing.T) {
+	const gone = "dddddddd-dddd-4ddd-8ddd-dddddddddddd"
+	h := newAPHarness(t, map[string]string{fmabURL: "anime-5114-fmab.html"})
+	h.links.resolved["https://myanimelist.net/manga/25/Fullmetal_Alchemist"] = &linkrepo.Resolved{Type: linkrepo.RecordManga, RecordID: gone}
+	h.links.byMalID["manga/25"] = []linkrepo.Resolved{{RecordID: gone}, {RecordID: work25ID}}
+	h.works.live[work25ID] = true
+
+	if err := NewAnimePageScraper(h.deps).Handle(h.ctx, progress.Data{"url": fmabURL}); err != nil {
+		t.Fatal(err)
+	}
+	if h.anime.sourceWork["anime-1"] != work25ID {
+		t.Errorf("source work = %v, want the live work", h.anime.sourceWork)
+	}
+	if !strings.Contains(h.log.String(), "work "+gone+" no longer exists") {
+		t.Errorf("missing skip line:\n%s", h.log.String())
+	}
+}
+
+func TestMangaPageScraper_RepointedLinkIsInfo(t *testing.T) {
+	h := newMangaHarness(t, map[string]string{hellsingURL: "manga-267-hellsing.html"})
+	h.works.repointedFrom = "work-old"
+	if err := NewMangaPageScraper(h.deps).Handle(context.Background(), progress.Data{"url": hellsingURL}); err != nil {
+		t.Fatal(err)
+	}
+	if w := h.log.at(logger.LevelWarn); len(w) != 0 {
+		t.Errorf("warnings = %q", w)
+	}
+	if !strings.Contains(strings.Join(h.log.at(logger.LevelInfo), "\n"), "Repointed MyAnimeList link "+hellsingURL+" from work work-old to work work-1") {
+		t.Errorf("missing repoint line: %q", h.log.at(logger.LevelInfo))
+	}
+}
+
 func TestAnimePageScraper_NonUUIDSourceWorkIsSkipped(t *testing.T) {
 	h := newAPHarness(t, map[string]string{fmabURL: "anime-5114-fmab.html"})
 	h.links.resolved["https://myanimelist.net/manga/25/Fullmetal_Alchemist"] = &linkrepo.Resolved{Type: linkrepo.RecordManga, RecordID: "legacy-25"}
@@ -251,6 +285,7 @@ func TestAnimePageScraper_NonUUIDSourceWorkIsSkipped(t *testing.T) {
 func TestAnimePageScraper_SourceWorkLogFollowsThePlan(t *testing.T) {
 	h := newAPHarness(t, map[string]string{fmabURL: "anime-5114-fmab.html"})
 	h.links.resolved["https://myanimelist.net/manga/25/Fullmetal_Alchemist"] = &linkrepo.Resolved{Type: linkrepo.RecordManga, RecordID: work25ID}
+	h.works.live[work25ID] = true
 	cat := &fakeCatalog{setPlan: &catalog.Plan{}} // AniList's relation already there
 	h.deps.Catalog = cat
 	if err := NewAnimePageScraper(h.deps).Handle(h.ctx, progress.Data{"url": fmabURL}); err != nil {

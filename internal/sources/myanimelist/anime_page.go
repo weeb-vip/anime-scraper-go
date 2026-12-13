@@ -175,10 +175,18 @@ func (s *animePageScraper) resolveWork(ctx context.Context, link string) (string
 		return "", err
 	}
 	if resolved != nil && resolved.RecordID != "" {
-		if linkrepo.IsRowID(resolved.RecordID) {
-			return resolved.RecordID, nil
+		if !linkrepo.IsRowID(resolved.RecordID) {
+			d.Log.Debug(ctx, "Skipping %s: it names %q, not a work id", link, resolved.RecordID)
+		} else {
+			w, err := d.Works.FindByID(ctx, resolved.RecordID)
+			if err != nil {
+				return "", err
+			}
+			if w != nil {
+				return resolved.RecordID, nil
+			}
+			d.Log.Debug(ctx, "Skipping %s: work %s no longer exists", link, resolved.RecordID)
 		}
-		d.Log.Debug(ctx, "Skipping %s: it names %q, not a work id", link, resolved.RecordID)
 	}
 	malID := parse.MalIDFromURL(link)
 	if malID == nil {

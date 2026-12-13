@@ -137,8 +137,10 @@ func (r *AnimeRepository) FindUnclaimedByTitle(ctx context.Context, titleEn, tit
 	err := tx.Select("a.*").
 		Where("a.mal_id IS NULL").
 		Where(`NOT EXISTS (SELECT 1 FROM external_id e WHERE e.media_kind = 'anime' AND e.media_id = a.id)`).
+		// Either column naming the row claims it: a link's RowTarget falls
+		// back to anime_id when record_id is not a uuid.
 		Where(`NOT EXISTS (SELECT 1 FROM myanimelist_link l WHERE l.type = 'anime'
-			AND COALESCE(NULLIF(l.record_id, ''), l.anime_id) = a.id::text)`).
+			AND (l.record_id = a.id::text OR l.anime_id = a.id::text))`).
 		Order("a.created_at, a.id").
 		Take(&found).Error
 	if missing, err := rowsql.NotFound(err); missing || err != nil {

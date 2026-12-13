@@ -42,6 +42,10 @@ type Merger struct {
 	Tagger taxonomy.Tagger
 	Log    logger.Logger
 	Now    func() time.Time
+	// QuietUnreadable logs an unreadable stored record at Info instead of
+	// Warn: inside a scrape item a Warn makes the item partial, for a record
+	// the scrape did not write.
+	QuietUnreadable bool
 }
 
 func (m *Merger) now() time.Time {
@@ -134,7 +138,11 @@ func (m *Merger) PlanValues(ctx context.Context, kind taxonomy.MediaKind, mediaI
 			}
 			var other Record
 			if err := json.Unmarshal([]byte(sr.Record), &other); err != nil {
-				m.Log.Warn(ctx, "Unreadable %s record %s for %s %s: %s", sr.Source, sr.SourceID, kind, mediaID, err)
+				log := m.Log.Warn
+				if m.QuietUnreadable {
+					log = m.Log.Info
+				}
+				log(ctx, "Unreadable %s record %s for %s %s: %s", sr.Source, sr.SourceID, kind, mediaID, err)
 				continue
 			}
 			vals, err := RecordValues(ctx, kind, &other, m.resolveWork)

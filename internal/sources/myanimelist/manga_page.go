@@ -148,8 +148,13 @@ func (s *mangaPageScraper) Handle(ctx context.Context, data progress.Data) error
 	// resolves to it.
 	// Keyed on the URL alone: a name match would rewrite another title's
 	// link (remakes share names).
-	if err := d.Works.RecordLink(ctx, name, sanitizedURL, w.ID); err != nil {
+	repointed, err := d.Works.RecordLink(ctx, name, sanitizedURL, w.ID)
+	if err != nil {
 		return err
+	}
+	if repointed != "" {
+		d.Log.Info(ctx, "Repointed MyAnimeList link %s from work %s to work %s (matched by %s); %s may be a duplicate",
+			sanitizedURL, repointed, w.ID, res.MatchedBy, repointed)
 	}
 
 	s.recordAuthorLinks(ctx, rows, w.ID)

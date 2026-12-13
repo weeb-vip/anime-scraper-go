@@ -292,6 +292,7 @@ func TestAnimePageScraper_SavesQueuesAndRecords(t *testing.T) {
 func TestAnimePageScraper_ResolvedSourceAndMainOnly(t *testing.T) {
 	h := newAPHarness(t, map[string]string{fmabURL: "anime-5114-fmab.html"}, DataMain)
 	h.links.resolved["https://myanimelist.net/manga/25/Fullmetal_Alchemist"] = &linkrepo.Resolved{Type: linkrepo.RecordManga, RecordID: work25ID}
+	h.works.live[work25ID] = true
 	h.loader.partial = true
 
 	if err := NewAnimePageScraper(h.deps).Handle(h.ctx, progress.Data{"url": fmabURL}); err != nil {

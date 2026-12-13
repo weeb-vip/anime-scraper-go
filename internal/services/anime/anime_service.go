@@ -127,16 +127,25 @@ func (s *AnimeService) UpsertFromMyAnimeList(ctx context.Context, in *animerepo.
 	if m.linkTarget == saved.ID {
 		return res, nil // already resolves here
 	}
-	if m.linkTarget != "" && m.linkAlive {
-		res.RepointedFrom = m.linkTarget
-	}
-	if _, err := s.Links.UpsertByLink(ctx, linkrepo.UpsertInput{
+	_, previous, err := s.Links.UpsertByLink(ctx, linkrepo.UpsertInput{
 		Name:    name,
 		Link:    malURL,
 		Type:    linkrepo.RecordAnime,
 		AnimeID: saved.ID,
-	}); err != nil {
+	})
+	if err != nil {
 		return nil, err
+	}
+	// The link updated (the exact URL, or an older slug form moved to it)
+	// named another row that still exists: report it.
+	if previous != "" && previous != saved.ID {
+		alive, err := s.exists(ctx, previous)
+		if err != nil {
+			return nil, err
+		}
+		if alive {
+			res.RepointedFrom = previous
+		}
 	}
 	return res, nil
 }

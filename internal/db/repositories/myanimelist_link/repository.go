@@ -135,17 +135,20 @@ func (r *MyanimelistLinkRepository) AnimeLinksForYear(ctx context.Context, year 
 // name+type. A field missing from the body matched nothing in Node (`= NULL`),
 // so a lookup on it is skipped here.
 func (r *MyanimelistLinkRepository) Upsert(ctx context.Context, in UpsertInput) (*MyanimelistLink, error) {
-	return r.upsert(ctx, in, true)
+	out, _, err := r.upsert(ctx, in, true)
+	return out, err
 }
 
-func (r *MyanimelistLinkRepository) UpsertByLink(ctx context.Context, in UpsertInput) (*MyanimelistLink, error) {
+func (r *MyanimelistLinkRepository) UpsertByLink(ctx context.Context, in UpsertInput) (*MyanimelistLink, string, error) {
 	if in.Link == "" {
-		return nil, fmt.Errorf("myanimelist_link: UpsertByLink needs a link")
+		return nil, "", fmt.Errorf("myanimelist_link: UpsertByLink needs a link")
 	}
 	return r.upsert(ctx, in, false)
 }
 
-func (r *MyanimelistLinkRepository) upsert(ctx context.Context, in UpsertInput, byName bool) (*MyanimelistLink, error) {
+// upsert also returns the RowTarget of the row it updated, before the
+// update ("" when it inserted).
+func (r *MyanimelistLinkRepository) upsert(ctx context.Context, in UpsertInput, byName bool) (*MyanimelistLink, string, error) {
 	clean := map[string]any{}
 	for col, v := range map[string]string{
 		"type": string(in.Type), "name": in.Name, "link": in.Link,
@@ -165,7 +168,7 @@ func (r *MyanimelistLinkRepository) upsert(ctx context.Context, in UpsertInput, 
 	if in.Link != "" {
 		err := tx.Where("link = ?", in.Link).Take(&found).Error
 		if missing, err := rowsql.NotFound(err); err != nil {
-			return nil, err
+			return nil, "", err
 		} else {
 			hit = !missing
 		}
@@ -177,7 +180,7 @@ func (r *MyanimelistLinkRepository) upsert(ctx context.Context, in UpsertInput, 
 		if t, id, ok := malIDOf(in.Link); ok && (in.Type == "" || in.Type == t) {
 			rows, err := r.malIDLinks(ctx, t, id)
 			if err != nil {
-				return nil, err
+				return nil, "", err
 			}
 			if len(rows) > 0 {
 				found, hit = rows[0], true
@@ -187,7 +190,7 @@ func (r *MyanimelistLinkRepository) upsert(ctx context.Context, in UpsertInput, 
 	if !hit && byName && in.Name != "" && in.Type != "" {
 		err := tx.Where("name = ? AND type = ?", in.Name, string(in.Type)).Take(&found).Error
 		if missing, err := rowsql.NotFound(err); err != nil {
-			return nil, err
+			return nil, "", err
 		} else {
 			hit = !missing
 		}
@@ -196,14 +199,14 @@ func (r *MyanimelistLinkRepository) upsert(ctx context.Context, in UpsertInput, 
 	var out MyanimelistLink
 	if hit {
 		if _, err := rowsql.Update(ctx, r.db.DB, table, clean, true, &out, "id = ?", found.ID); err != nil {
-			return nil, err
+			return nil, "", err
 		}
-		return &out, nil
+		return &out, found.RowTarget(), nil
 	}
 	if err := rowsql.Insert(ctx, r.db.DB, table, clean, &out); err != nil {
-		return nil, err
+		return nil, "", err
 	}
-	return &out, nil
+	return &out, "", nil
 }
 
 var reMalTitleURL = regexp.MustCompile(`^https://myanimelist\.net/(anime|manga)/(\d+)(?:/|$)`)

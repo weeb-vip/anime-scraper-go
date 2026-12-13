@@ -141,7 +141,10 @@ the owner of the row:
   MAL goes stale like any source and an AniList sync still knows MAL's values
   for columns MAL does not own. The external_id row for the MAL id is
   recorded on every scrape (`matched_by = source`). An existing row is only
-  repointed when the title it names has been deleted.
+  repointed when the title it names has been deleted; when it names another
+  live title (two workers raced on one MAL id), the scrape merges and stores
+  nothing for that MAL id on its row, logs it at Info, and the next scrape
+  matches the external_id's title.
 
 `-s anidb` is accepted for compatibility but does nothing; the Node scraper's
 AniDB path never stored anything either.

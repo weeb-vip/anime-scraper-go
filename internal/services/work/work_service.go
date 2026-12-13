@@ -69,10 +69,22 @@ func (s *WorkService) UpsertFromMyAnimeList(ctx context.Context, w *workrepo.Wor
 }
 
 // RecordLink points the manga link at workID, keyed on the URL alone (no
-// name fallback that could rewrite another title's link).
-func (s *WorkService) RecordLink(ctx context.Context, name, malURL, workID string) error {
-	_, err := s.Links.UpsertByLink(ctx, linkrepo.UpsertInput{Name: name, Link: malURL, Type: linkrepo.RecordManga, RecordID: workID})
-	return err
+// name fallback that could rewrite another title's link). It returns the
+// other existing work the link named before, if any. Without Links it does
+// nothing.
+func (s *WorkService) RecordLink(ctx context.Context, name, malURL, workID string) (string, error) {
+	if s.Links == nil {
+		return "", nil
+	}
+	_, previous, err := s.Links.UpsertByLink(ctx, linkrepo.UpsertInput{Name: name, Link: malURL, Type: linkrepo.RecordManga, RecordID: workID})
+	if err != nil || previous == "" || previous == workID {
+		return "", err
+	}
+	w, err := s.Works.FindByID(ctx, previous)
+	if err != nil || w == nil {
+		return "", err
+	}
+	return previous, nil
 }
 
 func (s *WorkService) matchMyAnimeList(ctx context.Context, malID *int, malURL string) (string, string, error) {
