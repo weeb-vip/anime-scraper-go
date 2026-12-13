@@ -64,16 +64,16 @@ func (s *ScrapeMerge) MergedColumns(kind taxonomy.MediaKind) []string {
 // When external_id already gives rec.Ref to another live title (two workers
 // raced on one MAL id, or the scraper matched another way), nothing is
 // merged or stored: the record belongs to that title, and filing it here
-// would join it to the wrong one. The scraper matches by external_id first,
-// so its next scrape converges on that title. The empty plan says so.
+// would join it to the wrong one. Plan.Foreign names that title: the
+// scraper matches by external_id first, so scraping again converges on it.
 func (s *ScrapeMerge) Merge(ctx context.Context, mediaID string, rec *Record, vals Values, isNew bool) (*Plan, error) {
 	kind := rec.Ref.Kind
-	ours, err := s.link(ctx, mediaID, rec)
+	owner, err := s.link(ctx, mediaID, rec)
 	if err != nil {
 		return nil, err
 	}
-	if !ours {
-		return &Plan{Kind: kind, MediaID: mediaID, Provenance: map[string]string{}}, nil
+	if owner != mediaID {
+		return &Plan{Kind: kind, MediaID: mediaID, Provenance: map[string]string{}, Foreign: owner}, nil
 	}
 	plan, err := s.Merger.PlanValues(ctx, kind, mediaID, Candidate{Source: rec.Ref.Source, Values: vals}, isNew)
 	if err != nil {
@@ -104,40 +104,43 @@ func (s *ScrapeMerge) SetField(ctx context.Context, kind taxonomy.MediaKind, med
 	return plan, nil
 }
 
-// link records the external_id row for rec.Ref on mediaID. It reports
-// whether the row is mediaID's afterwards: false when it names another
-// title that still exists (never repointed).
-func (s *ScrapeMerge) link(ctx context.Context, mediaID string, rec *Record) (bool, error) {
+// link records the external_id row for rec.Ref on mediaID. It returns the
+// title the row names afterwards: mediaID, or another title that still
+// exists (never repointed).
+func (s *ScrapeMerge) link(ctx context.Context, mediaID string, rec *Record) (string, error) {
 	ref := rec.Ref
 	row := &external_id.ExternalID{
 		MediaKind: string(ref.Kind), Source: ref.Source, SourceID: ref.SourceID,
 		MediaID: mediaID, URL: nonEmpty(rec.URL), MatchedBy: external_id.MatchedSource,
 	}
 	inserted, err := s.Data.LinkExternalID(ctx, row)
-	if err != nil || inserted {
-		return inserted, err
+	if err != nil {
+		return "", err
+	}
+	if inserted {
+		return mediaID, nil
 	}
 	e, err := s.Data.FindExternalID(ctx, string(ref.Kind), ref.Source, ref.SourceID)
 	if err != nil {
-		return false, err
+		return "", err
 	}
 	if e == nil || e.MediaID == mediaID {
-		return true, nil
+		return mediaID, nil
 	}
 	// A row naming a deleted title is moved here, so the source's record
 	// attaches to the live title. A row naming a live title is never
 	// repointed.
 	moved, err := s.Data.RepointOrphanedExternalID(ctx, row)
 	if err != nil {
-		return false, err
+		return "", err
 	}
 	if moved {
 		s.Log.Info(ctx, "Repointed %s from deleted %s %s to %s", refString(ref), ref.Kind, e.MediaID, mediaID)
-		return true, nil
+		return mediaID, nil
 	}
 	s.Log.Info(ctx, "%s is %s %s in external_id, not %s: its record and merged fields stay with %s; the next scrape matches it",
 		refString(ref), ref.Kind, e.MediaID, mediaID, e.MediaID)
-	return false, nil
+	return e.MediaID, nil
 }
 
 func (s *ScrapeMerge) logPlan(ctx context.Context, ref Ref, plan *Plan) {

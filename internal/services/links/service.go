@@ -17,6 +17,9 @@ type LinkServiceImpl interface {
 	// MalIDTargets is the rows the recorded anime or manga links for a MAL
 	// id name, oldest link first; take the first that exists.
 	MalIDTargets(ctx context.Context, t linkrepo.RecordType, malID int) ([]linkrepo.Resolved, error)
+	// LiveMalIDTarget is linkrepo.FirstLive: the oldest link for the MAL id
+	// whose row exists, or "".
+	LiveMalIDTarget(ctx context.Context, t linkrepo.RecordType, malID int, alive linkrepo.Alive) (string, error)
 	// AnimeURLs is every anime link, or with onlyNew the ones created in the
 	// last `days` days.
 	AnimeURLs(ctx context.Context, onlyNew bool, days int) ([]string, error)

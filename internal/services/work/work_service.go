@@ -120,14 +120,11 @@ func (s *WorkService) matchMyAnimeList(ctx context.Context, malID *int, malURL s
 			}
 		}
 		if hasMalID {
-			targets, err := s.Links.TargetsByMalID(ctx, linkrepo.RecordManga, *malID)
-			if err != nil {
-				return "", "", err
-			}
-			for _, r := range targets {
-				if ok, err := live(r.RecordID); err != nil || ok {
-					return r.RecordID, MatchedByLink, err
-				}
+			id, err := linkrepo.FirstLive(ctx, s.Links, linkrepo.RecordManga, *malID, func(_ context.Context, id string) (bool, error) {
+				return live(id)
+			})
+			if err != nil || id != "" {
+				return id, MatchedByLink, err
 			}
 		}
 	}

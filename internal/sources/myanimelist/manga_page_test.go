@@ -14,6 +14,7 @@ import (
 
 	"github.com/PuerkitoBio/goquery"
 
+	animerepo "github.com/weeb-vip/anime-scraper-go/internal/db/repositories/anime"
 	"github.com/weeb-vip/anime-scraper-go/internal/db/repositories/anime_character"
 	linkrepo "github.com/weeb-vip/anime-scraper-go/internal/db/repositories/myanimelist_link"
 	workrepo "github.com/weeb-vip/anime-scraper-go/internal/db/repositories/work"
@@ -139,6 +140,7 @@ type mangaFakeLinks struct {
 	byLink     int
 	recordErr  func(linkrepo.UpsertInput) error
 	resolved   map[string]*linkrepo.Resolved
+	byMalID    map[string][]linkrepo.Resolved
 	resolveErr error
 }
 
@@ -158,6 +160,16 @@ func (l *mangaFakeLinks) RecordByLink(ctx context.Context, in linkrepo.UpsertInp
 	return l.Record(ctx, in)
 }
 
+func (l *mangaFakeLinks) LiveMalIDTarget(ctx context.Context, t linkrepo.RecordType, malID int, alive linkrepo.Alive) (string, error) {
+	for _, r := range l.byMalID[fmt.Sprintf("%s/%d", t, malID)] {
+		ok, err := alive(ctx, r.RecordID)
+		if err != nil || ok {
+			return r.RecordID, err
+		}
+	}
+	return "", nil
+}
+
 func (l *mangaFakeLinks) Resolve(_ context.Context, link string) (*linkrepo.Resolved, error) {
 	if l.resolveErr != nil {
 		return nil, l.resolveErr
@@ -174,11 +186,20 @@ type mangaFakeAnime struct {
 	anime.AnimeServiceImpl
 	sources    map[string]string
 	asked      []string
+	gone       map[string]bool
 	sourceWork map[string]string
 	// existing is rows an anime already created, by MAL id.
 	existing map[int]*anime_character.AnimeCharacter
 	failFor  int
 	upserts  []mangaUpsertCall
+}
+
+// FindByID: every anime exists except the gone ones.
+func (a *mangaFakeAnime) FindByID(_ context.Context, id string) (*animerepo.Anime, error) {
+	if a.gone[id] {
+		return nil, nil
+	}
+	return &animerepo.Anime{ID: id}, nil
 }
 
 func (a *mangaFakeAnime) Source(_ context.Context, animeID string) (string, error) {
@@ -469,7 +490,7 @@ func TestMangaPageScraper_SkipsLegacyNonUUIDAnimeIDs(t *testing.T) {
 			t.Error("looked up a non-uuid id")
 		}
 	}
-	if !strings.Contains(strings.Join(h.log.at(logger.LevelDebug), "\n"), `Skipping https://myanimelist.net/anime/270/Hellsing: it names "4711", not an anime id`) {
+	if !strings.Contains(strings.Join(h.log.at(logger.LevelDebug), "\n"), `Skipping https://myanimelist.net/anime/270/Hellsing: it names "4711", which is not a row id`) {
 		t.Error("missing the skip line")
 	}
 	if h.links.byLink == 0 {

@@ -31,6 +31,9 @@ type Plan struct {
 	Locked []string
 	// Stale sources were demoted.
 	Stale []string
+	// Foreign is set by ScrapeMerge when external_id gives the record's
+	// source id to this other live title: nothing was merged or stored.
+	Foreign string
 }
 
 // Merger builds anime/work rows field by field from every source's record of
@@ -200,7 +203,7 @@ func (m *Merger) PlanValues(ctx context.Context, kind taxonomy.MediaKind, mediaI
 		var winSrc string
 		var winVal any
 		if f == FieldImage {
-			winSrc, winVal = bestImage(cands, rowSrc, current[FieldImage])
+			winSrc, winVal = bestImage(cands, rowSrc, current[FieldImage], cand.Source)
 		} else {
 			list := order(kind, f, stale)
 			for _, src := range list {
@@ -239,13 +242,15 @@ func (m *Merger) PlanValues(ctx context.Context, kind taxonomy.MediaKind, mediaI
 
 // bestImage is the widest image any source has; the current one is kept on a
 // tie. The current image's width is its source's nominal width. When the
-// source that supplied the current image has a fresh one, the fresh one
-// stands in for it (MAL moving a title's picture to a new URL replaces the
-// old URL rather than tying with it).
-func bestImage(cands map[string]Values, rowSrc string, current any) (string, any) {
+// source that supplied the current image is the one being merged now (fresh)
+// and has an image, that image stands in for the current one (MAL moving a
+// title's picture to a new URL replaces the old URL rather than tying with
+// it). A stored record of the owner is not fresh: it may be older than the
+// row.
+func bestImage(cands map[string]Values, rowSrc string, current any, fresh string) (string, any) {
 	var bestSrc string
 	var best Image
-	if _, fresh := cands[rowSrc][FieldImage].(Image); fresh {
+	if _, has := cands[rowSrc][FieldImage].(Image); has && rowSrc == fresh {
 		current = nil
 	}
 	if img, ok := current.(Image); ok {

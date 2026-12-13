@@ -225,22 +225,17 @@ func (s *mangaPageScraper) linkAdaptedAnimeErr(ctx context.Context, doc *goquery
 	d := s.d
 	for _, candidate := range parse.PickAnimeAdaptations(parse.ReadAdaptations(doc)) {
 		link := StripQuery(candidate.Href)
-		resolved, err := d.Links.Resolve(ctx, link)
+		animeID, err := resolveLinked(ctx, d, link, linkrepo.RecordAnime)
 		if err != nil {
 			return err
 		}
-		if resolved == nil || resolved.RecordID == "" {
-			// Not in the catalogue yet; the anime scrape resolves this from
-			// its side when it gets there.
-			continue
-		}
-		if !linkrepo.IsRowID(resolved.RecordID) {
-			// A legacy id names no anime; the next adaptation still counts.
-			d.Log.Debug(ctx, "Skipping %s: it names %q, not an anime id", link, resolved.RecordID)
+		if animeID == "" {
+			// Not in the catalogue yet (or only under a legacy id): the
+			// anime scrape resolves this from its side when it gets there.
 			continue
 		}
 
-		source, err := d.Anime.Source(ctx, resolved.RecordID)
+		source, err := d.Anime.Source(ctx, animeID)
 		if err != nil {
 			return err
 		}
@@ -256,7 +251,7 @@ func (s *mangaPageScraper) linkAdaptedAnimeErr(ctx context.Context, doc *goquery
 			continue
 		}
 
-		if err := mergeSourceWork(ctx, d, resolved.RecordID, workID); err != nil {
+		if err := mergeSourceWork(ctx, d, animeID, workID); err != nil {
 			return err
 		}
 	}

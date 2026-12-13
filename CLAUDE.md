@@ -94,6 +94,10 @@ anime-scraper taxonomy retag                             # re-derive media_tag f
   page read as an empty one loops the whole queue against MAL.
 - Page loads are capped at `FETCH_RPS` per host (default 1/s) across workers.
 - Keep log levels as they are: Warn vs Info/Debug changes an item's outcome.
+  One deliberate exception: during a MAL scrape, `catalog.Merger` logs
+  another source's unreadable stored record at Info, not Warn
+  (`QuietUnreadable`, set by `NewScrapeMerge`), because that record's problem
+  should not make the MAL item partial. The AniList sync still warns.
 - MAL scrapes never write a merged column (anything `catalog.MergedColumns`
   lists) directly: the anime/work services' `UpsertFromMyAnimeList` leaves
   them out of the update and `Deps.Catalog` (`catalog.ScrapeMerge`) merges

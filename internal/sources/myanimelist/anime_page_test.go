@@ -79,6 +79,9 @@ type apAnime struct {
 	result anime.MalUpsert
 	// rowTitle is the saved row's title_en, when it is not the page's.
 	rowTitle *string
+	deleted  []string
+	// after, when set, replaces result after the first upsert.
+	after *anime.MalUpsert
 }
 
 func (a *apAnime) UpsertFromMyAnimeList(_ context.Context, in *animerepo.Anime, malURL, name string, skip []string) (*anime.MalUpsert, error) {
@@ -89,8 +92,17 @@ func (a *apAnime) UpsertFromMyAnimeList(_ context.Context, in *animerepo.Anime, 
 		out.TitleEn = a.rowTitle // the row keeps another source's title
 	}
 	res := a.result
+	if a.after != nil && len(a.upserts) > 1 {
+		res = *a.after
+		out.ID = "anime-winner"
+	}
 	res.Anime = &out
 	return &res, nil
+}
+
+func (a *apAnime) Delete(_ context.Context, id string) error {
+	a.deleted = append(a.deleted, id)
+	return nil
 }
 
 func (a *apAnime) SetSourceWork(_ context.Context, animeID, workID string) error {
@@ -133,6 +145,16 @@ func (l *apLinks) RecordByLink(ctx context.Context, in linkrepo.UpsertInput) (*l
 	l.byLink++
 	l.mu.Unlock()
 	return l.Record(ctx, in)
+}
+
+func (l *apLinks) LiveMalIDTarget(ctx context.Context, t linkrepo.RecordType, malID int, alive linkrepo.Alive) (string, error) {
+	for _, r := range l.byMalID[fmt.Sprintf("%s/%d", t, malID)] {
+		ok, err := alive(ctx, r.RecordID)
+		if err != nil || ok {
+			return r.RecordID, err
+		}
+	}
+	return "", nil
 }
 
 func (l *apLinks) MalIDTargets(_ context.Context, t linkrepo.RecordType, malID int) ([]linkrepo.Resolved, error) {

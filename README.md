@@ -111,19 +111,23 @@ the owner of the row:
 
 - **Matching by id.** The row is found by the MAL id first: the
   `external_id` row for `myanimelist`, then the recorded MAL link (exact URL,
-  then any link for the same id), then `mal_id`. Only when none of those
+  then the oldest link for the same id whose row exists, the order the
+  AniList sync's matcher uses too), then `mal_id`. Only when none of those
   exists does the old title match run, and then only against rows nothing
   identifies (no `mal_id`, no `external_id`, no anime link): rows the Node
   scraper wrote before it kept MAL ids. Works were never matched by title.
-  Link ids that are not uuids (legacy rows) name no row. When `external_id`
+  Link ids that are not uuids (legacy rows) name no row; a legacy link whose
+  `record_id` is empty or junk but whose `anime_id` is the row gets its
+  `record_id` rewritten on the next scrape. When `external_id`
   and the link name different live rows, `external_id` wins and the link is
   repointed (logged at Info with the other row's id: a likely duplicate).
   Every link a MAL handler records (listings, seasons, the page's own link,
   source works, authors) is keyed on its URL, then for anime and manga on the
   same MAL id under another slug form (that row moves to the new URL), never
   on name: remakes share names. A link's MAL id finds the first recorded
-  link whose row still exists; the anime page resolves its source manga that
-  way when the exact href has no link.
+  link whose row still exists; the anime page resolves its source manga, and
+  the manga page its adaptations, that way when the exact href has no live
+  row.
   `work.mal_id` is unique: when the work matched by `external_id` or link is
   not the one holding the MAL id, the scrape updates it without `mal_id` and
   logs the holder at Info, rather than failing on the index.
@@ -142,9 +146,12 @@ the owner of the row:
   for columns MAL does not own. The external_id row for the MAL id is
   recorded on every scrape (`matched_by = source`). An existing row is only
   repointed when the title it names has been deleted; when it names another
-  live title (two workers raced on one MAL id), the scrape merges and stores
-  nothing for that MAL id on its row, logs it at Info, and the next scrape
-  matches the external_id's title.
+  live title, the scrape merges and stores nothing for that MAL id on its
+  row and logs it at Info. If this scrape had just created its row (two
+  workers raced on one new MAL id), that duplicate is deleted and the scrape
+  is written to the winner instead; otherwise the next scrape matches the
+  external_id's title. (Works cannot race that way: `work.mal_id` is unique,
+  so the loser's insert fails and the item is retried.)
 
 `-s anidb` is accepted for compatibility but does nothing; the Node scraper's
 AniDB path never stored anything either.

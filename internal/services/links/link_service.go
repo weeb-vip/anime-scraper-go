@@ -27,6 +27,10 @@ func (s *LinkService) Resolve(ctx context.Context, link string) (*linkrepo.Resol
 	return s.Links.ResolveByLink(ctx, link)
 }
 
+func (s *LinkService) LiveMalIDTarget(ctx context.Context, t linkrepo.RecordType, malID int, alive linkrepo.Alive) (string, error) {
+	return linkrepo.FirstLive(ctx, s.Links, t, malID, alive)
+}
+
 func (s *LinkService) MalIDTargets(ctx context.Context, t linkrepo.RecordType, malID int) ([]linkrepo.Resolved, error) {
 	return s.Links.TargetsByMalID(ctx, t, malID)
 }

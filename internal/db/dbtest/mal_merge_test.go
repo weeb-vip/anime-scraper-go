@@ -325,6 +325,22 @@ func TestUpsertFromMyAnimeListMatchesByID(t *testing.T) {
 		res := scrape("https://myanimelist.net/anime/600/Legacy", "Legacy ids", nil)
 		assert.Equal(t, row, res.Anime.ID)
 		assert.Equal(t, animeservice.MatchedByLink, res.MatchedBy)
+		// The bad record_id is rewritten, so the manga side (which reads
+		// record_id) resolves the link too.
+		r, err := linkSvc.Resolve(ctx(), "https://myanimelist.net/anime/600/Legacy")
+		require.NoError(t, err)
+		assert.Equal(t, row, r.RecordID)
+		assert.Empty(t, res.RepointedFrom, "same row: not a repoint")
+
+		// An empty record_id is repaired the same way.
+		empty := insert(&anime.Anime{TitleEn: ptr("Empty record id")})
+		require.NoError(t, database.DB.Exec(`INSERT INTO myanimelist_link (type, name, link, anime_id, record_id)
+			VALUES ('anime', 'Empty record id', 'https://myanimelist.net/anime/602/Empty', ?, '')`, empty).Error)
+		res = scrape("https://myanimelist.net/anime/602/Empty", "Empty record id", nil)
+		assert.Equal(t, empty, res.Anime.ID)
+		r, err = linkSvc.Resolve(ctx(), "https://myanimelist.net/anime/602/Empty")
+		require.NoError(t, err)
+		assert.Equal(t, empty, r.RecordID)
 
 		// Neither is a uuid: no row, and no failure.
 		require.NoError(t, database.DB.Exec(`INSERT INTO myanimelist_link (type, name, link, anime_id, record_id)
@@ -737,4 +753,78 @@ func TestRepointReportedForSlugVariantLink(t *testing.T) {
 	from, err = bare.RecordLink(ctx(), "WA", "https://myanimelist.net/manga/901/X", wa.ID)
 	require.NoError(t, err)
 	assert.Empty(t, from)
+}
+
+// racingCatalog lets "another worker" finish the same new MAL id between this
+// scrape's insert and its merge: the window two workers race in.
+type racingCatalog struct {
+	myanimelist.CatalogMerge
+	before func()
+}
+
+func (r *racingCatalog) Merge(ctx context.Context, mediaID string, rec *catalog.Record, vals catalog.Values, isNew bool) (*catalog.Plan, error) {
+	if r.before != nil {
+		f := r.before
+		r.before = nil
+		f()
+	}
+	return r.CatalogMerge.Merge(ctx, mediaID, rec, vals, isNew)
+}
+
+// Two workers scrape one new MAL id; the loser's insert is dropped and the
+// title ends up as one row with the link, external_id and MAL's columns.
+func TestMALScrapeLosingCreateRaceLeavesOneRow(t *testing.T) {
+	resetCatalog(t)
+	h := newMALHarness(t, map[string]string{fmabMalURL: "anime-5114-fmab.html"})
+	other := newMALHarness(t, map[string]string{fmabMalURL: "anime-5114-fmab.html"})
+	var winner string
+	h.deps.Catalog = &racingCatalog{CatalogMerge: h.deps.Catalog, before: func() {
+		// The other worker matched nothing too (its row is created now)
+		// and records the external_id first.
+		a, err := anime.NewAnimeRepository(database).Insert(ctx(), &anime.Anime{TitleEn: ptr("Fullmetal Alchemist: Brotherhood")})
+		require.NoError(t, err)
+		winner = a.ID
+		_, err = other.data.LinkExternalID(ctx(), &external_id.ExternalID{MediaKind: "anime", Source: "myanimelist", SourceID: "5114", MediaID: winner, MatchedBy: external_id.MatchedSource})
+		require.NoError(t, err)
+	}}
+	h.scrapeAnime(t, fmabMalURL)
+
+	assert.Equal(t, int64(1), rawInt(t, `SELECT count(*) FROM anime`), "the duplicate is gone")
+	var id string
+	require.NoError(t, database.DB.Raw(`SELECT id::text FROM anime`).Row().Scan(&id))
+	assert.Equal(t, winner, id)
+	a, err := h.anime.FindByID(ctx(), winner)
+	require.NoError(t, err)
+	assert.Equal(t, 5114, *a.MalID, "MAL's columns are on the winner")
+	r, err := h.links.Resolve(ctx(), fmabMalURL)
+	require.NoError(t, err)
+	assert.Equal(t, winner, r.RecordID, "the link follows")
+	assert.Equal(t, "myanimelist", provenance(t, h.data, "anime", winner)["synopsis"])
+	assert.Contains(t, h.logs.String(), "dropped the duplicate")
+}
+
+// The scrape (no exact link for this URL) and the catalog matcher pick the
+// same row for a MAL id two live rows were linked under: the oldest link.
+func TestMALIDResolvesAlikeForScrapeAndSync(t *testing.T) {
+	resetCatalog(t)
+	repo := anime.NewAnimeRepository(database)
+	svc := newAnimeService()
+	linkSvc := links.NewLinkService(linkrepo.NewMyanimelistLinkRepository(database))
+	older, err := repo.Insert(ctx(), &anime.Anime{TitleEn: ptr("Older")})
+	require.NoError(t, err)
+	newer, err := repo.Insert(ctx(), &anime.Anime{TitleEn: ptr("Newer")})
+	require.NoError(t, err)
+	// Links are oldest first by id; the slugless one is the newer.
+	require.NoError(t, database.DB.Exec(`INSERT INTO myanimelist_link (type, name, link, record_id)
+		VALUES ('anime', 'Older', 'https://myanimelist.net/anime/910/Slug', ?)`, older.ID).Error)
+	require.NoError(t, database.DB.Exec(`INSERT INTO myanimelist_link (type, name, link, record_id)
+		VALUES ('anime', 'Newer', 'https://myanimelist.net/anime/910', ?)`, newer.ID).Error)
+
+	media := &catalog.ServiceMedia{Anime: svc, Works: newWorkService(), Links: linkSvc}
+	synced, err := media.FindByMalID(ctx(), "anime", 910)
+	require.NoError(t, err)
+	res, err := svc.UpsertFromMyAnimeList(ctx(), &anime.Anime{TitleEn: ptr("Older")}, "https://myanimelist.net/anime/910/Other_Slug", "Older", nil)
+	require.NoError(t, err)
+	assert.Equal(t, older.ID, synced)
+	assert.Equal(t, older.ID, res.Anime.ID)
 }

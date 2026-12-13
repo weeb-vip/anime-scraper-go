@@ -85,8 +85,26 @@ func (s *animePageScraper) Handle(ctx context.Context, data progress.Data) error
 	if len(merged) > 0 {
 		adaptedFrom := parse.PickSourceAdaptation(parse.ReadAdaptations(page.Doc), source)
 		rec, vals := animeCatalog(malURL, scraped, adaptedFrom)
-		if _, err := d.Catalog.Merge(ctx, saved.ID, rec, vals, res.Created); err != nil {
+		plan, err := d.Catalog.Merge(ctx, saved.ID, rec, vals, res.Created)
+		if err != nil {
 			return err
+		}
+		if plan.Foreign != "" && res.Created {
+			// Another worker scraping the same MAL id created its row and
+			// recorded the external_id first. The row this scrape just
+			// inserted is a duplicate nothing else refers to yet: drop it and
+			// write to the winner instead (matched by external_id now).
+			if err := d.Anime.Delete(ctx, saved.ID); err != nil {
+				return err
+			}
+			d.Log.Info(ctx, "Anime %s for %s was created by another scrape first; dropped the duplicate %s", plan.Foreign, malURL, saved.ID)
+			if res, err = d.Anime.UpsertFromMyAnimeList(ctx, scraped, malURL, name, merged); err != nil {
+				return err
+			}
+			saved = res.Anime
+			if _, err := d.Catalog.Merge(ctx, saved.ID, rec, vals, res.Created); err != nil {
+				return err
+			}
 		}
 	}
 	// The page's title, as the log lines always named it: the row's
@@ -163,49 +181,8 @@ func (s *animePageScraper) linkSourceWork(ctx context.Context, doc *goquery.Docu
 	return nil
 }
 
-// resolveWork is the work a manga link names: the link as written, then any
-// recorded link for the same MAL id under another slug form whose work
-// exists (the manga page records its own URL, which can differ from the
-// href an anime page used). "" when none; an id that is not a uuid names
-// none.
 func (s *animePageScraper) resolveWork(ctx context.Context, link string) (string, error) {
-	d := s.d
-	resolved, err := d.Links.Resolve(ctx, link)
-	if err != nil {
-		return "", err
-	}
-	if resolved != nil && resolved.RecordID != "" {
-		if !linkrepo.IsRowID(resolved.RecordID) {
-			d.Log.Debug(ctx, "Skipping %s: it names %q, not a work id", link, resolved.RecordID)
-		} else {
-			w, err := d.Works.FindByID(ctx, resolved.RecordID)
-			if err != nil {
-				return "", err
-			}
-			if w != nil {
-				return resolved.RecordID, nil
-			}
-			d.Log.Debug(ctx, "Skipping %s: work %s no longer exists", link, resolved.RecordID)
-		}
-	}
-	malID := parse.MalIDFromURL(link)
-	if malID == nil {
-		return "", nil
-	}
-	targets, err := d.Links.MalIDTargets(ctx, linkrepo.RecordManga, *malID)
-	if err != nil {
-		return "", err
-	}
-	for _, t := range targets {
-		w, err := d.Works.FindByID(ctx, t.RecordID)
-		if err != nil {
-			return "", err
-		}
-		if w != nil {
-			return t.RecordID, nil
-		}
-	}
-	return "", nil
+	return resolveLinked(ctx, s.d, link, linkrepo.RecordManga)
 }
 
 // toAnime is Node's parsedData. mal_id is filled in from the URL by the

@@ -12,6 +12,7 @@ import (
 	linkrepo "github.com/weeb-vip/anime-scraper-go/internal/db/repositories/myanimelist_link"
 	"github.com/weeb-vip/anime-scraper-go/internal/logger"
 	"github.com/weeb-vip/anime-scraper-go/internal/progress"
+	"github.com/weeb-vip/anime-scraper-go/internal/services/anime"
 	"github.com/weeb-vip/anime-scraper-go/internal/taxonomy"
 )
 
@@ -43,6 +44,8 @@ type fakeCatalog struct {
 	mergeErr error
 	// setPlan is what SetField answers (nil: MAL's value is written).
 	setPlan *catalog.Plan
+	// foreignOnce makes the first Merge find the MAL id owned elsewhere.
+	foreignOnce string
 }
 
 func (c *fakeCatalog) MergedColumns(kind taxonomy.MediaKind) []string {
@@ -51,6 +54,9 @@ func (c *fakeCatalog) MergedColumns(kind taxonomy.MediaKind) []string {
 
 func (c *fakeCatalog) Merge(_ context.Context, mediaID string, rec *catalog.Record, vals catalog.Values, isNew bool) (*catalog.Plan, error) {
 	c.merges = append(c.merges, fakeMergeCall{mediaID, rec, vals, isNew})
+	if c.foreignOnce != "" && len(c.merges) == 1 {
+		return &catalog.Plan{Foreign: c.foreignOnce}, c.mergeErr
+	}
 	return &catalog.Plan{}, c.mergeErr
 }
 
@@ -277,7 +283,7 @@ func TestAnimePageScraper_NonUUIDSourceWorkIsSkipped(t *testing.T) {
 	if w := h.scope.Warnings(); len(w) != 0 {
 		t.Errorf("warnings = %q", w)
 	}
-	if !strings.Contains(h.log.String(), `it names "legacy-25", not a work id`) {
+	if !strings.Contains(h.log.String(), `it names "legacy-25", which is not a row id`) {
 		t.Errorf("missing skip line:\n%s", h.log.String())
 	}
 }
@@ -337,6 +343,64 @@ func TestCollectorsRecordLinksByURL(t *testing.T) {
 	}
 	if len(h.links.recorded) == n || h.links.byLink != len(h.links.recorded) {
 		t.Errorf("season: %d recorded, %d by URL", len(h.links.recorded)-n, h.links.byLink-n)
+	}
+}
+
+// Two workers created a row for one new MAL id; this one lost: its row is
+// dropped and the scrape writes to the winner.
+func TestAnimePageScraper_LostCreateRaceDropsTheDuplicate(t *testing.T) {
+	h := newAPHarness(t, map[string]string{fmabURL: "anime-5114-fmab.html"})
+	cat := &fakeCatalog{foreignOnce: "anime-winner"}
+	h.deps.Catalog = cat
+	h.anime.result.Created = true
+	h.anime.after = &anime.MalUpsert{MatchedBy: "external_id"}
+
+	if err := NewAnimePageScraper(h.deps).Handle(h.ctx, progress.Data{"url": fmabURL}); err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(h.anime.deleted, []string{"anime-1"}) {
+		t.Errorf("deleted = %q, want the duplicate", h.anime.deleted)
+	}
+	if len(h.anime.upserts) != 2 || len(cat.merges) != 2 || cat.merges[1].mediaID != "anime-winner" || cat.merges[1].isNew {
+		t.Errorf("upserts %d, merges %+v", len(h.anime.upserts), cat.merges)
+	}
+	if len(h.queue.items) == 0 || h.queue.items[0]["id"] != "anime-winner" {
+		t.Errorf("follow-ups queued for %v", h.queue.items)
+	}
+	if w := h.scope.Warnings(); len(w) != 0 {
+		t.Errorf("warnings = %q", w)
+	}
+	// A matched (not created) row is never deleted.
+	h2 := newAPHarness(t, map[string]string{fmabURL: "anime-5114-fmab.html"})
+	h2.deps.Catalog = &fakeCatalog{foreignOnce: "other"}
+	if err := NewAnimePageScraper(h2.deps).Handle(h2.ctx, progress.Data{"url": fmabURL}); err != nil {
+		t.Fatal(err)
+	}
+	if len(h2.anime.deleted) != 0 {
+		t.Errorf("deleted a row it did not create: %q", h2.anime.deleted)
+	}
+}
+
+// The manga side resolves adaptations like the anime side: a dead exact
+// target falls through to the oldest live link for the MAL id.
+func TestMangaPageScraper_AdaptationByLiveMalID(t *testing.T) {
+	const dead = "dddddddd-dddd-4ddd-8ddd-dddddddddddd"
+	h := newMangaHarness(t, map[string]string{hellsingURL: "manga-267-hellsing.html"})
+	h.links.resolved["https://myanimelist.net/anime/270/Hellsing"] = &linkrepo.Resolved{Type: linkrepo.RecordAnime, RecordID: dead}
+	h.links.byMalID = map[string][]linkrepo.Resolved{"anime/270": {{RecordID: dead}, {RecordID: anime270ID}}}
+	h.anime.gone = map[string]bool{dead: true}
+	h.anime.sources[anime270ID] = "Manga"
+
+	if err := NewMangaPageScraper(h.deps).Handle(context.Background(), progress.Data{"url": hellsingURL}); err != nil {
+		t.Fatal(err)
+	}
+	if h.anime.sourceWork[anime270ID] != "work-1" {
+		t.Errorf("source work = %v", h.anime.sourceWork)
+	}
+	for _, id := range h.anime.asked {
+		if id == dead {
+			t.Error("asked a deleted anime for its source")
+		}
 	}
 }
 

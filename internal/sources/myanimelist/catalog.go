@@ -9,6 +9,7 @@ import (
 
 	"github.com/weeb-vip/anime-scraper-go/internal/catalog"
 	animerepo "github.com/weeb-vip/anime-scraper-go/internal/db/repositories/anime"
+	linkrepo "github.com/weeb-vip/anime-scraper-go/internal/db/repositories/myanimelist_link"
 	workrepo "github.com/weeb-vip/anime-scraper-go/internal/db/repositories/work"
 	"github.com/weeb-vip/anime-scraper-go/internal/sources/myanimelist/parse"
 	"github.com/weeb-vip/anime-scraper-go/internal/taxonomy"
@@ -271,4 +272,58 @@ func animeMalID(u string) *int {
 		return nil
 	}
 	return &n
+}
+
+// resolveLinked is the anime or work (t) a MAL href names, as both sides of
+// the source-work link resolve it: the link as written when it names a row
+// that exists (an id that is not a uuid names none), else the oldest
+// recorded link for the same MAL id, under any slug form, whose row exists
+// (linkrepo.FirstLive). The other page records its own URL, which can differ
+// from the href this page shows. "" when none.
+func resolveLinked(ctx context.Context, d *Deps, link string, t linkrepo.RecordType) (string, error) {
+	alive := func(ctx context.Context, id string) (bool, error) {
+		if !linkrepo.IsRowID(id) {
+			return false, nil
+		}
+		if t == linkrepo.RecordManga {
+			w, err := d.Works.FindByID(ctx, id)
+			return w != nil, err
+		}
+		a, err := d.Anime.FindByID(ctx, id)
+		return a != nil, err
+	}
+	resolved, err := d.Links.Resolve(ctx, link)
+	if err != nil {
+		return "", err
+	}
+	if resolved != nil && resolved.RecordID != "" {
+		ok, err := alive(ctx, resolved.RecordID)
+		switch {
+		case err != nil:
+			return "", err
+		case ok:
+			return resolved.RecordID, nil
+		case !linkrepo.IsRowID(resolved.RecordID):
+			d.Log.Debug(ctx, "Skipping %s: it names %q, which is not a row id", link, resolved.RecordID)
+		default:
+			d.Log.Debug(ctx, "Skipping %s: %s %s no longer exists", link, rowNoun(t), resolved.RecordID)
+		}
+	}
+	var malID *int
+	if t == linkrepo.RecordManga {
+		malID = parse.MalIDFromURL(link)
+	} else {
+		malID = animeMalID(link)
+	}
+	if malID == nil {
+		return "", nil
+	}
+	return d.Links.LiveMalIDTarget(ctx, t, *malID, alive)
+}
+
+func rowNoun(t linkrepo.RecordType) string {
+	if t == linkrepo.RecordManga {
+		return "work"
+	}
+	return "anime"
 }

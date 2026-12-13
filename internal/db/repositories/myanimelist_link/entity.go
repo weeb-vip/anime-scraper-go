@@ -115,3 +115,26 @@ type Repository interface {
 	// mirrored into RecordID when RecordID is empty.
 	Upsert(ctx context.Context, in UpsertInput) (*MyanimelistLink, error)
 }
+
+// Alive says whether an anime or work row exists.
+type Alive func(ctx context.Context, id string) (bool, error)
+
+// FirstLive is how every caller resolves a MAL id through the recorded
+// links: the oldest link for the id (any slug form) whose row alive says
+// exists, or "". Callers holding an exact URL check that link first.
+func FirstLive(ctx context.Context, r Repository, t RecordType, malID int, alive Alive) (string, error) {
+	targets, err := r.TargetsByMalID(ctx, t, malID)
+	if err != nil {
+		return "", err
+	}
+	for _, target := range targets {
+		ok, err := alive(ctx, target.RecordID)
+		if err != nil {
+			return "", err
+		}
+		if ok {
+			return target.RecordID, nil
+		}
+	}
+	return "", nil
+}

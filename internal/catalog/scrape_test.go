@@ -148,6 +148,7 @@ func TestScrapeMergeExternalIDRepointOnlyFromDeletedTitles(t *testing.T) {
 	plan, err := sm.Merge(context.Background(), "a2", malAnimeRecord("5"), Values{FieldTitleEn: "x"}, true)
 	require.NoError(t, err)
 	assert.Equal(t, "alive", d.ids[key("anime", "myanimelist", "5")].MediaID)
+	assert.Equal(t, "alive", plan.Foreign, "names the owner")
 	assert.Empty(t, plan.Changes)
 	assert.Empty(t, plan.Provenance)
 	_, stored := d.records[key("anime", "myanimelist", "5")]
@@ -243,4 +244,22 @@ func TestUnreadableStoredRecordLogLevel(t *testing.T) {
 		assert.NotContains(t, buf.String(), other+" ", "quiet=%v: %s", quiet, buf.String())
 		assert.Contains(t, buf.String(), "Unreadable anilist record 1")
 	}
+}
+
+// The current image's owner only stands aside for its fresh value: a stored
+// record of the owner may be older than the row.
+func TestBestImageOnlyFreshOwnerReplacesCurrent(t *testing.T) {
+	sm, d, m := newScrapeMerge()
+	m.rows["a1"] = Values{FieldImage: Image{URL: "https://s4.anilist.co/new.jpg"}}
+	d.prov[key("anime", "a1", "image_url")] = provRow("a1", "image_url", "anilist")
+	al := animeRecord("1", "")
+	al.ImageURL = ptr("https://s4.anilist.co/old.jpg")
+	storeAniList(d, al, time.Hour)
+
+	plan, err := sm.Merge(context.Background(), "a1", malAnimeRecord("1"), Values{
+		FieldImage: Image{URL: "https://cdn.myanimelist.net/a.jpg", Width: NominalImageWidth(taxonomy.SourceMyAnimeList)},
+	}, false)
+	require.NoError(t, err)
+	_, changed := changed(plan)["image_url"]
+	assert.False(t, changed, "AniList's stored (older) record does not replace the row's newer AniList image")
 }
