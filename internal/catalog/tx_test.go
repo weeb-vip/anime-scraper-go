@@ -105,3 +105,42 @@ func TestScrapeMergeRunsInOneTransaction(t *testing.T) {
 	require.ErrorContains(t, err, "commit failed")
 	assert.NotContains(t, logs.String(), "Merged")
 }
+
+// A match-only source (MangaUpdates): a synced title and its touch are one
+// transaction; a "gone" answer's count and retirement are one; a title
+// whose sync failed is rolled back and touched on its own.
+func TestMatchOnlySyncTransactions(t *testing.T) {
+	s, src, d := newListed(t, quietLog(), "1", "2", "3")
+	tx := &fakeTx{repos: Repos{Data: d, Media: s.Matcher.Media}}
+	s.Tx = tx.run
+	opts := SyncOptions{Query: DiscoverQuery{Kind: taxonomy.MediaWork}}
+
+	sum, err := s.Run(context.Background(), opts)
+	require.NoError(t, err)
+	assert.Equal(t, 3, sum.Matched)
+	assert.Equal(t, 3, tx.begun, "one per title, touch included")
+	assert.Equal(t, []string{"1", "2", "3"}, d.touched)
+
+	// Gone twice in a row: each answer is one transaction (count, then
+	// count and retire).
+	src.fail["2"] = ErrGone
+	tx.begun, d.touched = 0, nil
+	_, err = s.Run(context.Background(), opts)
+	require.NoError(t, err)
+	_, err = s.Run(context.Background(), opts)
+	require.NoError(t, err)
+	assert.Equal(t, 4+2, tx.begun)
+	assert.NotNil(t, d.ids[key("work", "mangaupdates", "2")].RetiredAt)
+
+	// A failed commit fails the title; the attempt is still recorded.
+	delete(src.fail, "2")
+	src.records["1"].Synopsis = ptr("changed")
+	tx.commitErr = errors.New("commit failed")
+	tx.begun, d.touched = 0, nil
+	opts.IDs = []string{"1"}
+	sum, err = s.Run(context.Background(), opts)
+	require.NoError(t, err)
+	assert.Equal(t, 1, sum.Failed)
+	assert.Equal(t, 1, tx.begun)
+	assert.Equal(t, []string{"1", "1"}, d.touched, "in the rolled-back transaction, then on its own")
+}

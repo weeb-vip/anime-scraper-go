@@ -100,6 +100,22 @@ type mangaFakeWorks struct {
 	repointedFrom string
 	linked        [][4]string
 	linkErr       error
+	// created marks the upsert as a new work; deleted and claimed record
+	// Delete and ClaimMalID ("<id>/<malID>"), which answers claimHeldBy.
+	created     bool
+	deleted     []string
+	claimed     []string
+	claimHeldBy string
+}
+
+func (w *mangaFakeWorks) Delete(_ context.Context, id string) error {
+	w.deleted = append(w.deleted, id)
+	return nil
+}
+
+func (w *mangaFakeWorks) ClaimMalID(_ context.Context, id string, malID int) (string, error) {
+	w.claimed = append(w.claimed, fmt.Sprintf("%s/%d", id, malID))
+	return w.claimHeldBy, nil
 }
 
 func (w *mangaFakeWorks) Upsert(_ context.Context, in *workrepo.Work) (*workrepo.Work, error) {
@@ -115,7 +131,7 @@ func (w *mangaFakeWorks) UpsertFromMyAnimeList(ctx context.Context, in *workrepo
 	if err != nil {
 		return nil, err
 	}
-	return &work.WorkUpsert{Work: saved, MatchedBy: work.MatchedByMalID, MalIDHeldBy: w.heldBy}, nil
+	return &work.WorkUpsert{Work: saved, MatchedBy: work.MatchedByMalID, MalIDHeldBy: w.heldBy, Created: w.created}, nil
 }
 
 // RecordLink is the work's own MAL link, recorded through links so the

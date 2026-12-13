@@ -33,4 +33,7 @@ type Repository interface {
 	// SetLocked locks or unlocks a field, creating the row (with source) when
 	// there is none.
 	SetLocked(ctx context.Context, kind, mediaID, field, source string, locked bool) error
+	// ClearSource deletes the title's unlocked rows naming source (its id
+	// was retired or removed, so it supplies nothing any more).
+	ClearSource(ctx context.Context, kind, mediaID, source string) error
 }

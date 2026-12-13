@@ -10,6 +10,10 @@ import "strings"
 //	anilist      "genre:<KeyFor(name)>" for its genres (they have no ids),
 //	             "tag:<id>" for its tags.
 //	mangadex     "tag:<uuid>" -- the tag's id from /manga/tag, lowercase.
+//	mangaupdates "genre:<KeyFor(name)>" -- a series names its genres
+//	             without ids ({"genre": "Sci-fi"}); /v1/genres lists them.
+//	             MangaUpdates' categories (user-voted, thousands) are not
+//	             mapped; "category:<KeyFor(name)>" is reserved for them.
 //	kitsu        "category:<id>".
 //	others       KeyFor(name), until the source's client defines ids.
 //

@@ -11,7 +11,7 @@ triggers can run either implementation.
 
 On top of the port it adds:
 
-- **A tag taxonomy.** Tags from MyAnimeList, AniList and MangaDex are
+- **A tag taxonomy.** Tags from MyAnimeList, AniList, MangaDex and MangaUpdates are
   normalised to one canonical tag list through aliases. The starting list is
   [`internal/taxonomy/seed/tags.yaml`](internal/taxonomy/seed/tags.yaml), loaded
   insert-only at the start of every run. Source terms with no alias go to an
@@ -20,6 +20,13 @@ On top of the port it adds:
   matches them to existing rows by external id (never by title) and merges
   them field by field. Which source wins each field is defined in one place,
   [`internal/catalog/precedence.go`](internal/catalog/precedence.go).
+- **MangaUpdates sync, through a MangaDex crosswalk.** MangaUpdates series
+  carry no MAL or AniList ids, so `sync mangadex` first matches MangaDex manga
+  to our works by their MAL link and records each one's MangaUpdates link as
+  the work's `mangaupdates` external id. `sync mangaupdates` then fetches
+  those series; MangaUpdates is first for a work's publication status,
+  volumes and chapters. Neither source ever creates a work or matches by
+  title.
 
 ## Quick start
 
@@ -106,6 +113,13 @@ separated AniList ids), `--updated-since` (`7d`, `12h`, or a date such as
 scrape, it sends a progress event per title (kind `anilist`, id
 `anilist:<AniList id>`) when `NATSURL` and `SCRAPE_RUN` are set, so the admin
 panel's run page follows it title by title.
+`sync mangadex` and `sync mangaupdates` do the same (kinds `mangadex` and
+`mangaupdates`, ids `mangadex:<uuid>` and `mangaupdates:<decimal id>`), but
+only for titles that are ours: these sources never create, so a record that
+matches none of our titles sends no item events at all. It is logged at
+Debug and counted in the run's summary line ("N not ours (skipped)"). A title
+that fails before the sync knows whether it is ours is still reported, as
+failed.
 
 AniList answers no query past 5,000 titles: page 100 of 50 is the last one
 (page 101 is a 400, "Page depth exceeds maximum allowed for API requests
@@ -154,14 +168,15 @@ the owner of the row:
   identifies (no `mal_id`, no `external_id`, no anime link): rows the Node
   scraper wrote before it kept MAL ids. Works were never matched by title.
   Link ids that are not uuids (legacy rows) name no row; a legacy link whose
-  `record_id` is empty or junk but whose `anime_id` is the row gets its
-  `record_id` rewritten on the next scrape. When `external_id`
+  `record_id` is empty or junk, or whose `anime_id` names another row, is
+  rewritten on the next scrape. When `external_id`
   and the link name different live rows, `external_id` wins and the link is
   repointed (logged at Info with the other row's id: a likely duplicate).
   Every link a MAL handler records (listings, seasons, the page's own link,
   source works, authors) is keyed on its URL, then for anime and manga on the
-  same MAL id under another slug form (that row moves to the new URL), never
-  on name: remakes share names. A link's MAL id finds the first recorded
+  same MAL id under another slug form (that row moves to the new URL); staff
+  links likewise on the `/people/<id>` number. Never on name: remakes and
+  people share names. A link's MAL id finds the first recorded
   link whose row still exists; the anime page resolves its source manga, and
   the manga page its adaptations, that way when the exact href has no live
   row.
@@ -183,12 +198,112 @@ the owner of the row:
   for columns MAL does not own. The external_id row for the MAL id is
   recorded on every scrape (`matched_by = source`). An existing row is only
   repointed when the title it names has been deleted; when it names another
-  live title, the scrape merges and stores nothing for that MAL id on its
-  row and logs it at Info. If this scrape had just created its row (two
-  workers raced on one new MAL id), that duplicate is deleted and the scrape
-  is written to the winner instead; otherwise the next scrape matches the
-  external_id's title. (Works cannot race that way: `work.mal_id` is unique,
-  so the loser's insert fails and the item is retried.)
+  live title (another worker or a sync recorded it between this scrape's
+  match and its merge), the scrape writes nothing more and the item fails;
+  its retry matches that title by `external_id` first. A row this scrape
+  created is deleted (its MAL link moves to that title); a matched row is
+  left as it is. `mal_id` is written only after the merge confirms the
+  title, so a matched row never takes the MAL id, and a work this scrape
+  may yet delete cannot be found by `mal_id` meanwhile. The page's other
+  non-merged columns (ranking, members, ...) are written before the merge
+  and stay on a matched row until its own page is scraped. A row counts as
+  created only when this scrape inserted it; a `url_slug` collision (two
+  inserts picking the same free slug) is retried once, then fails the item.
+  Until the merge confirms a row this scrape created and it has its
+  `mal_id`, any failure (the merge's error, a timeout) deletes it, so no
+  row is left that nothing finds; a new work whose MAL id another work
+  took meanwhile is deleted too and the item fails (the retry matches the
+  holder). A matched row is updated, never re-inserted: one deleted
+  between the match and the write fails the item, and the retry matches
+  again.
+  Merged strings are trimmed, as MAL's stored record reads back, so a
+  MAL-owned column does not flip between scrape and sync.
+
+| Command | What it does | Example |
+| --- | --- | --- |
+| `sync mangadex` | Match MangaDex manga to our works by MAL id; record their MangaUpdates ids and MangaDex tags | `anime-scraper sync mangadex --updated-since 2018-01-01` |
+| `sync mangaupdates` | Fetch the crosswalked MangaUpdates series and merge status, volumes, chapters and genres | `anime-scraper sync mangaupdates --limit 500` |
+
+`sync mangadex` takes exactly one of `--ids` (MangaDex manga UUIDs) or
+`--updated-since` (a window or a date; `2018-01-01` walks all of MangaDex,
+about a thousand requests of 100 manga), plus `--limit`, `--max-read`,
+`--dry-run` and `--per-minute` (default 60, at most 120). Manga whose MAL id
+is not one of ours are skipped, not created. For both manga syncs `--limit N`
+stops after N titles that are ours (records that are not ours do not count),
+and `--max-read N` stops after reading N records, ours or not.
+
+`sync mangaupdates` with no `--ids` syncs every work that has a
+`mangaupdates` external id, least recently tried first (`--limit N` takes the
+N least recently tried). Every try is recorded in `external_id.checked_at`,
+whether the series was stored, unchanged or could not be fetched, so
+`--limit` walks on through the crosswalk run after run. Rows whose work was deleted, and retired
+rows, are not synced. A fetch that fails counts as a failed title (the run
+exits non-zero). A series MangaUpdates answers 404 for with an empty body
+(its answer for a missing series, observed 2026-12-13: 404, `text/html`, no
+content) is not dropped at once: the answer is counted (`gone_count`) and
+only a second one in a row retires the row; a successful fetch in between
+resets the count. Retiring is soft (`retired_at`): the row stays as a
+marker, so `sync mangadex` never links that id again, and its stored
+record no longer feeds the work's merge. A 404 with any body
+(an HTML error page from another host or a CDN, a JSON error) is a failed
+try. Every "gone" answer, the first ones too, counts toward a breaker
+checked before anything is marked: the fifth in a row, or one that takes
+them past a tenth of at least 20 tries, stops the run unmarked. A source
+that suddenly says everything is gone is more likely broken, and an
+outage answering 404 for everything marks a few ids once and retires none.
+A series MangaUpdates merged into another answers as that one: the
+crosswalk row moves to the new id (Info); when the new id has a row
+already (live or retired), the old row is retired as its duplicate
+(Info); with no row for the old id (`--ids` naming one never linked)
+there is nothing to move. The answer is synced as the new id either way.
+`--ids` takes series ids (`55099564912`), URL slugs
+(`pb8uwds`) or series URLs; MangaUpdates' old numeric ids are retired and
+refused. There is no `--updated-since`: the API has no "changed since"
+listing for series. `--per-minute` defaults to 30 (at most 60).
+
+How the crosswalk works, and what each source contributes:
+
+- `sync mangadex --updated-since` pages by key: each page starts at the
+  last `updatedAt` the previous one reached, so a manga updated during the
+  walk cannot push others out of it (offset paging would); only when a
+  whole page shares one instant does it page by offset within that instant.
+  A manga that does not map fails alone (Warn, counted failed) and the walk
+  carries on; MangaDex's `[]` for an empty localised string is read as
+  empty.
+- MangaDex `attributes.links` gives `mal` and `mu` (each read on its own; a
+  value that is not a string is skipped). The `mu` value is the website's
+  base36 slug (`pb8uwds`), decoded to the decimal series id the API takes.
+  Old entries still hold retired numeric ids (all digits, up to six): those
+  are refused (Debug), never decoded as slugs, and give no crosswalk. A
+  value of eight or more digits is taken as the decimal series id itself
+  (a slug is at most seven characters). MangaDex's `al` link is not
+  used: AniList ids come from AniList's own `idMal`.
+- A crossref into a third source (not MAL) that matches nothing yet is linked
+  to the title the record matched (`external_id.matched_by = 'crossref'`);
+  existing rows are never repointed and disagreements are logged as
+  conflicts. A work has at most one id per third source: when the MangaDex
+  manga that gave a work its MangaUpdates id now names another (its link
+  was edited) and no other stored record of the work still names the old
+  one, the new id replaces the old (Info); when a different MangaDex
+  manga names a different id for that work, it is a conflict (Warn) and the
+  work keeps its id. When any of a record's crossrefs names another title
+  (its MAL link moved to a different work), none of its third-source ids
+  is linked or replaces one: that is logged in the same conflict Warn.
+- A source whose id on a title is retired or removed stops supplying it:
+  its stored record is not merged, the row's current value no longer stands
+  for it (so MangaUpdates, first for a work's status, cannot win forever
+  with its last value), and retiring or removing the id deletes that
+  source's unlocked `field_provenance` rows on the title, unless another
+  live id of the source remains. MAL is exempt from the first rule: the MAL
+  scraper writes its own values, and older titles have no MAL record.
+- MangaUpdates' status line ("27 Volumes (Complete)") gives the status
+  (whole words: "Incomplete" gives no status rather than a guess; only the
+  count, unit and first bracket at the start count, and a bare "Complete" or
+  "Ongoing" line works too) and the
+  volume count (chapters only when the line counts chapters). Its
+  `latest_chapter` follows scanlation releases across editions and is not
+  used. Genres become source tags (`genre:<name>`); its user-voted categories
+  are not mapped.
 
 `-s anidb` is accepted for compatibility but does nothing; the Node scraper's
 AniDB path never stored anything either.
@@ -205,6 +320,8 @@ flowchart LR
   scraper --> services
   scraper --> progress --> nats[(NATS JetStream)]
   catalog --> anilist[catalog/anilist] --> api[AniList GraphQL]
+  catalog --> mangadex[catalog/mangadex] --> mdapi[MangaDex API]
+  catalog --> mangaupdates[catalog/mangaupdates] --> muapi[MangaUpdates API]
   catalog --> services
   services --> repos[db/repositories] --> pg[(Postgres)]
   taxsvc --> repos
@@ -222,7 +339,7 @@ flowchart LR
 | `internal/services/` | Anime, work (manga), links, scrape record, deduplicate, catalog data and taxonomy services. Only services use repositories |
 | `internal/db/repositories/` | One package per table: entity, repository interface, gorm implementation |
 | `internal/taxonomy/` | The tag contract and key formats; `seed/tags.yaml` and the source term lists it was built from |
-| `internal/catalog/` | Multi-source catalog: `Source` contract, source records, matcher, field-precedence merger, `Syncer`; `anilist/` is the AniList client |
+| `internal/catalog/` | Multi-source catalog: `Source` contract, source records, matcher, field-precedence merger, `Syncer`; `anilist/` is the AniList client; `mangadex/` and `mangaupdates/` the crosswalk and MangaUpdates sources over `httpapi/` (shared REST client with back-off) |
 | `db/migrations/` | The schema, as idempotent golang-migrate migrations embedded in the binary |
 
 The migrations reproduce the schema the Node scraper's TypeORM migrations
@@ -249,6 +366,17 @@ The scraper is meant to be gentle with the sites it reads:
   degraded limit of 30, and capped at 60 against the normal 90), lowers its
   rate when `X-RateLimit-Limit` says the budget is smaller, honours
   `Retry-After` on 429, and stops the run on the sixth refusal in a row.
+- MangaUpdates publishes no numeric limit; its terms ask for "reasonable
+  spacing between requests" and caching, and that MangaUpdates is credited.
+  The client defaults to 30 requests a minute, one at a time, and
+  `source_record` is the cache: series are only refetched when a sync asks.
+- MangaDex guarantees about 5 requests a second per IP, bans IPs that keep
+  going through 429s, requires a real User-Agent, and its Acceptable Usage
+  Policy requires crediting MangaDex and forbids ads or paid services on
+  sites using its API. The client defaults to one request a second.
+- Both send a plain `User-Agent` naming this project, pause every caller on
+  429/403 (honouring `Retry-After` / `X-RateLimit-Retry-After`), retry 5xx
+  with a doubling wait, and stop the run on the sixth refusal in a row.
 - A sync's time goes on merging, not on requests: production synced about
   5,000 titles in 42 minutes (roughly half a second a title), of which the
   100 requests take 4 minutes at 25 a minute. Expect a first `--all` to take

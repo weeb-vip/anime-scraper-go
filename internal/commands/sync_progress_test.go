@@ -55,7 +55,7 @@ func TestSyncProgressEmitsScrapeEvents(t *testing.T) {
 	var logs bytes.Buffer
 	log := logger.New(logger.LevelInfo, &logs)
 	tracker := newSyncTracker("scrape-anilist-1", sink, log)
-	p := syncProgress{tracker: tracker}
+	p := syncProgress{tracker: tracker, kind: progress.KindAniList}
 	tracker.RunStarted("sync anilist --season WINTER_2027", 1)
 
 	ctx, done := p.Begin(context.Background(), aniListRecord("5114", "Fullmetal Alchemist: Brotherhood"))
@@ -95,4 +95,44 @@ func TestSyncProgressEmitsScrapeEvents(t *testing.T) {
 	assert.EqualValues(t, 1, summary["failed"])
 
 	assert.Contains(t, logs.String(), "[item:anilist:5114] Synced it")
+}
+
+// The manga syncs report the same per-title items, kinds mangadex and
+// mangaupdates, keyed on the source's own id (a MangaDex uuid, a decimal
+// MangaUpdates id) rather than anything in the URL.
+func TestSyncProgressMangaSources(t *testing.T) {
+	cases := []struct {
+		kind progress.Kind
+		rec  *catalog.Record
+		id   string
+	}{
+		{progress.KindMangaDex, &catalog.Record{
+			Ref:    catalog.Ref{Kind: taxonomy.MediaWork, Source: "mangadex", SourceID: "801513ba-a712-498c-8f57-cae55b38cc92"},
+			URL:    "https://mangadex.org/title/801513ba-a712-498c-8f57-cae55b38cc92",
+			Titles: []catalog.Title{{Lang: "en", Text: "Berserk"}},
+		}, "mangadex:801513ba-a712-498c-8f57-cae55b38cc92"},
+		{progress.KindMangaUpdates, &catalog.Record{
+			Ref:    catalog.Ref{Kind: taxonomy.MediaWork, Source: "mangaupdates", SourceID: "55099564912"},
+			URL:    "https://www.mangaupdates.com/series/pb8uwds/berserk",
+			Titles: []catalog.Title{{Lang: "en", Text: "Berserk"}},
+		}, "mangaupdates:55099564912"},
+	}
+	for _, c := range cases {
+		sink := &eventSink{}
+		var logs bytes.Buffer
+		log := logger.New(logger.LevelInfo, &logs)
+		tracker := newSyncTracker("run-1", sink, log)
+		p := syncProgress{tracker: tracker, kind: c.kind}
+		ctx, done := p.Begin(context.Background(), c.rec)
+		log.Info(ctx, "Synced it")
+		done(nil)
+
+		ev := sink.decoded(t)
+		require.Len(t, ev, 3)
+		assert.Equal(t, c.id, ev[0]["id"])
+		assert.Equal(t, string(c.kind), ev[0]["kind"])
+		assert.Equal(t, "Berserk", ev[0]["label"])
+		assert.Equal(t, "ok", ev[2]["outcome"])
+		assert.Contains(t, logs.String(), "[item:"+c.id+"] Synced it")
+	}
 }

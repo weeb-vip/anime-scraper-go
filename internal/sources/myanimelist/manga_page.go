@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"regexp"
+	"slices"
 	"strings"
 
 	"github.com/PuerkitoBio/goquery"
@@ -34,7 +35,7 @@ func NewMangaPageScraper(deps *Deps) crawler.Handler {
 
 var rePeopleLink = regexp.MustCompile(`/people/\d+`)
 
-func (s *mangaPageScraper) Handle(ctx context.Context, data progress.Data) error {
+func (s *mangaPageScraper) Handle(ctx context.Context, data progress.Data) (err error) {
 	d := s.d
 	url := data.URL()
 	d.Log.Debug(ctx, "Scraping manga page %s", url)
@@ -122,21 +123,61 @@ func (s *mangaPageScraper) Handle(ctx context.Context, data progress.Data) error
 	if scraped.MalID != nil {
 		merged = mergedColumns(d, taxonomy.MediaWork)
 	}
-	res, err := d.Works.UpsertFromMyAnimeList(ctx, scraped, sanitizedURL, merged)
+	// With a merge, mal_id (unique) waits for it too: claimed only once the
+	// catalog confirms this work is the MAL id's title, so no other work is
+	// left holding it and nothing finds a work this scrape may yet drop.
+	skip := merged
+	if len(merged) > 0 {
+		skip = append(slices.Clip(merged), "mal_id")
+	}
+	res, err := d.Works.UpsertFromMyAnimeList(ctx, scraped, sanitizedURL, skip)
 	if err != nil {
 		return err
 	}
 	w := res.Work
 	d.Log.Debug(ctx, "Work %s for %s: %s", w.ID, sanitizedURL, res.MatchedBy)
-	if res.MalIDHeldBy != "" {
-		d.Log.Info(ctx, "MAL id of %s is held by work %s; work %s (matched by %s) updated without it; %s may be a duplicate",
-			sanitizedURL, res.MalIDHeldBy, w.ID, res.MatchedBy, res.MalIDHeldBy)
+	heldBy := res.MalIDHeldBy
+	// A work this scrape created has no mal_id and no link until the merge
+	// confirms it and it claims the MAL id: until then any failure (the
+	// merge's error, a timeout) drops it, or nothing could find it again.
+	drop := ""
+	if len(merged) > 0 && res.Created {
+		drop = w.ID
 	}
+	defer func() {
+		if err != nil && drop != "" {
+			if derr := d.Works.Delete(context.WithoutCancel(ctx), drop); derr != nil {
+				err = errors.Join(err, derr)
+			}
+		}
+	}()
 	if len(merged) > 0 {
 		rec, vals := workCatalog(sanitizedURL, scraped)
-		if _, err := d.Catalog.Merge(ctx, w.ID, rec, vals, res.Created); err != nil {
+		plan, err := d.Catalog.Merge(ctx, w.ID, rec, vals, res.Created)
+		if err != nil {
 			return err
 		}
+		if plan.Foreign != "" {
+			// As on the anime page: a work this scrape created is dropped
+			// (nothing refers to it yet: its link and mal_id are not
+			// written), a matched one is left, and the item fails.
+			return foreignError("work", *scraped.MalID, plan.Foreign, w.ID, res.Created)
+		}
+		if heldBy, err = d.Works.ClaimMalID(ctx, w.ID, *scraped.MalID); err != nil {
+			return err
+		}
+		if heldBy != "" && res.Created {
+			// Another work took the MAL id since the match: this new work
+			// would be a duplicate nothing finds. Dropped; the retry
+			// matches the holder by mal_id.
+			return fmt.Errorf("MAL work %d is held by work %s; dropped the work %s this scrape created; retry will scrape onto it",
+				*scraped.MalID, heldBy, w.ID)
+		}
+		drop = ""
+	}
+	if heldBy != "" {
+		d.Log.Info(ctx, "MAL id of %s is held by work %s; work %s (matched by %s) updated without it; %s may be a duplicate",
+			sanitizedURL, heldBy, w.ID, res.MatchedBy, heldBy)
 	}
 
 	name := mangaString(titleEn)

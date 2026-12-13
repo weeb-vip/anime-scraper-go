@@ -11,9 +11,12 @@ import (
 	"github.com/stretchr/testify/require"
 	"github.com/weeb-vip/anime-scraper-go/internal/catalog"
 	"github.com/weeb-vip/anime-scraper-go/internal/catalog/anilist"
+	"github.com/weeb-vip/anime-scraper-go/internal/catalog/mangaupdates"
 	"github.com/weeb-vip/anime-scraper-go/internal/db/repositories/anime"
+	"github.com/weeb-vip/anime-scraper-go/internal/db/repositories/external_id"
 	"github.com/weeb-vip/anime-scraper-go/internal/db/repositories/field_provenance"
 	linkrepo "github.com/weeb-vip/anime-scraper-go/internal/db/repositories/myanimelist_link"
+	"github.com/weeb-vip/anime-scraper-go/internal/db/repositories/work"
 	"github.com/weeb-vip/anime-scraper-go/internal/logger"
 	"github.com/weeb-vip/anime-scraper-go/internal/progress"
 	"github.com/weeb-vip/anime-scraper-go/internal/services/links"
@@ -134,6 +137,59 @@ func TestCatalogWriteIsOneCommitPerTitle(t *testing.T) {
 	assert.Greater(t, b.WriteCommits(), 1)
 	assert.Equal(t, 1, a.Commits(), "%+v", a)
 	assert.Equal(t, 1, a.WriteCommits())
+}
+
+// muCommits syncs one MangaUpdates series already in the crosswalk (a
+// matched title) and then a series MangaUpdates answers "gone" for, twice
+// (counted, then retired), and returns the transactions of each run.
+func muCommits(t *testing.T, withTx bool) (matched, goneOnce, goneTwice txCounts) {
+	t.Helper()
+	resetCatalog(t)
+	resetTaxonomy(t)
+	pool := countTransactions(t)
+	p, data := productionPipeline(withTx)
+	works := newWorkService()
+	for title, id := range map[string]string{"One Piece": "55099564912", "Gone": "33333333333"} {
+		w, err := works.Create(ctx(), &work.Work{TitleEn: ptr(title)})
+		require.NoError(t, err)
+		_, err = data.LinkExternalID(ctx(), &external_id.ExternalID{MediaKind: "work", Source: "mangaupdates", SourceID: id, MediaID: w.ID, MatchedBy: "crossref"})
+		require.NoError(t, err)
+	}
+	srv := (&fakeAPI{}).server(t, map[string]string{
+		"/v1/series/55099564912": "mangaupdates/testdata/series_55099564912.json",
+		"/v1/series/33333333333": muGone,
+	})
+	log := logger.New(logger.LevelError, io.Discard)
+	s := p.Syncer(mangaupdates.NewSource(testHTTPClient(mangaupdates.NewClient(0, log), srv.URL+"/v1"), nil))
+	run := func(id string) txCounts {
+		pool.reset()
+		_, err := s.Run(ctx(), catalog.SyncOptions{Query: catalog.DiscoverQuery{Kind: taxonomy.MediaWork}, IDs: []string{id}})
+		require.NoError(t, err)
+		return pool.counts()
+	}
+	matched = run("55099564912")
+	require.Equal(t, int64(1), rawInt(t, `SELECT count(*) FROM source_record WHERE source = 'mangaupdates'`))
+	goneOnce = run("33333333333")
+	goneTwice = run("33333333333")
+	require.Equal(t, int64(1), rawInt(t, `SELECT count(*) FROM external_id WHERE source_id = '33333333333' AND retired_at IS NOT NULL`))
+	return matched, goneOnce, goneTwice
+}
+
+func TestMangaUpdatesSyncIsOneCommitPerTitle(t *testing.T) {
+	bm, b1, b2 := muCommits(t, false)
+	am, a1, a2 := muCommits(t, true)
+	for _, c := range []struct {
+		name   string
+		before txCounts
+		after  txCounts
+	}{{"matched series", bm, am}, {"gone once", b1, a1}, {"gone twice (retired)", b2, a2}} {
+		t.Logf("mangaupdates %s: before %d commits (%d writing), after %d commits (%d writing)",
+			c.name, c.before.Commits(), c.before.WriteCommits(), c.after.Commits(), c.after.WriteCommits())
+		assert.Equal(t, 1, c.after.Commits(), "%s: %+v", c.name, c.after)
+		assert.Equal(t, 1, c.after.WriteCommits(), c.name)
+	}
+	assert.Greater(t, bm.WriteCommits(), 1)
+	assert.Greater(t, b2.WriteCommits(), 1)
 }
 
 // SetMany writes every field in one statement and leaves a locked one.

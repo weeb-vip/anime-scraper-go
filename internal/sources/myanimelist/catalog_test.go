@@ -9,10 +9,11 @@ import (
 	"time"
 
 	"github.com/weeb-vip/anime-scraper-go/internal/catalog"
+	animerepo "github.com/weeb-vip/anime-scraper-go/internal/db/repositories/anime"
 	linkrepo "github.com/weeb-vip/anime-scraper-go/internal/db/repositories/myanimelist_link"
+	workrepo "github.com/weeb-vip/anime-scraper-go/internal/db/repositories/work"
 	"github.com/weeb-vip/anime-scraper-go/internal/logger"
 	"github.com/weeb-vip/anime-scraper-go/internal/progress"
-	"github.com/weeb-vip/anime-scraper-go/internal/services/anime"
 	"github.com/weeb-vip/anime-scraper-go/internal/taxonomy"
 )
 
@@ -82,8 +83,12 @@ func TestAnimePageScraper_MergesThroughTheCatalog(t *testing.T) {
 	}
 
 	up := h.anime.upserts[0]
-	if !reflect.DeepEqual(up.skip, catalog.MergedColumns(taxonomy.MediaAnime)) {
-		t.Errorf("skipped on update = %q, want the merged columns", up.skip)
+	if !reflect.DeepEqual(up.skip, append(catalog.MergedColumns(taxonomy.MediaAnime), "mal_id")) {
+		t.Errorf("skipped on update = %q, want the merged columns and mal_id", up.skip)
+	}
+	// mal_id is written once the merge confirmed the title.
+	if !reflect.DeepEqual(h.anime.fields["anime-1"], map[string]any{"mal_id": 5114}) {
+		t.Errorf("fields written after the merge = %v", h.anime.fields)
 	}
 	if up.in.Ranking == nil || *up.in.Ranking != 2 || *up.in.Rating != "9.11" {
 		t.Errorf("non-merged columns still go to the upsert: %+v", up.in)
@@ -169,8 +174,11 @@ func TestMangaPageScraper_MergesThroughTheCatalog(t *testing.T) {
 	if err := NewMangaPageScraper(h.deps).Handle(context.Background(), progress.Data{"url": hellsingURL}); err != nil {
 		t.Fatal(err)
 	}
-	if !reflect.DeepEqual(h.works.skipped, [][]string{catalog.MergedColumns(taxonomy.MediaWork)}) {
+	if !reflect.DeepEqual(h.works.skipped, [][]string{append(catalog.MergedColumns(taxonomy.MediaWork), "mal_id")}) {
 		t.Errorf("skipped = %q", h.works.skipped)
+	}
+	if !reflect.DeepEqual(h.works.claimed, []string{"work-1/267"}) {
+		t.Errorf("mal_id claimed = %q, want after the merge", h.works.claimed)
 	}
 	if len(cat.merges) != 1 {
 		t.Fatalf("merges = %d", len(cat.merges))
@@ -346,38 +354,149 @@ func TestCollectorsRecordLinksByURL(t *testing.T) {
 	}
 }
 
-// Two workers created a row for one new MAL id; this one lost: its row is
-// dropped and the scrape writes to the winner.
-func TestAnimePageScraper_LostCreateRaceDropsTheDuplicate(t *testing.T) {
-	h := newAPHarness(t, map[string]string{fmabURL: "anime-5114-fmab.html"})
-	cat := &fakeCatalog{foreignOnce: "anime-winner"}
-	h.deps.Catalog = cat
-	h.anime.result.Created = true
-	h.anime.after = &anime.MalUpsert{MatchedBy: "external_id"}
+// The merge finds the MAL id's external_id on another live title: nothing
+// more is written, a row this scrape created is dropped (its link moves to
+// that title), a matched one is left without the MAL id, and the item
+// fails so its retry matches that title by external_id.
+func TestAnimePageScraper_ForeignMalIDFailsTheItem(t *testing.T) {
+	for _, created := range []bool{true, false} {
+		h := newAPHarness(t, map[string]string{fmabURL: "anime-5114-fmab.html"})
+		h.deps.Catalog = &fakeCatalog{foreignOnce: "anime-owner"}
+		h.anime.result.Created = created
+		err := NewAnimePageScraper(h.deps).Handle(h.ctx, progress.Data{"url": fmabURL})
+		if err == nil || !strings.Contains(err.Error(), "MAL anime 5114 belongs to anime anime-owner") || !strings.Contains(err.Error(), "retry will scrape onto it") {
+			t.Fatalf("created=%v err = %v", created, err)
+		}
+		want := map[bool][]string{true: {"anime-1->anime-owner"}, false: nil}[created]
+		if !reflect.DeepEqual(h.anime.dropped, want) {
+			t.Errorf("created=%v dropped %q, want %q", created, h.anime.dropped, want)
+		}
+		if len(h.anime.fields) != 0 || len(h.anime.upserts) != 1 || len(h.queue.items) != 0 || len(h.anime.seasons) != 0 {
+			t.Errorf("created=%v wrote on: fields %v, %d upserts, queued %v", created, h.anime.fields, len(h.anime.upserts), h.queue.items)
+		}
+	}
+}
 
-	if err := NewAnimePageScraper(h.deps).Handle(h.ctx, progress.Data{"url": fmabURL}); err != nil {
+func TestMangaPageScraper_ForeignMalIDFailsTheItem(t *testing.T) {
+	for _, created := range []bool{true, false} {
+		h := newMangaHarness(t, map[string]string{hellsingURL: "manga-267-hellsing.html"})
+		h.deps.Catalog = &fakeCatalog{foreignOnce: "work-owner"}
+		h.works.created = created
+		err := NewMangaPageScraper(h.deps).Handle(context.Background(), progress.Data{"url": hellsingURL})
+		if err == nil || !strings.Contains(err.Error(), "MAL work 267 belongs to work work-owner") {
+			t.Fatalf("created=%v err = %v", created, err)
+		}
+		want := map[bool][]string{true: {"work-1"}, false: nil}[created]
+		if !reflect.DeepEqual(h.works.deleted, want) {
+			t.Errorf("created=%v deleted %q, want %q", created, h.works.deleted, want)
+		}
+		if len(h.works.claimed) != 0 || len(h.works.ownLinks) != 0 || len(h.links.recorded) != 0 {
+			t.Errorf("created=%v wrote on: claimed %q, links %q", created, h.works.claimed, h.works.ownLinks)
+		}
+	}
+}
+
+// Any failure before the merge confirms a row this scrape created drops it:
+// nothing finds a row with no mal_id (and a work with no link) again.
+func TestPageScrapers_FailureDropsTheCreatedRow(t *testing.T) {
+	for _, created := range []bool{true, false} {
+		h := newAPHarness(t, map[string]string{fmabURL: "anime-5114-fmab.html"})
+		h.deps.Catalog = &fakeCatalog{mergeErr: errors.New("db down")}
+		h.anime.result.Created = created
+		if err := NewAnimePageScraper(h.deps).Handle(h.ctx, progress.Data{"url": fmabURL}); err == nil {
+			t.Fatal("want the merge error")
+		}
+		want := map[bool][]string{true: {"anime-1->"}, false: nil}[created]
+		if !reflect.DeepEqual(h.anime.dropped, want) {
+			t.Errorf("anime created=%v dropped %q, want %q", created, h.anime.dropped, want)
+		}
+
+		m := newMangaHarness(t, map[string]string{hellsingURL: "manga-267-hellsing.html"})
+		m.deps.Catalog = &fakeCatalog{mergeErr: errors.New("db down")}
+		m.works.created = created
+		if err := NewMangaPageScraper(m.deps).Handle(context.Background(), progress.Data{"url": hellsingURL}); err == nil {
+			t.Fatal("want the merge error")
+		}
+		want = map[bool][]string{true: {"work-1"}, false: nil}[created]
+		if !reflect.DeepEqual(m.works.deleted, want) {
+			t.Errorf("work created=%v deleted %q, want %q", created, m.works.deleted, want)
+		}
+	}
+	// Past the merge and the MAL id, a created row is kept on a later error.
+	m := newMangaHarness(t, map[string]string{hellsingURL: "manga-267-hellsing.html"})
+	m.deps.Catalog = &fakeCatalog{}
+	m.works.created = true
+	m.works.links.recordErr = func(linkrepo.UpsertInput) error { return errors.New("link down") }
+	if err := NewMangaPageScraper(m.deps).Handle(context.Background(), progress.Data{"url": hellsingURL}); err == nil {
+		t.Fatal("want the link error")
+	}
+	if len(m.works.deleted) != 0 {
+		t.Errorf("deleted a confirmed work: %q", m.works.deleted)
+	}
+}
+
+// A work this scrape created finds its MAL id taken by another work when it
+// claims it: dropped, and the item fails (the retry matches the holder).
+func TestMangaPageScraper_ClaimHeldDropsACreatedWork(t *testing.T) {
+	h := newMangaHarness(t, map[string]string{hellsingURL: "manga-267-hellsing.html"})
+	h.deps.Catalog = &fakeCatalog{}
+	h.works.created = true
+	h.works.claimHeldBy = "work-old"
+	err := NewMangaPageScraper(h.deps).Handle(context.Background(), progress.Data{"url": hellsingURL})
+	if err == nil || !strings.Contains(err.Error(), "MAL work 267 is held by work work-old; dropped the work work-1") {
+		t.Fatalf("err = %v", err)
+	}
+	if !reflect.DeepEqual(h.works.deleted, []string{"work-1"}) || len(h.works.ownLinks) != 0 {
+		t.Errorf("deleted %q, links %q", h.works.deleted, h.works.ownLinks)
+	}
+}
+
+// The MAL id is held by another work when the scrape claims it: Info.
+func TestMangaPageScraper_ClaimHeldIsInfo(t *testing.T) {
+	h := newMangaHarness(t, map[string]string{hellsingURL: "manga-267-hellsing.html"})
+	h.deps.Catalog = &fakeCatalog{}
+	h.works.claimHeldBy = "work-old"
+	if err := NewMangaPageScraper(h.deps).Handle(context.Background(), progress.Data{"url": hellsingURL}); err != nil {
 		t.Fatal(err)
 	}
-	if !reflect.DeepEqual(h.anime.deleted, []string{"anime-1"}) {
-		t.Errorf("deleted = %q, want the duplicate", h.anime.deleted)
+	if w := h.log.at(logger.LevelWarn); len(w) != 0 {
+		t.Errorf("unexpected warnings: %q", w)
 	}
-	if len(h.anime.upserts) != 2 || len(cat.merges) != 2 || cat.merges[1].mediaID != "anime-winner" || cat.merges[1].isNew {
-		t.Errorf("upserts %d, merges %+v", len(h.anime.upserts), cat.merges)
+	if !strings.Contains(strings.Join(h.log.at(logger.LevelInfo), "\n"), "held by work work-old; work work-1") {
+		t.Errorf("holder not logged: %q", h.log.at(logger.LevelInfo))
 	}
-	if len(h.queue.items) == 0 || h.queue.items[0]["id"] != "anime-winner" {
-		t.Errorf("follow-ups queued for %v", h.queue.items)
+}
+
+// Merged strings are trimmed as RecordValues reads MAL's record back, so
+// the scrape and a later sync agree on MAL's value.
+func TestCatalogValuesMatchTheRecordReadBack(t *testing.T) {
+	a := &animerepo.Anime{
+		MalID:    ptrTo(5114),
+		TitleEn:  ptrTo("  Fullmetal Alchemist: Brotherhood \n"),
+		TitleJp:  ptrTo("\t鋼の錬金術師 "),
+		Synopsis: ptrTo("\n  A story.  \n"),
+		ImageURL: ptrTo(" https://cdn.myanimelist.net/images/anime/1223/96541.jpg\n"),
 	}
-	if w := h.scope.Warnings(); len(w) != 0 {
-		t.Errorf("warnings = %q", w)
-	}
-	// A matched (not created) row is never deleted.
-	h2 := newAPHarness(t, map[string]string{fmabURL: "anime-5114-fmab.html"})
-	h2.deps.Catalog = &fakeCatalog{foreignOnce: "other"}
-	if err := NewAnimePageScraper(h2.deps).Handle(h2.ctx, progress.Data{"url": fmabURL}); err != nil {
+	rec, vals := animeCatalog(fmabURL, a, nil)
+	back, err := catalog.RecordValues(context.Background(), taxonomy.MediaAnime, rec, nil)
+	if err != nil {
 		t.Fatal(err)
 	}
-	if len(h2.anime.deleted) != 0 {
-		t.Errorf("deleted a row it did not create: %q", h2.anime.deleted)
+	for _, f := range []catalog.Field{catalog.FieldTitleEn, catalog.FieldTitleNative, catalog.FieldSynopsis, catalog.FieldImage} {
+		if vals[f] != back[f] {
+			t.Errorf("%s: scrape %q, record %q", f, vals[f], back[f])
+		}
+	}
+	w := &workrepo.Work{MalID: ptrTo(2), TitleEn: ptrTo(" Berserk "), Synopsis: ptrTo(" Guts. "), ImageURL: ptrTo("\thttps://cdn.myanimelist.net/images/manga/1/157897.jpg ")}
+	wrec, wvals := workCatalog("https://myanimelist.net/manga/2/Berserk", w)
+	wback, err := catalog.RecordValues(context.Background(), taxonomy.MediaWork, wrec, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, f := range []catalog.Field{catalog.FieldTitleEn, catalog.FieldSynopsis, catalog.FieldImage} {
+		if wvals[f] != wback[f] {
+			t.Errorf("work %s: scrape %q, record %q", f, wvals[f], wback[f])
+		}
 	}
 }
 

@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"strings"
 
+	"github.com/weeb-vip/anime-scraper-go/internal/db/repositories/external_id"
 	"github.com/weeb-vip/anime-scraper-go/internal/logger"
 	"github.com/weeb-vip/anime-scraper-go/internal/taxonomy"
 )
@@ -18,16 +19,26 @@ type SyncOptions struct {
 	IDs []string
 	// DryRun fetches and maps but writes nothing; the plan is logged.
 	DryRun bool
+	// MaxRead caps the records read (0: no cap). For a match-only source
+	// Query.Limit counts titles that are ours, so a walk through a catalog
+	// that is mostly not ours can be bounded with this.
+	MaxRead int
 }
 
 // Summary counts a run's titles.
 type Summary struct {
 	Seen, Unchanged, Created, Matched, Changed, Failed int
+	// Unmatched are a match-only source's records that matched none of ours.
+	Unmatched int
 }
 
 func (s Summary) String() string {
-	return fmt.Sprintf("%d seen: %d created, %d matched (%d with changes), %d unchanged, %d failed",
+	out := fmt.Sprintf("%d seen: %d created, %d matched (%d with changes), %d unchanged, %d failed",
 		s.Seen, s.Created, s.Matched, s.Changed, s.Unchanged, s.Failed)
+	if s.Unmatched > 0 {
+		out += fmt.Sprintf(", %d not ours (skipped)", s.Unmatched)
+	}
+	return out
 }
 
 // Syncer runs one source through the pipeline: discover, fetch, store,
@@ -41,10 +52,26 @@ type Syncer struct {
 	// Progress, when set, hears about each title (the admin panel's
 	// per-item progress events).
 	Progress TitleProgress
-	// Tx, when set, runs each title's sync in one transaction (TxOn).
-	// Nil writes through Store, Matcher and Merger directly.
+	// Tx, when set, runs each title's writes in one transaction (TxOn):
+	// the sync of a fetched title, and the gone/moved bookkeeping of one
+	// that could not be fetched. Nil writes through Store, Matcher and
+	// Merger directly.
 	Tx Tx
+
+	// One run's tally of tries and retirements, for the retirement circuit
+	// breaker (see fetchFailed), and of fetches that failed.
+	attempts, gone, goneInRow, fetchFailures int
 }
+
+const (
+	// maxGoneInRow "gone" answers in a row stop the run: a source that
+	// suddenly says every id is gone is more likely broken than right.
+	maxGoneInRow = 5
+	// goneShareMin tries in, "gone" answers above one in goneShareDiv of
+	// them stop the run too.
+	goneShareMin = 20
+	goneShareDiv = 10
+)
 
 // TitleProgress follows a sync title by title.
 type TitleProgress interface {
@@ -58,16 +85,69 @@ type TitleProgress interface {
 // says to (ErrStopRun) or ctx ends; a title that fails is logged and counted.
 func (s *Syncer) Run(ctx context.Context, opts SyncOptions) (Summary, error) {
 	var sum Summary
+	s.attempts, s.gone, s.goneInRow, s.fetchFailures = 0, 0, 0, 0
+	matchOnly := s.matchOnly()
+	unmapped := 0
+	// ours is the titles that count against Query.Limit: every title, or
+	// for a match-only source the ones that are ours (not skipped, and not
+	// records that could not even be read).
+	ours := func() int {
+		if matchOnly {
+			return sum.Seen - sum.Unmatched - unmapped
+		}
+		return sum.Seen
+	}
+	full := func() bool {
+		return (opts.Query.Limit > 0 && ours() >= opts.Query.Limit) ||
+			(opts.MaxRead > 0 && sum.Seen >= opts.MaxRead)
+	}
 	handle := func(f Fetched) error {
-		if opts.Query.Limit > 0 && sum.Seen >= opts.Query.Limit {
+		if full() {
 			return errLimit
 		}
 		sum.Seen++
-		tctx, done := ctx, func(error) {}
-		if s.Progress != nil {
-			tctx, done = s.Progress.Begin(ctx, f.Record)
+		s.attempts++
+		s.goneInRow = 0
+		if f.Err != nil {
+			// The source read it but could not map it: nothing says whether
+			// it is ours, so it fails alone, outside any item.
+			unmapped++
+			sum.Failed++
+			s.Log.Warn(ctx, "Could not map %s: %s", refString(f.Record.Ref), f.Err)
+			return nil
 		}
-		err := s.syncOne(tctx, f, opts.DryRun, &sum)
+		// The title's progress item starts once the sync knows the title is
+		// ours (see syncOne); a title skipped as not ours sends none.
+		tctx, done, started := ctx, func(error) {}, false
+		begin := func() context.Context {
+			if !started {
+				started = true
+				if s.Progress != nil {
+					tctx, done = s.Progress.Begin(ctx, f.Record)
+				}
+			}
+			return tctx
+		}
+		// Tried, whatever came of it: the least recently tried ids are
+		// synced first (MangaUpdates), so this one moves to the back. The
+		// source answered with the title, so it is not gone. A title synced
+		// is touched in its own transaction; one that failed (rolled back)
+		// is touched on its own afterwards.
+		touch := func(r Repos) error {
+			if !matchOnly || opts.DryRun || !started {
+				return nil
+			}
+			ref := f.Record.Ref
+			return r.Data.TouchExternalID(ctx, string(ref.Kind), ref.Source, ref.SourceID, true)
+		}
+		err := s.syncOne(ctx, f, opts.DryRun, &sum, begin, touch)
+		if !started && err == nil {
+			return nil
+		}
+		if matchOnly && !opts.DryRun && err != nil {
+			s.touch(ctx, f.Record.Ref, true)
+		}
+		begin() // a title that failed before it was known not to be ours
 		if err != nil && ctx.Err() != nil {
 			done(ctx.Err())
 			return ctx.Err()
@@ -80,11 +160,19 @@ func (s *Syncer) Run(ctx context.Context, opts SyncOptions) (Summary, error) {
 		return nil
 	}
 
-	full := func() bool { return opts.Query.Limit > 0 && sum.Seen >= opts.Query.Limit }
-	err := s.walk(ctx, opts, handle, full)
+	walkOpts := opts
+	if matchOnly && s.recordDiscoverer() {
+		// The walk reads until full() says enough titles were ours; the
+		// source's own cap would count records read instead.
+		walkOpts.Query.Limit = 0
+	}
+	err := s.walk(ctx, walkOpts, handle, full)
 	if errors.Is(err, errLimit) {
 		err = nil
 	}
+	// Ids the source could not give us failed too (the run exits non-zero);
+	// a retirement or a first "gone" answer is not a failure.
+	sum.Failed += s.fetchFailures
 	return sum, err
 }
 
@@ -94,41 +182,40 @@ func (s *Syncer) walk(ctx context.Context, opts SyncOptions, handle func(Fetched
 	kind := opts.Query.Kind
 	if len(opts.IDs) > 0 {
 		ids := opts.IDs
-		if opts.Query.Limit > 0 && len(ids) > opts.Query.Limit {
+		if opts.Query.Limit > 0 && len(ids) > opts.Query.Limit && !s.matchOnly() {
 			ids = ids[:opts.Query.Limit]
 		}
-		var fetched []Fetched
 		if b, ok := s.Source.(BatchFetcher); ok {
-			var err error
-			if fetched, err = b.FetchBatch(ctx, kind, ids); err != nil {
+			fetched, err := b.FetchBatch(ctx, kind, ids)
+			if err != nil {
 				return err
 			}
-		} else {
+			got := map[string]bool{}
+			for _, f := range fetched {
+				got[f.Record.Ref.SourceID] = true
+				if err := handle(f); err != nil {
+					return err
+				}
+			}
 			for _, id := range ids {
-				if ctx.Err() != nil {
-					return ctx.Err()
+				if !got[id] {
+					s.Log.Warn(ctx, "%s has no %s with id %s", s.Source.Name(), kind, id)
 				}
-				f, err := s.fetch(ctx, Ref{Kind: kind, Source: s.Source.Name(), SourceID: id})
-				if err != nil {
-					if errors.Is(err, ErrStopRun) || ctx.Err() != nil {
-						return err
-					}
-					s.Log.Warn(ctx, "Could not fetch %s %s %s: %s", s.Source.Name(), kind, id, err)
-					continue
-				}
-				fetched = append(fetched, f)
 			}
+			return nil
 		}
-		got := map[string]bool{}
-		for _, f := range fetched {
-			got[f.Record.Ref.SourceID] = true
-			if err := handle(f); err != nil {
-				return err
-			}
-		}
+		// One at a time, each handled as it comes, so a limit (which for a
+		// match-only source counts titles that are ours) stops the fetching.
 		for _, id := range ids {
-			if !got[id] {
-				s.Log.Warn(ctx, "%s has no %s with id %s", s.Source.Name(), kind, id)
+			if ctx.Err() != nil {
+				return ctx.Err()
+			}
+			if full() {
+				return nil
+			}
+			ref := Ref{Kind: kind, Source: s.Source.Name(), SourceID: id}
+			if err := s.fetchOne(ctx, ref, opts.DryRun, handle); err != nil {
+				return err
 			}
 		}
 		return nil
@@ -145,19 +232,162 @@ func (s *Syncer) walk(ctx context.Context, opts SyncOptions, handle func(Fetched
 		if full() {
 			return nil
 		}
-		f, err := s.fetch(ctx, ref)
-		if err != nil {
-			if errors.Is(err, ErrStopRun) || ctx.Err() != nil {
-				return err
-			}
-			s.Log.Warn(ctx, "Could not fetch %s: %s", refString(ref), err)
-			continue
-		}
-		if err := handle(f); err != nil {
+		if err := s.fetchOne(ctx, ref, opts.DryRun, handle); err != nil {
 			return err
 		}
 	}
 	return nil
+}
+
+// fetchOne fetches one id and hands it on. A match-only source that
+// answers with a merged id's title has the id's row moved to the new id
+// (when no row has that id yet) and the answer is synced as that id.
+func (s *Syncer) fetchOne(ctx context.Context, ref Ref, dryRun bool, handle func(Fetched) error) error {
+	f, err := s.fetch(ctx, ref)
+	var moved *MovedError
+	if errors.As(err, &moved) && s.matchOnly() && !dryRun {
+		return s.movedTo(ctx, ref, moved, handle)
+	}
+	if err != nil {
+		if errors.Is(err, ErrStopRun) || ctx.Err() != nil {
+			return err
+		}
+		return s.fetchFailed(ctx, ref, err, dryRun)
+	}
+	return handle(f)
+}
+
+// movedTo handles an id the source answered for with another id's title
+// (a merged series). The id's row moves to the new id; when the new id has
+// a row already (live or retired), the old row is retired instead, as a
+// duplicate of it. With no row for the old id (--ids naming one we never
+// linked) there is nothing to move. Either way the answer is then synced
+// as the new id.
+func (s *Syncer) movedTo(ctx context.Context, ref Ref, moved *MovedError, handle func(Fetched) error) error {
+	to := moved.Fetched.Record.Ref
+	kind := string(ref.Kind)
+	// The move is one transaction of its own, before the new id's sync: it
+	// is a fact about the source's ids and stands even when that sync fails.
+	var row *external_id.ExternalID
+	var rekeyed bool
+	err := inTx(ctx, s.Tx, s.repos(), func(r Repos) error {
+		row, rekeyed = nil, false
+		var err error
+		if row, err = r.Data.FindExternalID(ctx, kind, ref.Source, ref.SourceID); err != nil || row == nil || row.Retired() {
+			return err
+		}
+		if rekeyed, err = r.Data.RekeyExternalID(ctx, kind, ref.Source, ref.SourceID, to.SourceID); err != nil || rekeyed {
+			return err
+		}
+		// The new id has a row already: the old one is a duplicate of it.
+		return r.Data.SoftRetireExternalID(ctx, kind, ref.Source, ref.SourceID)
+	})
+	if err != nil {
+		return s.fetchFailed(ctx, ref, fmt.Errorf("%w: %w", moved, err), false)
+	}
+	switch {
+	case row == nil:
+		s.Log.Info(ctx, "%s answers as %s (merged); no row of ours to move", refString(ref), refString(to))
+	case row.Retired():
+		s.Log.Info(ctx, "%s answers as %s (merged); its row is retired", refString(ref), refString(to))
+	case rekeyed:
+		s.Log.Info(ctx, "Moved %s to %s on %s %s: the source merged it into that id", refString(ref), refString(to), ref.Kind, row.MediaID)
+	default:
+		s.Log.Info(ctx, "Retired %s on %s %s: the source merged it into %s, which has a row already", refString(ref), ref.Kind, row.MediaID, refString(to))
+	}
+	return handle(moved.Fetched)
+}
+
+// fetchFailed handles an id the source could not give us. A match-only
+// source's id is one of ours (its external_id row is what listed it).
+//
+// When the source says the id is gone, one answer is not believed: it is
+// counted (gone_count), and only a second "gone" in a row (a successful
+// fetch in between resets the count) retires the row. Retiring is soft:
+// the row stays, marked, so the crosswalk does not link the id again.
+//
+// Every "gone" answer, the first ones too, counts toward a circuit breaker
+// checked before anything is marked: the maxGoneInRow-th in a row, or one
+// that puts them above one in goneShareDiv of at least goneShareMin tries,
+// stops the run with ErrStopRun. An outage that answers 404 for everything
+// so marks a few ids once and retires none.
+//
+// Any other failure is a failed title (counted in the summary) and the
+// attempt is recorded, so the id moves to the back of the queue.
+func (s *Syncer) fetchFailed(ctx context.Context, ref Ref, err error, dryRun bool) error {
+	s.attempts++
+	if !errors.Is(err, ErrGone) || !s.matchOnly() || dryRun {
+		s.goneInRow = 0
+		s.fetchFailures++
+		s.Log.Warn(ctx, "Could not fetch %s: %s", refString(ref), err)
+		if s.matchOnly() && !dryRun {
+			s.touch(ctx, ref, false)
+		}
+		return nil
+	}
+	s.gone++
+	s.goneInRow++
+	switch {
+	case s.goneInRow >= maxGoneInRow:
+		return fmt.Errorf("%w: %d %s ids in a row answered as gone; the source may be failing, not the ids (nothing marked for %s)", ErrStopRun, s.goneInRow, ref.Source, refString(ref))
+	case s.attempts >= goneShareMin && s.gone*goneShareDiv > s.attempts:
+		return fmt.Errorf("%w: %d of %d %s ids answered as gone; the source may be failing, not the ids (nothing marked for %s)", ErrStopRun, s.gone, s.attempts, ref.Source, refString(ref))
+	}
+	// Looking the row up, counting the answer and retiring it are one
+	// transaction: a retirement that fails leaves the count as it was, so
+	// the next "gone" tries again.
+	kind := string(ref.Kind)
+	var row *external_id.ExternalID
+	var n int
+	stage := "record that it is gone"
+	terr := inTx(ctx, s.Tx, s.repos(), func(r Repos) error {
+		row, n, stage = nil, 0, "look up its row"
+		var err error
+		if row, err = r.Data.FindExternalID(ctx, kind, ref.Source, ref.SourceID); err != nil || row == nil || row.Retired() {
+			return err
+		}
+		stage = "record that it is gone"
+		if n, err = r.Data.MarkExternalIDGone(ctx, kind, ref.Source, ref.SourceID); err != nil || n < 2 {
+			return err
+		}
+		stage = "retire it"
+		return r.Data.SoftRetireExternalID(ctx, kind, ref.Source, ref.SourceID)
+	})
+	if terr != nil {
+		s.fetchFailures++
+		switch stage {
+		case "look up its row":
+			s.Log.Warn(ctx, "Could not fetch %s: %s; and could not look up its row: %s", refString(ref), err, terr)
+		case "retire it":
+			s.Log.Warn(ctx, "Could not retire %s (gone at the source): %s", refString(ref), terr)
+		default:
+			s.Log.Warn(ctx, "Could not record that %s is gone at the source: %s", refString(ref), terr)
+		}
+		return nil
+	}
+	if row == nil || row.Retired() {
+		s.Log.Info(ctx, "%s no longer exists at the source (no live row to retire)", refString(ref))
+		return nil
+	}
+	if n < 2 {
+		s.Log.Info(ctx, "%s (%s %s) answered as gone; retired if it is gone again next time", refString(ref), ref.Kind, row.MediaID)
+		return nil
+	}
+	s.Log.Info(ctx, "Retired %s from %s %s: the source answered it is gone %d times in a row", refString(ref), ref.Kind, row.MediaID, n)
+	return nil
+}
+
+// touch records that the sync tried ref (external_id.checked_at); fetched
+// (the source answered with the title) also resets its gone count.
+func (s *Syncer) touch(ctx context.Context, ref Ref, fetched bool) {
+	if err := s.Store.Data.TouchExternalID(ctx, string(ref.Kind), ref.Source, ref.SourceID, fetched); err != nil {
+		s.Log.Warn(ctx, "Could not record the attempt at %s: %s", refString(ref), err)
+	}
+}
+
+func (s *Syncer) recordDiscoverer() bool {
+	_, ok := s.Source.(RecordDiscoverer)
+	return ok
 }
 
 func (s *Syncer) fetch(ctx context.Context, ref Ref) (Fetched, error) {
@@ -171,20 +401,31 @@ func (s *Syncer) fetch(ctx context.Context, ref Ref) (Fetched, error) {
 	return Fetched{Record: rec}, nil
 }
 
-// syncOne syncs one title. Everything it reads and writes (the match and a
-// created row, external_id, the columns, field_provenance, tags,
-// source_record) is one transaction when the Syncer has a Tx: one commit
-// per title, and a title that fails leaves nothing behind.
-func (s *Syncer) syncOne(ctx context.Context, f Fetched, dryRun bool, sum *Summary) error {
+// syncOne syncs one fetched title. begin starts the title's progress item
+// and returns the context to log in: at once for a source that creates
+// titles (every title is acted on), and for a match-only source only once
+// the title is known to be ours, so the many records of a catalog like
+// MangaDex that are not ours send no item at all.
+//
+// Everything it reads and writes (the match and a created row, external_id
+// links and replacements, the columns, field_provenance, tags,
+// source_record, and then also) is one transaction when the Syncer has a
+// Tx: one commit per title, and a title that fails leaves nothing behind.
+func (s *Syncer) syncOne(ctx context.Context, f Fetched, dryRun bool, sum *Summary, begin func() context.Context, also func(Repos) error) error {
 	if dryRun {
-		_, err := s.syncTitle(ctx, f, true, sum)
+		_, err := s.syncTitle(ctx, f, true, sum, begin)
 		return err
 	}
 	var synced func()
 	err := inTx(ctx, s.Tx, s.repos(), func(r Repos) error {
 		var err error
-		synced, err = s.on(r).syncTitle(ctx, f, false, sum)
-		return err
+		if synced, err = s.on(r).syncTitle(ctx, f, false, sum, begin); err != nil {
+			return err
+		}
+		if also != nil {
+			return also(r)
+		}
+		return nil
 	})
 	if err != nil {
 		return err
@@ -213,8 +454,12 @@ func (s *Syncer) on(r Repos) *Syncer {
 
 // syncTitle is syncOne's work. It returns what to log once the title is
 // committed (nil for nothing).
-func (s *Syncer) syncTitle(ctx context.Context, f Fetched, dryRun bool, sum *Summary) (func(), error) {
+func (s *Syncer) syncTitle(ctx context.Context, f Fetched, dryRun bool, sum *Summary, begin func() context.Context) (func(), error) {
 	rec := f.Record
+	matchOnly := s.matchOnly()
+	if !matchOnly {
+		ctx = begin()
+	}
 	unchanged, _, err := s.Store.Unchanged(ctx, f)
 	if err != nil {
 		return nil, err
@@ -227,15 +472,28 @@ func (s *Syncer) syncTitle(ctx context.Context, f Fetched, dryRun bool, sum *Sum
 			return nil, err
 		}
 		if own != nil {
+			if matchOnly {
+				ctx = begin()
+			}
 			sum.Unchanged++
 			s.Log.Debug(ctx, "Unchanged since the last sync: %s (%s %s)", refString(rec.Ref), rec.Ref.Kind, own.MediaID)
 			return nil, nil
 		}
 	}
 
-	match, err := s.Matcher.Match(ctx, rec, dryRun)
+	match, err := s.match(ctx, rec, dryRun, begin)
 	if err != nil {
 		return nil, fmt.Errorf("matching: %w", err)
+	}
+	if match.Unmatched() {
+		// Not one of ours: nothing is stored (a catalog like MangaDex lists
+		// far more than we carry).
+		sum.Unmatched++
+		s.Log.Debug(ctx, "Not one of ours, skipped: %s %q", refString(rec.Ref), titleOf(rec))
+		return nil, nil
+	}
+	if matchOnly {
+		ctx = begin()
 	}
 	plan, err := s.Merger.Plan(ctx, rec.Ref.Kind, match.MediaID, rec, match.Created())
 	if err != nil {
@@ -266,6 +524,21 @@ func (s *Syncer) syncTitle(ctx context.Context, f Fetched, dryRun bool, sum *Sum
 		s.Log.Info(ctx, "Synced %s %q: %s %s (%s), %d fields changed",
 			refString(rec.Ref), titleOf(rec), rec.Ref.Kind, match.MediaID, howMatched(match), len(plan.Changes))
 	}, nil
+}
+
+func (s *Syncer) matchOnly() bool {
+	mo, ok := s.Source.(MatchOnly)
+	return ok && mo.MatchOnly()
+}
+
+// match finds the title; for a match-only source the matcher begins the
+// title's item (begin) once the title is known to be ours, before it writes
+// or logs anything.
+func (s *Syncer) match(ctx context.Context, rec *Record, dryRun bool, begin func() context.Context) (*Match, error) {
+	if s.matchOnly() {
+		return s.Matcher.MatchExistingIn(ctx, rec, dryRun, begin)
+	}
+	return s.Matcher.Match(ctx, rec, dryRun)
 }
 
 func (s *Syncer) logPlan(ctx context.Context, rec *Record, match *Match, plan *Plan) {

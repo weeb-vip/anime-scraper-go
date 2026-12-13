@@ -73,6 +73,9 @@ func reposOn(tx *db.DB) Repos {
 				linkRepo,
 				anime_character_anime_link.NewAnimeCharacterAnimeLinkRepository(tx),
 				externalIDs,
+				// Nested in this transaction (a savepoint); the catalog
+				// path does not call DeleteCreated.
+				anime.TxOn(tx),
 			),
 			Works: work.NewWorkService(
 				workrepo.NewWorkRepository(tx),

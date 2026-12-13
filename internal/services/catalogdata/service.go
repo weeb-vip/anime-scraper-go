@@ -18,6 +18,25 @@ type CatalogDataServiceImpl interface {
 	// LinkExternalID inserts the row unless that source id is already
 	// matched; it never repoints one. It reports whether it inserted.
 	LinkExternalID(ctx context.Context, e *external_id.ExternalID) (bool, error)
+	// SourceIDs is every id of source matched to one of our titles, least
+	// recently tried first (limit 0: all). Sources without a listing of
+	// their own (MangaUpdates) sync these.
+	SourceIDs(ctx context.Context, kind, source string, limit int) ([]string, error)
+	// TouchExternalID records that a sync tried the id (checked_at);
+	// fetched also resets its gone count.
+	TouchExternalID(ctx context.Context, kind, source, sourceID string, fetched bool) error
+	// MarkExternalIDGone counts a "no such id" answer; it returns the count
+	// in a row.
+	MarkExternalIDGone(ctx context.Context, kind, source, sourceID string) (int, error)
+	// SoftRetireExternalID marks the row retired; it stays, so the id is
+	// not linked again.
+	SoftRetireExternalID(ctx context.Context, kind, source, sourceID string) error
+	// RekeyExternalID moves the row to another source id unless that id
+	// has a row; it reports whether it moved it.
+	RekeyExternalID(ctx context.Context, kind, source, from, to string) (bool, error)
+	// RetireExternalID removes the row (a corrected crosswalk replaces it);
+	// it reports whether there was one.
+	RetireExternalID(ctx context.Context, kind, source, sourceID string) (bool, error)
 	// RepointOrphanedExternalID moves the row to e.MediaID only when the
 	// title it names no longer exists; it reports whether it moved it.
 	RepointOrphanedExternalID(ctx context.Context, e *external_id.ExternalID) (bool, error)
@@ -61,6 +80,62 @@ func (s *CatalogDataService) ExternalIDs(ctx context.Context, kind, mediaID stri
 
 func (s *CatalogDataService) LinkExternalID(ctx context.Context, e *external_id.ExternalID) (bool, error) {
 	return s.IDRepo.Insert(ctx, e)
+}
+
+func (s *CatalogDataService) TouchExternalID(ctx context.Context, kind, source, sourceID string, fetched bool) error {
+	return s.IDRepo.Touch(ctx, kind, source, sourceID, fetched)
+}
+
+func (s *CatalogDataService) MarkExternalIDGone(ctx context.Context, kind, source, sourceID string) (int, error) {
+	return s.IDRepo.MarkGone(ctx, kind, source, sourceID)
+}
+
+func (s *CatalogDataService) SoftRetireExternalID(ctx context.Context, kind, source, sourceID string) error {
+	e, err := s.IDRepo.Find(ctx, kind, source, sourceID)
+	if err != nil || e == nil {
+		return err
+	}
+	if err := s.IDRepo.Retire(ctx, kind, source, sourceID); err != nil {
+		return err
+	}
+	return s.clearProvenance(ctx, e)
+}
+
+// clearProvenance drops e's source from its title's field_provenance once
+// e no longer links it, unless another live id of that source still does.
+// The merger already ignores a source with no live record; this keeps the
+// table honest too.
+func (s *CatalogDataService) clearProvenance(ctx context.Context, e *external_id.ExternalID) error {
+	rows, err := s.IDRepo.ForMedia(ctx, e.MediaKind, e.MediaID)
+	if err != nil {
+		return err
+	}
+	for _, o := range rows {
+		if o.Source == e.Source && o.SourceID != e.SourceID && !o.Retired() {
+			return nil
+		}
+	}
+	return s.ProvRepo.ClearSource(ctx, e.MediaKind, e.MediaID, e.Source)
+}
+
+func (s *CatalogDataService) RekeyExternalID(ctx context.Context, kind, source, from, to string) (bool, error) {
+	return s.IDRepo.Rekey(ctx, kind, source, from, to)
+}
+
+func (s *CatalogDataService) RetireExternalID(ctx context.Context, kind, source, sourceID string) (bool, error) {
+	e, err := s.IDRepo.Find(ctx, kind, source, sourceID)
+	if err != nil || e == nil {
+		return false, err
+	}
+	ok, err := s.IDRepo.Delete(ctx, kind, source, sourceID)
+	if err != nil || !ok {
+		return ok, err
+	}
+	return true, s.clearProvenance(ctx, e)
+}
+
+func (s *CatalogDataService) SourceIDs(ctx context.Context, kind, source string, limit int) ([]string, error) {
+	return s.IDRepo.SourceIDs(ctx, kind, source, limit)
 }
 
 func (s *CatalogDataService) RepointOrphanedExternalID(ctx context.Context, e *external_id.ExternalID) (bool, error) {

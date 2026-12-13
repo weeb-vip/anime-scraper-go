@@ -13,10 +13,12 @@
 #                                   anime and manga separately; both listed)
 #                       anilist     "genre:<lowercased name>" / "tag:<id>"
 #                       mangadex    "tag:<uuid>"
+#                       mangaupdates "genre:<lowercased name>"
 #   ignore[]          source terms that are deliberately not tags (with why).
 #   Every term in sources/ (MAL genre pages, AniList GenreCollection and
-#   MediaTagCollection, MangaDex /manga/tag, fetched 2026-12-13) appears exactly
-#   once, in tags or in ignore; seed_test.go checks this.
+#   MediaTagCollection, MangaDex /manga/tag, MangaUpdates /v1/genres, fetched
+#   2026-12-13) appears exactly once, in tags or in ignore; seed_test.go
+#   checks this.
 #
 # Top level: MAL's Genres, Explicit Genres, Themes and Demographics. MAL genres
 # are `genre`; its explicit genres plus warning-type tags are `content`; its
@@ -35,6 +37,13 @@
 # MangaDex group -> ours: genre/theme -> mapped as above; content -> content;
 # format -> format or ignore (edition attributes).
 #
+# MangaUpdates genres -> ours: by concept; Shoujo Ai and Yuri are both
+# girls-love, Shounen Ai and Yaoi both boys-love (explicitness comes from its
+# Smut/Hentai/Adult genres, which are adult here: Smut -> erotica, Hentai ->
+# hentai, Adult -> adult-only, Lolicon -> loli, Shotacon -> shota); Mature
+# (17+) is content but not adult; Doujinshi -> the doujinshi format.
+# MangaUpdates categories (user-voted, thousands) are not mapped.
+#
 # Descriptions are our own words, written for top-level genres only.
 tags:
 
@@ -47,6 +56,7 @@ tags:
       myanimelist: ["anime:1", "manga:1"]
       anilist: ["genre:action"]
       mangadex: ["tag:391b0423-d847-456f-aff0-8b0cfc03066b"]
+      mangaupdates: ["genre:action"]
   - slug: adventure
     name: "Adventure"
     category: genre
@@ -55,6 +65,7 @@ tags:
       myanimelist: ["anime:2", "manga:2"]
       anilist: ["genre:adventure"]
       mangadex: ["tag:87cc87cd-a395-47af-b27a-93258283bbc6"]
+      mangaupdates: ["genre:adventure"]
   - slug: avant-garde
     name: "Avant Garde"
     category: genre
@@ -69,6 +80,7 @@ tags:
       myanimelist: ["anime:28", "manga:28"]
       anilist: ["tag:75"]
       mangadex: ["tag:5920b825-4181-4a17-beeb-9918b0ff7a30"]
+      mangaupdates: ["genre:shounen ai", "genre:yaoi"]
   - slug: comedy
     name: "Comedy"
     category: genre
@@ -77,6 +89,7 @@ tags:
       myanimelist: ["anime:4", "manga:4"]
       anilist: ["genre:comedy"]
       mangadex: ["tag:4d32cc48-9f00-4cca-9b5a-a839f0764984"]
+      mangaupdates: ["genre:comedy"]
   - slug: drama
     name: "Drama"
     category: genre
@@ -85,6 +98,7 @@ tags:
       myanimelist: ["anime:8", "manga:8"]
       anilist: ["genre:drama"]
       mangadex: ["tag:b9af3a63-f058-46de-a9a0-e0c13906197a"]
+      mangaupdates: ["genre:drama"]
   - slug: fantasy
     name: "Fantasy"
     category: genre
@@ -93,6 +107,7 @@ tags:
       myanimelist: ["anime:10", "manga:10"]
       anilist: ["genre:fantasy"]
       mangadex: ["tag:cdc58593-87dd-415e-bbc0-2ec27bf404cc"]
+      mangaupdates: ["genre:fantasy"]
   - slug: girls-love
     name: "Girls' Love"
     category: genre
@@ -101,6 +116,7 @@ tags:
       myanimelist: ["anime:26", "manga:26"]
       anilist: ["tag:76"]
       mangadex: ["tag:a3c67850-4684-404e-9b7f-c69850ee5da6"]
+      mangaupdates: ["genre:shoujo ai", "genre:yuri"]
   - slug: gourmet
     name: "Gourmet"
     category: genre
@@ -117,6 +133,7 @@ tags:
       myanimelist: ["anime:14", "manga:14"]
       anilist: ["genre:horror"]
       mangadex: ["tag:cdad7e68-1419-41dd-bdce-27753074a640"]
+      mangaupdates: ["genre:horror"]
   - slug: mystery
     name: "Mystery"
     category: genre
@@ -125,6 +142,7 @@ tags:
       myanimelist: ["anime:7", "manga:7"]
       anilist: ["genre:mystery"]
       mangadex: ["tag:ee968100-4191-4968-93d3-f82d72be7e46"]
+      mangaupdates: ["genre:mystery"]
   - slug: romance
     name: "Romance"
     category: genre
@@ -133,6 +151,7 @@ tags:
       myanimelist: ["anime:22", "manga:22"]
       anilist: ["genre:romance"]
       mangadex: ["tag:423e2eae-a7a2-4a8b-ac03-a8351462d71d"]
+      mangaupdates: ["genre:romance"]
   - slug: science-fiction
     name: "Science Fiction"
     category: genre
@@ -141,6 +160,7 @@ tags:
       myanimelist: ["anime:24", "manga:24"]
       anilist: ["genre:sci-fi"]
       mangadex: ["tag:256c8bd9-4904-4360-bf4f-508a76d67183"]
+      mangaupdates: ["genre:sci-fi"]
   - slug: slice-of-life
     name: "Slice of Life"
     category: genre
@@ -149,6 +169,7 @@ tags:
       myanimelist: ["anime:36", "manga:36"]
       anilist: ["genre:slice of life"]
       mangadex: ["tag:e5301a23-ebd9-49dd-a0cb-2add944c7fe9"]
+      mangaupdates: ["genre:slice of life"]
   - slug: sports
     name: "Sports"
     category: genre
@@ -157,6 +178,7 @@ tags:
       myanimelist: ["anime:30", "manga:30"]
       anilist: ["genre:sports"]
       mangadex: ["tag:69964a64-2f90-4d33-beeb-f3ed2875eb4c"]
+      mangaupdates: ["genre:sports"]
   - slug: supernatural
     name: "Supernatural"
     category: genre
@@ -165,6 +187,7 @@ tags:
       myanimelist: ["anime:37", "manga:37"]
       anilist: ["genre:supernatural"]
       mangadex: ["tag:eabc5b4c-6aff-42f3-b657-3e90cbd00b75"]
+      mangaupdates: ["genre:supernatural"]
   - slug: suspense
     name: "Suspense"
     category: genre
@@ -182,6 +205,7 @@ tags:
     aliases:
       myanimelist: ["anime:9", "manga:9"]
       anilist: ["genre:ecchi"]
+      mangaupdates: ["genre:ecchi"]
   - slug: erotica
     name: "Erotica"
     category: content
@@ -189,6 +213,7 @@ tags:
     description: "Sexual content that is explicit but not the whole point of the work."
     aliases:
       myanimelist: ["anime:49", "manga:49"]
+      mangaupdates: ["genre:smut"]
   - slug: hentai
     name: "Hentai"
     category: content
@@ -197,6 +222,7 @@ tags:
     aliases:
       myanimelist: ["anime:12", "manga:12"]
       anilist: ["genre:hentai"]
+      mangaupdates: ["genre:hentai"]
   - slug: gore
     name: "Gore"
     category: content
@@ -225,12 +251,27 @@ tags:
     adult: true
     aliases:
       mangadex: ["tag:2d1f5d56-a1e5-4d0d-a961-2193588b08ec"]
+      mangaupdates: ["genre:lolicon"]
   - slug: shota
     name: "Shota"
     category: content
     adult: true
     aliases:
       mangadex: ["tag:ddefd648-5140-4e5f-ba18-4eca4071d19b"]
+      mangaupdates: ["genre:shotacon"]
+  - slug: adult-only
+    name: "Adult Only"
+    category: content
+    adult: true
+    description: "For adults only: graphic sexual content or prolonged intense violence."
+    aliases:
+      mangaupdates: ["genre:adult"]
+  - slug: mature
+    name: "Mature"
+    category: content
+    description: "Strong material (violence, gore, sexual content, language) not suitable under 17."
+    aliases:
+      mangaupdates: ["genre:mature"]
 
   # --- Demographics ---
   - slug: josei
@@ -239,6 +280,7 @@ tags:
     aliases:
       myanimelist: ["anime:43", "manga:42"]
       anilist: ["tag:27"]
+      mangaupdates: ["genre:josei"]
   - slug: kids
     name: "Kids"
     category: demographic
@@ -251,18 +293,21 @@ tags:
     aliases:
       myanimelist: ["anime:42", "manga:41"]
       anilist: ["tag:50"]
+      mangaupdates: ["genre:seinen"]
   - slug: shoujo
     name: "Shoujo"
     category: demographic
     aliases:
       myanimelist: ["anime:25", "manga:25"]
       anilist: ["tag:53"]
+      mangaupdates: ["genre:shoujo"]
   - slug: shounen
     name: "Shounen"
     category: demographic
     aliases:
       myanimelist: ["anime:27", "manga:27"]
       anilist: ["tag:56"]
+      mangaupdates: ["genre:shounen"]
 
   # --- MAL themes ---
   - slug: adult-cast
@@ -332,6 +377,7 @@ tags:
       myanimelist: ["anime:35", "manga:35"]
       anilist: ["tag:23"]
       mangadex: ["tag:aafb99c1-7f60-43fa-b75f-fc9502ce29c7"]
+      mangaupdates: ["genre:harem"]
   - slug: high-stakes-game
     name: "High Stakes Game"
     category: theme
@@ -344,6 +390,7 @@ tags:
       myanimelist: ["anime:13", "manga:13"]
       anilist: ["tag:25"]
       mangadex: ["tag:33771934-028e-4cb3-8744-691e866a923e"]
+      mangaupdates: ["genre:historical"]
   - slug: idols-female
     name: "Idols (Female)"
     category: theme
@@ -387,6 +434,7 @@ tags:
       myanimelist: ["anime:65", "manga:65"]
       anilist: ["tag:77"]
       mangadex: ["tag:2bd2e8d0-f146-434a-9b51-fc9ff2c5fe6a"]
+      mangaupdates: ["genre:gender bender"]
   - slug: mahou-shoujo
     name: "Mahou Shoujo"
     category: theme
@@ -401,6 +449,7 @@ tags:
       myanimelist: ["anime:17", "manga:17"]
       anilist: ["tag:30"]
       mangadex: ["tag:799c202e-7daa-44eb-9cf7-8a3c0441531e"]
+      mangaupdates: ["genre:martial arts"]
   - slug: mecha
     name: "Mecha"
     category: theme
@@ -408,6 +457,7 @@ tags:
       myanimelist: ["anime:18", "manga:18"]
       anilist: ["genre:mecha"]
       mangadex: ["tag:50880a9d-5440-4732-9afb-8f457127e836"]
+      mangaupdates: ["genre:mecha"]
   - slug: medical
     name: "Medical"
     category: theme
@@ -476,6 +526,7 @@ tags:
       myanimelist: ["anime:40", "manga:40"]
       anilist: ["genre:psychological"]
       mangadex: ["tag:3b60b75c-a2d7-4860-ab56-05f391bb889c"]
+      mangaupdates: ["genre:psychological"]
   - slug: racing
     name: "Racing"
     category: theme
@@ -509,6 +560,7 @@ tags:
       myanimelist: ["anime:23", "manga:23"]
       anilist: ["tag:46"]
       mangadex: ["tag:caaa44eb-cd40-4177-b930-79d3ef2afe87"]
+      mangaupdates: ["genre:school life"]
   - slug: showbiz
     name: "Showbiz"
     category: theme
@@ -1901,6 +1953,7 @@ tags:
     aliases:
       anilist: ["tag:85"]
       mangadex: ["tag:f8f62932-27da-4fe4-8ee1-6779a8c5edba"]
+      mangaupdates: ["genre:tragedy"]
   - slug: alchemy
     name: "Alchemy"
     category: theme
@@ -2701,6 +2754,7 @@ tags:
     category: format
     aliases:
       mangadex: ["tag:b13b2a48-c720-44a9-9c77-39c9979373fb"]
+      mangaupdates: ["genre:doujinshi"]
   - slug: self-published
     name: "Self-Published"
     category: format

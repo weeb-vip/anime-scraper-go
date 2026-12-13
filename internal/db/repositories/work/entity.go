@@ -55,6 +55,9 @@ func (Work) TableName() string { return "work" }
 
 type Repository interface {
 	FindByID(ctx context.Context, id string) (*Work, error)
+	// Delete removes a work row (only the row: callers drop rows nothing
+	// refers to yet).
+	Delete(ctx context.Context, id string) error
 	FindByMalID(ctx context.Context, malID int) (*Work, error)
 	FindAllByType(ctx context.Context, t Type) ([]Work, error)
 	// Upsert is keyed on in.ID when that row exists, else on mal_id; nil
@@ -63,7 +66,16 @@ type Repository interface {
 	// the way in.
 	Upsert(ctx context.Context, in *Work, skipOnUpdate ...string) (*Work, error)
 	// Insert writes a new row with a fresh id; nil fields take the defaults.
+	// When another work holds the mal_id the error wraps ErrMalIDTaken.
 	Insert(ctx context.Context, in *Work) (*Work, error)
 	// UpdateColumns sets exactly cols on the row (and moves updated_at).
 	UpdateColumns(ctx context.Context, id string, cols map[string]any) error
+	// Update writes the work's non-nil fields to the row in.ID, except skip
+	// columns, as Upsert updates one; never inserts: a row that no longer
+	// exists is rowsql.ErrRowGone.
+	Update(ctx context.Context, in *Work, skip ...string) (*Work, error)
+	// ClaimMalID gives the work mal_id unless another work holds it
+	// (unique): then heldBy names that work and nothing is written, also
+	// when it is taken in a race (a unique violation on the index).
+	ClaimMalID(ctx context.Context, id string, malID int) (heldBy string, err error)
 }

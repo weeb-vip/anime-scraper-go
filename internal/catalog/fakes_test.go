@@ -24,6 +24,8 @@ type fakeData struct {
 	writes  int
 	// deleted is titles that no longer exist (for repointing).
 	deleted map[string]bool
+	clock   int64
+	touched []string
 }
 
 func newFakeData() *fakeData {
@@ -62,6 +64,116 @@ func (d *fakeData) LinkExternalID(_ context.Context, e *external_id.ExternalID) 
 	return true, nil
 }
 
+// SourceIDs orders like the repository: never tried first, then least
+// recently tried, then by id.
+func (d *fakeData) SourceIDs(_ context.Context, kind, source string, limit int) ([]string, error) {
+	var rows []external_id.ExternalID
+	for _, e := range d.ids {
+		if e.MediaKind == kind && e.Source == source && e.RetiredAt == nil && !d.deleted[e.MediaID] {
+			rows = append(rows, e)
+		}
+	}
+	sort.Slice(rows, func(i, j int) bool {
+		a, b := rows[i].CheckedAt, rows[j].CheckedAt
+		switch {
+		case a == nil && b != nil:
+			return true
+		case a != nil && b == nil:
+			return false
+		case a != nil && !a.Equal(*b):
+			return a.Before(*b)
+		}
+		return rows[i].SourceID < rows[j].SourceID
+	})
+	var out []string
+	for _, e := range rows {
+		out = append(out, e.SourceID)
+	}
+	if limit > 0 && len(out) > limit {
+		out = out[:limit]
+	}
+	return out, nil
+}
+
+// TouchExternalID stamps checked_at from a clock that only moves forward.
+func (d *fakeData) TouchExternalID(_ context.Context, kind, source, sourceID string, fetched bool) error {
+	k := key(kind, source, sourceID)
+	e, ok := d.ids[k]
+	if !ok {
+		return nil
+	}
+	d.clock++
+	at := time.Unix(d.clock, 0)
+	e.CheckedAt = &at
+	if fetched {
+		e.GoneCount, e.GoneAt = 0, nil
+	}
+	d.ids[k] = e
+	d.touched = append(d.touched, sourceID)
+	return nil
+}
+
+func (d *fakeData) MarkExternalIDGone(_ context.Context, kind, source, sourceID string) (int, error) {
+	k := key(kind, source, sourceID)
+	e, ok := d.ids[k]
+	if !ok {
+		return 0, nil
+	}
+	d.clock++
+	at := time.Unix(d.clock, 0)
+	e.GoneCount++
+	e.GoneAt, e.CheckedAt = &at, &at
+	d.ids[k] = e
+	return e.GoneCount, nil
+}
+
+func (d *fakeData) SoftRetireExternalID(_ context.Context, kind, source, sourceID string) error {
+	k := key(kind, source, sourceID)
+	if e, ok := d.ids[k]; ok && e.RetiredAt == nil {
+		at := time.Unix(d.clock, 0)
+		e.RetiredAt = &at
+		d.ids[k] = e
+		d.clearProv(e)
+	}
+	return nil
+}
+
+// clearProv is CatalogDataService.clearProvenance.
+func (d *fakeData) clearProv(e external_id.ExternalID) {
+	for _, o := range d.ids {
+		if o.MediaKind == e.MediaKind && o.MediaID == e.MediaID && o.Source == e.Source && o.SourceID != e.SourceID && o.RetiredAt == nil {
+			return
+		}
+	}
+	for k, p := range d.prov {
+		if p.MediaKind == e.MediaKind && p.MediaID == e.MediaID && p.Source == e.Source && !p.Locked {
+			delete(d.prov, k)
+		}
+	}
+}
+
+func (d *fakeData) RekeyExternalID(_ context.Context, kind, source, from, to string) (bool, error) {
+	fk, tk := key(kind, source, from), key(kind, source, to)
+	e, ok := d.ids[fk]
+	if _, taken := d.ids[tk]; !ok || taken {
+		return false, nil
+	}
+	delete(d.ids, fk)
+	e.SourceID, e.GoneCount, e.GoneAt = to, 0, nil
+	d.ids[tk] = e
+	return true, nil
+}
+
+func (d *fakeData) RetireExternalID(_ context.Context, kind, source, sourceID string) (bool, error) {
+	k := key(kind, source, sourceID)
+	e, ok := d.ids[k]
+	delete(d.ids, k)
+	if ok {
+		d.clearProv(e)
+	}
+	return ok, nil
+}
+
 // MalIDs is not used by the catalog package.
 func (d *fakeData) MalIDs(context.Context, string, string) ([]int, error) { return nil, nil }
 
@@ -98,6 +210,9 @@ func (d *fakeData) SourceRecordsForMedia(ctx context.Context, kind, mediaID stri
 	ids, _ := d.ExternalIDs(ctx, kind, mediaID)
 	var out []source_record.SourceRecord
 	for _, e := range ids {
+		if e.RetiredAt != nil {
+			continue // a retired id's record feeds no merge
+		}
 		if r, ok := d.records[key(kind, e.Source, e.SourceID)]; ok {
 			out = append(out, r)
 		}
@@ -151,6 +266,8 @@ type fakeMedia struct {
 	created []Seed
 	updates map[string]map[string]any
 	next    int
+	// malIDErr fails FindByMalID.
+	malIDErr error
 }
 
 func newFakeMedia() *fakeMedia {
@@ -158,7 +275,7 @@ func newFakeMedia() *fakeMedia {
 }
 
 func (m *fakeMedia) FindByMalID(_ context.Context, _ taxonomy.MediaKind, malID int) (string, error) {
-	return m.malIDs[malID], nil
+	return m.malIDs[malID], m.malIDErr
 }
 
 func (m *fakeMedia) Current(_ context.Context, _ taxonomy.MediaKind, id string) (Values, error) {

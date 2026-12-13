@@ -14,6 +14,8 @@ import (
 // its whole list up front either.
 type syncProgress struct {
 	tracker *progress.Tracker
+	// kind is the source's item kind (progress.KindAniList, ...).
+	kind progress.Kind
 }
 
 // newSyncTracker is a sync's tracker. A title is tried once: a sync that
@@ -29,7 +31,7 @@ var _ catalog.TitleProgress = syncProgress{}
 
 func (p syncProgress) Begin(ctx context.Context, rec *catalog.Record) (context.Context, func(error)) {
 	q := p.tracker.Enqueue(ctx, progress.Data{
-		"type":  string(progress.KindAniList),
+		"type":  string(p.kind),
 		"url":   rec.URL,
 		"id":    rec.Ref.SourceID,
 		"kind":  string(rec.Ref.Kind),

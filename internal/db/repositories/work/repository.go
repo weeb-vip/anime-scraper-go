@@ -2,6 +2,9 @@ package work
 
 import (
 	"context"
+	"errors"
+	"fmt"
+	"strings"
 
 	"github.com/google/uuid"
 	"github.com/weeb-vip/anime-scraper-go/internal/db"
@@ -26,6 +29,10 @@ func (r *WorkRepository) findOne(ctx context.Context, where string, arg any) (*W
 		return nil, err
 	}
 	return &w, nil
+}
+
+func (r *WorkRepository) Delete(ctx context.Context, id string) error {
+	return r.db.DB.WithContext(ctx).Exec(`DELETE FROM "work" WHERE "id" = ?`, id).Error
 }
 
 func (r *WorkRepository) FindByID(ctx context.Context, id string) (*Work, error) {
@@ -101,6 +108,24 @@ func (r *WorkRepository) Upsert(ctx context.Context, in *Work, skipOnUpdate ...s
 	return &out, nil
 }
 
+func (r *WorkRepository) Update(ctx context.Context, in *Work, skip ...string) (*Work, error) {
+	clean := types.Columns(in, types.Defined, "id", "created_at", "updated_at")
+	if in.Authors != nil {
+		clean["authors"] = types.JSONList(types.CleanScrapedList(in.Authors))
+	}
+	if in.TitleSynonyms != nil {
+		clean["title_synonyms"] = types.JSONList(types.CleanScrapedList(in.TitleSynonyms))
+	}
+	for _, col := range skip {
+		delete(clean, col)
+	}
+	var out Work
+	if err := rowsql.UpdateExisting(ctx, r.db.DB, table, clean, &out, in.ID); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
 func (r *WorkRepository) Insert(ctx context.Context, in *Work) (*Work, error) {
 	clean := types.Columns(in, types.Defined, "created_at", "updated_at")
 	clean["id"] = uuid.NewString()
@@ -110,11 +135,42 @@ func (r *WorkRepository) Insert(ctx context.Context, in *Work) (*Work, error) {
 		}
 	}
 	var out Work
-	if err := rowsql.Insert(ctx, r.db.DB, table, clean, &out); err != nil {
+	if err := rowsql.InsertNewSlug(ctx, r.db.DB, table, clean, &out); err != nil {
+		// Only the mal_id index means another work holds it: a slug
+		// collision (after its retry) or anything else is the error.
+		if c, ok := rowsql.UniqueConstraint(err); ok && isMalIDIndex(c) {
+			return nil, fmt.Errorf("%w: %w", ErrMalIDTaken, err)
+		}
 		return nil, err
 	}
 	return &out, nil
 }
+
+func (r *WorkRepository) ClaimMalID(ctx context.Context, id string, malID int) (string, error) {
+	holder, err := r.FindByMalID(ctx, malID)
+	if err != nil || holder != nil {
+		if holder == nil || holder.ID == id {
+			return "", err
+		}
+		return holder.ID, nil
+	}
+	err = r.UpdateColumns(ctx, id, map[string]any{"mal_id": malID})
+	if c, ok := rowsql.UniqueConstraint(err); ok && isMalIDIndex(c) {
+		if holder, ferr := r.FindByMalID(ctx, malID); ferr == nil && holder != nil {
+			return holder.ID, nil
+		}
+	}
+	return "", err
+}
+
+// isMalIDIndex says a unique constraint is work.mal_id's
+// ("IDX_work_mal_id").
+func isMalIDIndex(constraint string) bool {
+	return strings.Contains(constraint, "mal_id")
+}
+
+// ErrMalIDTaken is Insert's error when another work holds the mal_id.
+var ErrMalIDTaken = errors.New("work: mal_id already held by another work")
 
 func (r *WorkRepository) UpdateColumns(ctx context.Context, id string, cols map[string]any) error {
 	if len(cols) == 0 {

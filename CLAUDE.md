@@ -35,6 +35,8 @@ anime-scraper deduplicate
 anime-scraper validate
 anime-scraper migrate up|down                            # new: golang-migrate
 anime-scraper sync anilist --season WINTER_2027 [--kind anime|manga] [--ids 5114,21] [--updated-since 7d] [--limit N] [--dry-run]
+anime-scraper sync mangadex --updated-since 7d [--ids <uuid>,...] [--limit N] [--dry-run]   # crosswalk: MAL id -> MangaUpdates id
+anime-scraper sync mangaupdates [--ids pb8uwds,55099564912] [--limit N] [--dry-run]       # crosswalked works, stalest first
 anime-scraper sync anilist --kind manga --all             # every title, by start date windows (past the 5,000 cap)
 anime-scraper sync anilist --kind anime --from-catalog [--include-matched]   # our mal_ids via idMal_in
 anime-scraper taxonomy load                              # insert missing tags/aliases from tags.yaml
@@ -69,10 +71,28 @@ anime-scraper taxonomy retag                             # re-derive media_tag f
   past 5,000 titles (page 100 of 50); `walk.go` stops there and Warns, and
   the full walk (`--all`) splits start-date windows instead. `scrape.go` is
   `ScrapeMerge`: the MAL handlers' way into the same merger (see Rules).
+  `httpapi/` is the shared REST client (budget, 429/403 pause, 5xx retry,
+  ErrStopRun) used by `mangadex/` and `mangaupdates/`. Both are match-only
+  (`catalog.MatchOnly`): a record matching none of our titles is skipped,
+  never created. MangaUpdates series carry no MAL/AniList ids; `sync
+  mangadex` matches MangaDex manga by their MAL link and links their `mu`
+  link as the work's `mangaupdates` external_id (base36 slug decoded to the
+  decimal id; old numeric ids, ≤6 digits, are retired; 8+ digits are the
+  decimal id), and `sync mangaupdates` syncs those rows. Retired
+  external_id rows (`retired_at`) never feed a merge
+  (`source_record.ForMedia` skips them); the gone-answer breaker counts
+  every gone answer before marking anything. In the merger the row's
+  current value stands for its provenance source only while that source
+  has a live record (MAL exempt); retiring/removing an id clears the
+  source's unlocked provenance. A record whose crossrefs name another
+  title links no third-source id (conflict Warn).
 - `internal/progress/` — per-item events to NATS JetStream
   (`scrape.runs.<run>.items`). The JSON is a contract with scraper-api's
-  `scrape_progress` — change both together. `sync anilist` sends the same
-  events, one item per title (kind `anilist`), through `catalog.TitleProgress`.
+  `scrape_progress` — change both together. `sync anilist`, `sync mangadex`
+  and `sync mangaupdates` send the same events, one item per title (kinds
+  `anilist`, `mangadex`, `mangaupdates`; id `<kind>:<source id>`), through
+  `catalog.TitleProgress`. A match-only source starts a title's item only
+  once it is known to be ours: titles skipped as not ours send no events.
 - `internal/logger/` — the log line format the admin panel parses
   (`[Scraper] - yy-MM-dd HH:mm:ss\tLEVEL [Service] [item:<id>] msg`). A Warn
   logged during a task makes that item "partial".
@@ -98,6 +118,11 @@ anime-scraper taxonomy retag                             # re-derive media_tag f
   Both fetchers must turn error statuses into `fetch.StatusError`: an error
   page read as an empty one loops the whole queue against MAL.
 - Page loads are capped at `FETCH_RPS` per host (default 1/s) across workers.
+- Catalog API clients send the plain `httpapi.UserAgent`, keep their
+  conservative defaults (AniList 25/min, MangaUpdates 30/min, MangaDex
+  60/min) and stop after repeated refusals. MangaDex bans IPs that keep going
+  through 429s. Terms: credit MangaUpdates and MangaDex; MangaDex forbids ads
+  or paid services on sites using its API. Record test fixtures sparingly.
 - Keep log levels as they are: Warn vs Info/Debug changes an item's outcome.
   One deliberate exception: during a MAL scrape, `catalog.Merger` logs
   another source's unreadable stored record at Info, not Warn
@@ -124,7 +149,9 @@ anime-scraper taxonomy retag                             # re-derive media_tag f
 - A title's catalog write is one transaction (`catalog.TxOn`, set as
   `Pipeline.Tx` and `ScrapeMerge.Tx` in `app.go`): the AniList sync's whole
   title (match, created row, external_id, columns, field_provenance, tags,
-  source_record) and each `ScrapeMerge.Merge`/`SetField`. Inside it, write
+  source_record, and for a match-only source its external_id touch), a
+  "gone" answer's count and retirement, a merged id's rekey, and each
+  `ScrapeMerge.Merge`/`SetField`. Inside it, write
   through the `catalog.Repos` handed to the closure, never the outer
   services (they would commit on their own). field_provenance is written in
   one statement per title (`SetProvenances`).

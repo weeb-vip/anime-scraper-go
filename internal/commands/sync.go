@@ -22,6 +22,7 @@ func newSyncCmd() *cobra.Command {
 		Short: "Sync titles from another catalog source into anime and work",
 	}
 	cmd.AddCommand(newSyncAniListCmd())
+	cmd.AddCommand(newSyncMangaDexCmd(), newSyncMangaUpdatesCmd())
 	return cmd
 }
 
@@ -78,7 +79,7 @@ func newSyncAniListCmd() *cobra.Command {
 			a.log.Info(ctx, "Syncing %s from AniList at up to %d requests a minute%s", describeSync(f, opts), client.PerMinute(), mode)
 			sink := progress.NewSink(a.cfg.ProgressConfig.NatsURL, a.cfg.ProgressConfig.Run, a.cfg.ProgressConfig.SubjectPrefix, logger.SinkLog(a.log))
 			tracker := newSyncTracker(a.cfg.ProgressConfig.Run, sink, a.log)
-			syncer.Progress = syncProgress{tracker: tracker}
+			syncer.Progress = syncProgress{tracker: tracker, kind: progress.KindAniList}
 			tracker.RunStarted(strings.Join(os.Args[1:], " "), 1)
 
 			if f.fromCatalog && len(opts.Query.MalIDs) == 0 {

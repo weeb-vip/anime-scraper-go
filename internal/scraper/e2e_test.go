@@ -161,6 +161,7 @@ func newService(t *testing.T) (scraper.ScraperServiceImpl, *memSink, *fixtureFet
 		linkrepo.NewMyanimelistLinkRepository(database),
 		anime_character_anime_link.NewAnimeCharacterAnimeLinkRepository(database),
 		external_id.NewExternalIDRepository(database),
+		anime.TxOn(database),
 	)
 	workService := work.NewWorkService(workrepo.NewWorkRepository(database), work_character_link.NewWorkCharacterLinkRepository(database),
 		linkrepo.NewMyanimelistLinkRepository(database), external_id.NewExternalIDRepository(database))

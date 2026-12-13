@@ -112,6 +112,9 @@ func (m *Merger) PlanValues(ctx context.Context, kind taxonomy.MediaKind, mediaI
 	}{}
 	cands := map[string]Values{}
 	fetched := map[string]time.Time{}
+	// live is every source with a record for the title through a live
+	// external_id (plus the one being merged).
+	live := map[string]bool{cand.Source: true}
 
 	if mediaID != "" {
 		var err error
@@ -133,6 +136,7 @@ func (m *Merger) PlanValues(ctx context.Context, kind taxonomy.MediaKind, mediaI
 			return nil, err
 		}
 		for _, sr := range stored {
+			live[sr.Source] = true
 			if sr.Source == cand.Source {
 				continue // the values being merged replace it
 			}
@@ -188,11 +192,17 @@ func (m *Merger) PlanValues(ctx context.Context, kind taxonomy.MediaKind, mediaI
 		if hasProv && p.source != "" {
 			rowSrc = p.source
 		}
+		// The row's value stands for rowSrc only while rowSrc still has a
+		// live record for the title. A source whose id was retired or
+		// removed is no candidate: otherwise its last value would win on
+		// precedence forever. MAL is exempt: the MAL scraper writes its own
+		// row values (and older titles have no MAL record stored).
+		rowLive := live[rowSrc] || rowSrc == taxonomy.SourceMyAnimeList
 		value := func(src string) (any, bool) {
 			if v, ok := cands[src][f]; ok {
 				return v, true
 			}
-			if src == rowSrc {
+			if src == rowSrc && rowLive {
 				if v, ok := current[f]; ok {
 					return v, true
 				}
@@ -203,7 +213,11 @@ func (m *Merger) PlanValues(ctx context.Context, kind taxonomy.MediaKind, mediaI
 		var winSrc string
 		var winVal any
 		if f == FieldImage {
-			winSrc, winVal = bestImage(cands, rowSrc, current[FieldImage], cand.Source)
+			var cur any
+			if rowLive {
+				cur = current[FieldImage]
+			}
+			winSrc, winVal = bestImage(cands, rowSrc, cur, cand.Source)
 		} else {
 			list := order(kind, f, stale)
 			for _, src := range list {

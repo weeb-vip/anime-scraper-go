@@ -119,6 +119,8 @@ func (t *Tracker) nextID(kind Kind, d Data, u string) string {
 	var base string
 	malID := MalIDFromURL(u)
 	switch {
+	case syncKinds[kind] && d.IDString() != "":
+		base = string(kind) + ":" + d.IDString()
 	case kind == KindSeason:
 		if sy := d.String("seasonYear"); sy != "" {
 			base = "season:" + strings.ToLower(sy)

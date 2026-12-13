@@ -36,6 +36,7 @@ func newAnimeService() animeservice.AnimeServiceImpl {
 		linkrepo.NewMyanimelistLinkRepository(database),
 		anime_character_anime_link.NewAnimeCharacterAnimeLinkRepository(database),
 		external_id.NewExternalIDRepository(database),
+		animeservice.TxOn(database),
 	)
 }
 
