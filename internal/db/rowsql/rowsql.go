@@ -105,6 +105,55 @@ func IsUniqueViolation(err error) bool {
 	return errors.As(err, &pgErr) && pgErr.Code == "23505"
 }
 
+// UniqueConstraint is the constraint (or unique index) a unique violation
+// names, and whether err is one.
+func UniqueConstraint(err error) (string, bool) {
+	var pgErr *pgconn.PgError
+	if errors.As(err, &pgErr) && pgErr.Code == "23505" {
+		return pgErr.ConstraintName, true
+	}
+	return "", false
+}
+
+// IsPrimaryKey says a constraint name is a primary key's: "PK_..." as the
+// migrations (and TypeORM) name them, or postgres's default "..._pkey".
+func IsPrimaryKey(constraint string) bool {
+	return strings.HasPrefix(constraint, "PK_") || strings.HasSuffix(constraint, "_pkey")
+}
+
+// IsURLSlug says a constraint name is a url_slug unique index's
+// ("IDX_anime_url_slug", "IDX_work_url_slug").
+func IsURLSlug(constraint string) bool {
+	return strings.Contains(constraint, "url_slug")
+}
+
+// InsertNewSlug is Insert for a table whose url_slug a trigger fills:
+// two concurrent inserts can pick the same free slug, and the loser's
+// unique violation goes away on a second try (the trigger then sees the
+// winner's slug and picks another). One retry; any other error, or a
+// second slug collision, is returned as is.
+func InsertNewSlug(ctx context.Context, db *gorm.DB, table string, cols map[string]any, out any) error {
+	err := Insert(ctx, db, table, cols, out)
+	if c, ok := UniqueConstraint(err); ok && IsURLSlug(c) {
+		err = Insert(ctx, db, table, cols, out)
+	}
+	return err
+}
+
+// ErrRowGone is an update-only write's error when the row no longer exists
+// (deleted since the caller matched it).
+var ErrRowGone = errors.New("row no longer exists")
+
+// UpdateExisting updates the row where id = ? and fails with ErrRowGone when
+// there is none: it never inserts. out receives the row after.
+func UpdateExisting(ctx context.Context, db *gorm.DB, table string, cols map[string]any, out any, id string) error {
+	n, err := Update(ctx, db, table, cols, true, out, "id = ?", id)
+	if err == nil && n == 0 {
+		err = fmt.Errorf("%s %s: %w", table, id, ErrRowGone)
+	}
+	return err
+}
+
 // NotFound turns gorm's not-found into (false, nil).
 func NotFound(err error) (bool, error) {
 	if errors.Is(err, gorm.ErrRecordNotFound) {

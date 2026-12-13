@@ -24,8 +24,9 @@ const (
 // MalUpsert is what UpsertFromMyAnimeList wrote.
 type MalUpsert struct {
 	Anime *animerepo.Anime
-	// Created: the row did not exist before (inserted, or a deleted row's id
-	// re-inserted because a link still named it).
+	// Created: this call inserted the row (a new one, or a deleted row's id
+	// re-inserted because a link still named it); never true for a row
+	// another worker inserted first.
 	Created   bool
 	MatchedBy string
 	// RepointedFrom is the other live row the MAL link named before it was
@@ -82,6 +83,10 @@ type AnimeServiceImpl interface {
 	Create(ctx context.Context, in *animerepo.Anime) (*animerepo.Anime, error)
 	// UpdateFields sets exactly cols (column name to value) on the anime.
 	UpdateFields(ctx context.Context, id string, cols map[string]any) error
+	// DeleteCreated removes a row the scrape just created (nothing else
+	// refers to it) and, when owner is set, points the MAL links naming it
+	// at owner, the title the MAL id belongs to. One transaction.
+	DeleteCreated(ctx context.Context, id, owner string) error
 	// WithGenresAfter pages through anime that have stored genres, by id:
 	// up to limit rows after afterID ("" for the first page). Only ID,
 	// TitleEn, TitleJp and Genres are filled in.

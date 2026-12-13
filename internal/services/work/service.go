@@ -17,7 +17,9 @@ const (
 
 // WorkUpsert is what UpsertFromMyAnimeList wrote.
 type WorkUpsert struct {
-	Work      *workrepo.Work
+	Work *workrepo.Work
+	// Created: this call inserted the work (never true for one that
+	// existed, even one another worker inserted since the match).
 	Created   bool
 	MatchedBy string
 	// MalIDHeldBy is another work that already holds the MAL id (unique);
@@ -42,6 +44,11 @@ type WorkServiceImpl interface {
 	Create(ctx context.Context, w *workrepo.Work) (*workrepo.Work, error)
 	// UpdateFields sets exactly cols (column name to value) on the work.
 	UpdateFields(ctx context.Context, id string, cols map[string]any) error
+	// Delete removes a work this scrape just created and nothing refers to.
+	Delete(ctx context.Context, id string) error
+	// ClaimMalID gives the work mal_id unless another work holds it
+	// (unique); then heldBy names that work and nothing is written.
+	ClaimMalID(ctx context.Context, id string, malID int) (heldBy string, err error)
 	// LinkCharacter records that a shared character appears in the work.
 	// An empty role is stored as "Unknown".
 	LinkCharacter(ctx context.Context, workID, characterID, characterName, role string) error
