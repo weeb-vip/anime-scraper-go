@@ -28,6 +28,8 @@ type fakeTitle struct {
 	// start is the fuzzy start date (YYYYMMDD, 00 unknown); 0 for none.
 	start     int
 	updatedAt int64
+	// bogus gives the title a type the mapping refuses.
+	bogus bool
 }
 
 func (f fakeTitle) json() string {
@@ -45,8 +47,12 @@ func (f fakeTitle) json() string {
 	if f.idMal != 0 {
 		mal = fmt.Sprint(f.idMal)
 	}
-	return fmt.Sprintf(`{"id":%d,"idMal":%s,"type":"ANIME","title":{"romaji":"T%d"},"coverImage":{},"relations":{"edges":[]},"updatedAt":%d,"startDate":%s}`,
-		f.id, mal, f.id, f.updatedAt, start)
+	typ := "ANIME"
+	if f.bogus {
+		typ = "BOGUS"
+	}
+	return fmt.Sprintf(`{"id":%d,"idMal":%s,"type":"%s","title":{"romaji":"T%d"},"coverImage":{},"relations":{"edges":[]},"updatedAt":%d,"startDate":%s}`,
+		f.id, mal, typ, f.id, f.updatedAt, start)
 }
 
 // fakeAniList answers the discovery queries from titles the way AniList
@@ -56,6 +62,11 @@ type fakeAniList struct {
 	t          *testing.T
 	titles     []fakeTitle
 	maxResults int
+	// quietCap answers hasNextPage: false on the last page AniList serves,
+	// even when there are more.
+	quietCap bool
+	// fail, when set, is the status to answer a request with (0: answer).
+	fail func(req gqlRequest) int
 
 	mu   sync.Mutex
 	seen []gqlRequest
@@ -70,6 +81,13 @@ func (f *fakeAniList) serve() *httptest.Server {
 		f.mu.Unlock()
 		num := func(k string) int { n, _ := req.Variables[k].(float64); return int(n) }
 		pageNo, per := num("page"), num("perPage")
+		if f.fail != nil {
+			if code := f.fail(req); code != 0 {
+				w.WriteHeader(code)
+				_, _ = w.Write([]byte(`{"data":null,"errors":[{"message":"failed","status":` + fmt.Sprint(code) + `}]}`))
+				return
+			}
+		}
 		if pageNo*per > f.maxResults {
 			w.WriteHeader(http.StatusBadRequest)
 			_, _ = w.Write(fixture(f.t, "page_depth_error.json"))
@@ -78,8 +96,14 @@ func (f *fakeAniList) serve() *httptest.Server {
 		var keep func(fakeTitle) bool
 		less := func(a, b fakeTitle) bool { return a.id < b.id }
 		switch {
-		case strings.Contains(req.Query, "startDate_greater: $greater"):
-			gt, lt := num("greater"), num("lesser")
+		case strings.Contains(req.Query, "sort: ID") && strings.Contains(req.Query, "startDate_"):
+			gt, lt := -1, maxFuzzyDate
+			if strings.Contains(req.Query, "startDate_greater: $greater") {
+				gt = num("greater")
+			}
+			if strings.Contains(req.Query, "startDate_lesser: $lesser") {
+				lt = num("lesser")
+			}
 			keep = func(m fakeTitle) bool { return m.start != 0 && m.start > gt && m.start < lt }
 		case strings.Contains(req.Query, "startDate: null"):
 			keep = func(m fakeTitle) bool { return m.start == 0 }
@@ -109,7 +133,11 @@ func (f *fakeAniList) serve() *httptest.Server {
 		for _, m := range match[from:to] {
 			parts = append(parts, m.json())
 		}
-		_, _ = fmt.Fprintf(w, `{"data":{"Page":{"pageInfo":{"hasNextPage":%t},"media":[%s]}}}`, to < len(match), strings.Join(parts, ","))
+		next := to < len(match)
+		if f.quietCap && pageNo*per >= f.maxResults {
+			next = false
+		}
+		_, _ = fmt.Fprintf(w, `{"data":{"Page":{"pageInfo":{"hasNextPage":%t},"media":[%s]}}}`, next, strings.Join(parts, ","))
 	}))
 	f.t.Cleanup(srv.Close)
 	return srv
@@ -129,6 +157,7 @@ func loggedSource(t *testing.T, url string) (*Source, *bytes.Buffer) {
 	c := NewClient(60, logger.New(logger.LevelInfo, &syncWriter{w: &buf}))
 	c.Endpoint = url
 	c.limiter = rate.NewLimiter(rate.Inf, 1)
+	c.ServerBackoff, c.RefusalBackoff = time.Millisecond, time.Millisecond
 	return NewSource(c), &buf
 }
 
@@ -169,6 +198,28 @@ func TestUpdatedSinceStopsAtTheResultCapAndWarns(t *testing.T) {
 	assert.Len(t, fake.requests(), MaxResults/PerPage, "never past page 100")
 	assert.Contains(t, logs.String(), "WARN")
 	assert.Contains(t, logs.String(), "More than 5000 anime titles changed on AniList since 1970-01-01T00:00:00Z, its result cap")
+}
+
+// AniList said hasNextPage: true on page 100 (2026-12-13); a full page 100
+// is the cap even if it ever says false.
+func TestFullLastPageIsTheCapWhateverHasNextPageSays(t *testing.T) {
+	fake := &fakeAniList{t: t, maxResults: MaxResults, quietCap: true}
+	for i := 1; i <= MaxResults+10; i++ {
+		fake.titles = append(fake.titles, fakeTitle{id: i, updatedAt: 1797000000 + int64(i)})
+	}
+	src, logs := loggedSource(t, fake.serve().URL)
+	since := time.Unix(0, 0)
+	got, err := collect(t, src, catalog.DiscoverQuery{Kind: taxonomy.MediaAnime, UpdatedSince: &since})
+	require.NoError(t, err)
+	assert.Len(t, got, MaxResults)
+	assert.Contains(t, logs.String(), "More than 5000 anime titles changed on AniList")
+
+	all, src2, logs2 := fullWalkFake(t)
+	all.quietCap = true
+	got, err = collect(t, src2, catalog.DiscoverQuery{Kind: taxonomy.MediaAnime, All: true})
+	require.NoError(t, err)
+	assert.Len(t, got, len(all.titles)-1, "the capped windows were still split")
+	assert.Contains(t, logs2.String(), "titles starting in 2020 reach its 4-result cap")
 }
 
 func TestUpdatedSinceUnderTheCapDoesNotWarn(t *testing.T) {
@@ -235,8 +286,21 @@ func TestWalkAllSplitsCappedWindows(t *testing.T) {
 
 	reqs := fake.requests()
 	assert.Contains(t, reqs[0].Query, "startDate: null", "titles with no start date first")
-	assert.Equal(t, -1.0, reqs[1].Variables["greater"], "first window starts at 0")
+	assert.NotContains(t, reqs[1].Query, "startDate_greater", "the first window has no lower bound")
+	assert.NotContains(t, reqs[1].Variables, "greater")
 	assert.Equal(t, 19400000.0, reqs[1].Variables["lesser"])
+	last := reqs[len(reqs)-1]
+	assert.NotContains(t, last.Query, "startDate_lesser", "the last window has no upper bound")
+	assert.NotContains(t, last.Variables, "lesser")
+	assert.Equal(t, 20299999.0, last.Variables["greater"])
+	for _, r := range reqs {
+		for _, k := range []string{"greater", "lesser"} {
+			if v, ok := r.Variables[k]; ok {
+				assert.Greater(t, v, 0.0)
+				assert.Less(t, v, float64(maxFuzzyDate))
+			}
+		}
+	}
 	for _, r := range reqs {
 		assert.LessOrEqual(t, r.Variables["page"], 2.0, "never past the cap")
 	}
@@ -270,7 +334,8 @@ func TestWalkAllWarnsWhenNoStartDateIsCapped(t *testing.T) {
 }
 
 // The recorded answers (2026-12-13): startDate: null selects the titles with
-// no start date, and the first window holds the pre-1940 titles.
+// no start date, the first window (no lower bound) holds the pre-1940
+// titles and the last (no upper bound) those after 2029.
 func TestWalkAllRecordedNoStartDateAndFirstWindow(t *testing.T) {
 	var mu sync.Mutex
 	var seen []gqlRequest
@@ -287,7 +352,11 @@ func TestWalkAllRecordedNoStartDateAndFirstWindow(t *testing.T) {
 		case strings.Contains(req.Query, "startDate: null"):
 			_, _ = w.Write(fixture(t, "no_start_date_anime_p1.json"))
 		case req.Variables["lesser"] == 19400000.0:
+			assert.NotContains(t, req.Query, "startDate_greater")
 			_, _ = w.Write(fixture(t, "start_before_1940_anime_p1.json"))
+		case !strings.Contains(req.Query, "startDate_lesser"):
+			assert.Equal(t, 20299999.0, req.Variables["greater"])
+			_, _ = w.Write(fixture(t, "start_after_2029_anime_p1.json"))
 		default:
 			_, _ = w.Write(empty)
 		}
@@ -300,13 +369,15 @@ func TestWalkAllRecordedNoStartDateAndFirstWindow(t *testing.T) {
 	err := src.DiscoverRecords(context.Background(), catalog.DiscoverQuery{Kind: taxonomy.MediaAnime, All: true},
 		func(f catalog.Fetched) error { recs = append(recs, f.Record); return nil })
 	require.NoError(t, err)
-	require.Len(t, recs, 6)
+	require.Len(t, recs, 8)
 	for _, r := range recs[:3] {
 		assert.Nil(t, r.StartDate, r.Ref.SourceID)
 	}
 	assert.Equal(t, "5793", recs[0].Ref.SourceID)
 	assert.Equal(t, &catalog.Date{Year: 1933, Month: 12, Day: 31}, recs[3].StartDate)
 	assert.Equal(t, &catalog.Date{Year: 1929}, recs[4].StartDate)
+	assert.Equal(t, &catalog.Date{Year: 2030}, recs[6].StartDate)
+	assert.Equal(t, &catalog.Date{Year: 2033}, recs[7].StartDate)
 	// null, its page 2, 1940's first window and page 2, then a request for
 	// each year 1940-2029 and one after.
 	assert.Len(t, seen, 2+2+(2029-1940+1)+1)
@@ -404,4 +475,73 @@ func TestStartWindows(t *testing.T) {
 	assert.Equal(t, "in 2020-03", window{20200300, 20200400}.String())
 	assert.Equal(t, "on 2020-03-01", window{20200301, 20200302}.String())
 	assert.Equal(t, "from 0000-00-00 to before 1940-00-00", ws[0].String())
+}
+
+func TestWalkAllWarnsAndGoesOnPastAnUnmappableTitle(t *testing.T) {
+	fake, src, logs := fullWalkFake(t)
+	fake.titles = append(fake.titles, fakeTitle{id: 100, start: 19850413, bogus: true})
+	got, err := collect(t, src, catalog.DiscoverQuery{Kind: taxonomy.MediaAnime, All: true})
+	require.NoError(t, err)
+	assert.Len(t, got, len(fake.titles)-2, "all but the unmappable one and the over-cap day's fifth")
+	assert.Contains(t, got, "18", "titles after it are synced")
+	assert.Contains(t, logs.String(), "Could not map AniList title 100")
+	assert.Equal(t, Problems{Unmapped: []int{100}}, src.Problems())
+	assert.Contains(t, src.Problems().String(), "1 titles could not be mapped (AniList ids [100])")
+}
+
+func TestWalkAllSkipsAWindowWhosePageFails(t *testing.T) {
+	fake, src, logs := fullWalkFake(t)
+	fake.fail = func(req gqlRequest) int {
+		if req.Variables["lesser"] == 19860000.0 {
+			return http.StatusBadGateway // 1985, after every retry
+		}
+		return 0
+	}
+	got, err := collect(t, src, catalog.DiscoverQuery{Kind: taxonomy.MediaAnime, All: true})
+	require.NoError(t, err)
+	assert.Len(t, got, len(fake.titles)-1-3, "1985's three are skipped")
+	assert.Contains(t, got, "19", "the walk went on to the last window")
+	p := src.Problems()
+	require.Len(t, p.Skipped, 1)
+	assert.Contains(t, p.Skipped[0], "anime titles starting in 1985 from page 1 (anilist: HTTP 502 after 5 tries)")
+	assert.Contains(t, logs.String(), "WARN")
+	assert.Contains(t, logs.String(), "Skipped AniList anime titles starting in 1985")
+}
+
+func TestWalkStopsOnRefusals(t *testing.T) {
+	fake, src, _ := fullWalkFake(t)
+	fake.fail = func(req gqlRequest) int {
+		if req.Variables["lesser"] == 19860000.0 {
+			return http.StatusTooManyRequests
+		}
+		return 0
+	}
+	_, err := collect(t, src, catalog.DiscoverQuery{Kind: taxonomy.MediaAnime, All: true})
+	assert.ErrorIs(t, err, catalog.ErrStopRun, "refusals still stop the run")
+	assert.Empty(t, src.Problems().Skipped)
+}
+
+func TestDiscoverByMalIDsSkipsAFailedBatch(t *testing.T) {
+	fake := &fakeAniList{t: t, maxResults: MaxResults, titles: []fakeTitle{{id: 1, idMal: 7}, {id: 2, idMal: 60}, {id: 3, idMal: 60, bogus: true}}}
+	fake.fail = func(req gqlRequest) int {
+		if req.Variables["malIDs"].([]any)[0] == 1.0 {
+			return http.StatusBadRequest
+		}
+		return 0
+	}
+	src, logs := loggedSource(t, fake.serve().URL)
+	var mal []int
+	for i := 1; i <= 60; i++ {
+		mal = append(mal, i)
+	}
+	got, err := collect(t, src, catalog.DiscoverQuery{Kind: taxonomy.MediaAnime, MalIDs: mal})
+	require.NoError(t, err)
+	assert.Equal(t, []string{"2"}, got)
+	assert.Equal(t, Problems{Unmapped: []int{3}, Skipped: []string{"anime for MAL ids 1-50 from page 1 (anilist: HTTP 400: failed)"}}, src.Problems())
+	assert.Contains(t, logs.String(), "9 of 60 MAL anime ids have no AniList title", "the failed batch is not reported missing")
+
+	// A later discovery starts with no problems.
+	_, err = collect(t, src, catalog.DiscoverQuery{Kind: taxonomy.MediaAnime, MalIDs: []int{60}})
+	require.NoError(t, err)
+	assert.Equal(t, Problems{Unmapped: []int{3}}, src.Problems())
 }

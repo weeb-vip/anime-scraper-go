@@ -59,13 +59,26 @@ const queryUpdated = `query ($type: MediaType, $page: Int, $perPage: Int) {
 
 // queryStartDates is one window of the full walk: titles whose fuzzy start
 // date (YYYYMMDD, 0 for an unknown month or day) is strictly between
-// $greater and $lesser, in id order so the pages are stable.
-const queryStartDates = `query ($type: MediaType, $greater: FuzzyDateInt, $lesser: FuzzyDateInt, $page: Int, $perPage: Int) {
+// $greater and $lesser, in id order so the pages are stable. The first
+// window has no lower bound and the last no upper one: the filter is left
+// out rather than sent as an out-of-range date.
+func queryStartDates(greater, lesser bool) string {
+	params, filters := "", ""
+	if greater {
+		params += ", $greater: FuzzyDateInt"
+		filters += ", startDate_greater: $greater"
+	}
+	if lesser {
+		params += ", $lesser: FuzzyDateInt"
+		filters += ", startDate_lesser: $lesser"
+	}
+	return `query ($type: MediaType` + params + `, $page: Int, $perPage: Int) {
   Page(page: $page, perPage: $perPage) {
     pageInfo { hasNextPage }
-    media(type: $type, startDate_greater: $greater, startDate_lesser: $lesser, sort: ID) { ...media }
+    media(type: $type` + filters + `, sort: ID) { ...media }
   }
 }` + mediaFields
+}
 
 // queryNoStartDate is the titles with no start date at all. AniList filters
 // on an explicit startDate: null (as a literal or a null variable; checked

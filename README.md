@@ -109,7 +109,9 @@ panel's run page follows it title by title.
 
 AniList answers no query past 5,000 titles: page 100 of 50 is the last one
 (page 101 is a 400, "Page depth exceeds maximum allowed for API requests
-(5000 entries)"), and `pageInfo.total` reads 5000 for any large set. So:
+(5000 entries)"), and `pageInfo.total` reads 5000 for any large set. A walk
+never asks past page 100, and treats a full page 100 as the cap whatever
+`hasNextPage` says. So:
 
 - `--updated-since` and `--season` stop at 5,000 and log a Warn saying the
   rest were not synced. A weekly `--updated-since 8d` stays far below it; an
@@ -117,8 +119,9 @@ AniList answers no query past 5,000 titles: page 100 of 50 is the last one
   recently updated titles. Use `--all` for that.
 - `--all` walks every title of `--kind`: first those with no start date (a
   `startDate: null` query; fewer than 4,950 of each kind), then by start
-  date, one window per year from 1940 (one window before, one after the next
-  few years), in id order. A window that reaches the cap is walked again as
+  date, one window per year from 1940 (one window before, with no lower
+  bound, and one after the next few years, with no upper bound), in id
+  order. A window that reaches the cap is walked again as
   its months, a month as its days (each with its "unknown month/day" dates,
   which AniList stores as `YYYY0000`/`YYYYMM00`); titles already synced in
   the run are skipped. Only a single date with more than 5,000 titles would
@@ -127,6 +130,14 @@ AniList answers no query past 5,000 titles: page 100 of 50 is the last one
   AniList's `idMal_in`, 50 a request: by default only titles not yet matched
   to AniList, with `--include-matched` all of them. It reaches titles
   whatever their dates, and logs how many MAL ids AniList has no title for.
+
+A title AniList returns that cannot be mapped is logged (Warn, with its
+AniList id) and passed over. In `--all` and `--from-catalog`, a page whose
+query still fails after the client's retries skips the rest of its window or
+batch (Warn) and the walk goes on; refusals (429/403) still stop the run as
+before. Either way the run ends with a Warn listing what was left out and
+exits non-zero; rerunning the same sync picks it up (unchanged titles are
+skipped).
 
 ### MAL scrapes and the catalog
 

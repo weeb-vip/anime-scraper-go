@@ -61,10 +61,6 @@ func newSyncAniListCmd() *cobra.Command {
 				if err != nil {
 					return fmt.Errorf("listing our MAL ids: %w", err)
 				}
-				if len(ids) == 0 {
-					a.log.Info(ctx, "No %s of ours to look up on AniList", opts.Query.Kind)
-					return nil
-				}
 				opts.Query.MalIDs = ids
 			}
 
@@ -85,8 +81,19 @@ func newSyncAniListCmd() *cobra.Command {
 			syncer.Progress = syncProgress{tracker: tracker}
 			tracker.RunStarted(strings.Join(os.Args[1:], " "), 1)
 
+			if f.fromCatalog && len(opts.Query.MalIDs) == 0 {
+				a.log.Info(ctx, "No %s of ours to look up on AniList", opts.Query.Kind)
+				tracker.RunSummary()
+				sink.Flush()
+				return nil
+			}
 			sum, err := syncer.Run(ctx, opts)
 			a.log.Info(ctx, "AniList sync finished: %s", sum)
+			if p := src.Problems(); !p.Empty() {
+				// Left out, not failed titles: rerun the same sync for them.
+				a.log.Warn(ctx, "AniList sync left titles out: %s", p)
+				exitCode = 1
+			}
 			tracker.RunSummary()
 			sink.Flush()
 			if err != nil {
@@ -209,7 +216,7 @@ func describeSync(f syncFlags, opts catalog.SyncOptions) string {
 		what += " updated since " + opts.Query.UpdatedSince.UTC().Format(time.RFC3339)
 	case opts.Query.All:
 		what = "every " + what + " (by start date)"
-	case len(opts.Query.MalIDs) > 0:
+	case f.fromCatalog:
 		which := "not yet matched to AniList"
 		if f.includeMatched {
 			which = "matched or not"

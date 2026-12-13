@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"strings"
 	"time"
 
 	"github.com/weeb-vip/anime-scraper-go/internal/catalog"
@@ -16,8 +17,58 @@ import (
 // updated-since walk met an older title.
 var errDone = errors.New("anilist: walk done")
 
+// Problems is what a discovery left out without stopping: titles AniList
+// returned that could not be mapped, and the windows or batches whose
+// remaining pages were skipped because a query failed (after the client's
+// retries). Rerunning the same sync picks them up again.
+type Problems struct {
+	Unmapped []int
+	Skipped  []string
+}
+
+func (p Problems) Empty() bool { return len(p.Unmapped) == 0 && len(p.Skipped) == 0 }
+
+func (p Problems) String() string {
+	var parts []string
+	if len(p.Unmapped) > 0 {
+		parts = append(parts, fmt.Sprintf("%d titles could not be mapped (AniList ids %v)", len(p.Unmapped), p.Unmapped))
+	}
+	if len(p.Skipped) > 0 {
+		parts = append(parts, fmt.Sprintf("%d windows or batches skipped: %s", len(p.Skipped), strings.Join(p.Skipped, "; ")))
+	}
+	return strings.Join(parts, "; ")
+}
+
+// Problems is what the last DiscoverRecords left out.
+func (s *Source) Problems() Problems { return s.problems }
+
+// pageError is a page of a walk that could not be fetched or read.
+type pageError struct {
+	page int
+	err  error
+}
+
+func (e *pageError) Error() string { return e.err.Error() }
+func (e *pageError) Unwrap() error { return e.err }
+
+// skipped records err as a skipped window or batch and returns nil, when
+// err is a failed page; anything else (a refusal that stops the run, the
+// context ending, the sync's own errors) is returned to stop the walk.
+func (s *Source) skipped(ctx context.Context, what string, err error) error {
+	var pe *pageError
+	if !errors.As(err, &pe) || errors.Is(err, catalog.ErrStopRun) || ctx.Err() != nil {
+		return err
+	}
+	msg := fmt.Sprintf("%s from page %d (%s)", what, pe.page, pe.err)
+	s.Client.Log.Warn(ctx, "Skipped AniList %s", msg)
+	s.problems.Skipped = append(s.problems.Skipped, msg)
+	return nil
+}
+
 // emitter hands a walk's Media to the sync, once each.
 type emitter struct {
+	ctx   context.Context
+	src   *Source
 	fn    func(catalog.Fetched) error
 	limit int
 	seen  int
@@ -46,7 +97,9 @@ func (e *emitter) emit(raw json.RawMessage) error {
 	}
 	f, err := fetched(raw)
 	if err != nil {
-		return err
+		e.src.Client.Log.Warn(e.ctx, "Could not map AniList title %d: %s", head.ID, err)
+		e.src.problems.Unmapped = append(e.src.problems.Unmapped, head.ID)
+		return nil
 	}
 	if err := e.fn(f); err != nil {
 		return err
@@ -74,8 +127,9 @@ func (s *Source) now() time.Time {
 
 // walk pages through query from page 1, handing each Media to emit, until
 // AniList says there is no next page. It never asks past the result cap:
-// capped reports that it stopped there with more titles to come, which is
-// never the end of the query.
+// capped reports that it stopped there with more titles to come (a next
+// page, or a full last page, whatever hasNextPage says), which is never the
+// end of the query. A page that fails is a *pageError.
 func (s *Source) walk(ctx context.Context, query string, vars map[string]any, emit func(json.RawMessage) error) (capped bool, err error) {
 	per := s.perPage()
 	lastPage := max(s.maxResults()/per, 1)
@@ -84,22 +138,22 @@ func (s *Source) walk(ctx context.Context, query string, vars map[string]any, em
 		v["page"], v["perPage"] = pageNo, per
 		data, err := s.Client.Query(ctx, query, v)
 		if err != nil {
-			return false, err
+			return false, &pageError{page: pageNo, err: err}
 		}
 		var p page
 		if err := json.Unmarshal(data, &p); err != nil {
-			return false, err
+			return false, &pageError{page: pageNo, err: fmt.Errorf("anilist: decoding page: %w", err)}
 		}
 		for _, raw := range p.Page.Media {
 			if err := emit(raw); err != nil {
 				return false, err
 			}
 		}
+		if pageNo >= lastPage && (p.Page.PageInfo.HasNextPage || len(p.Page.Media) >= per) {
+			return true, nil
+		}
 		if !p.Page.PageInfo.HasNextPage || len(p.Page.Media) == 0 {
 			return false, nil
-		}
-		if pageNo >= lastPage {
-			return true, nil
 		}
 	}
 }
@@ -111,12 +165,13 @@ func (s *Source) walk(ctx context.Context, query string, vars map[string]any, em
 // reaches the cap is walked again as smaller windows (a year as its months,
 // a month as its days); only a single date past the cap is left short, with
 // a Warn. Titles already handed over are skipped, so a split window's first
-// 5,000 are not synced twice.
+// 5,000 are not synced twice. A failed page skips the rest of its window
+// (see Problems), not the walk.
 func (s *Source) walkAll(ctx context.Context, kind taxonomy.MediaKind, em *emitter) error {
 	em.done = map[int]bool{}
 	capped, err := s.walk(ctx, queryNoStartDate, map[string]any{"type": MediaType(kind)}, em.emit)
 	if err != nil {
-		return err
+		return s.skipped(ctx, fmt.Sprintf("%s titles with no start date", kind), err)
 	}
 	if capped {
 		s.Client.Log.Warn(ctx, "AniList has more than %d %s titles with no start date, its result cap: the rest were not synced", s.maxResults(), kind)
@@ -131,10 +186,20 @@ func (s *Source) walkAll(ctx context.Context, kind taxonomy.MediaKind, em *emitt
 }
 
 func (s *Source) walkWindow(ctx context.Context, kind taxonomy.MediaKind, w window, em *emitter) error {
-	vars := map[string]any{"type": MediaType(kind), "greater": w.lo - 1, "lesser": w.hi}
-	capped, err := s.walk(ctx, queryStartDates, vars, em.emit)
-	if err != nil || !capped {
-		return err
+	vars := map[string]any{"type": MediaType(kind)}
+	greater, lesser := w.lo > 0, w.hi < maxFuzzyDate
+	if greater {
+		vars["greater"] = w.lo - 1
+	}
+	if lesser {
+		vars["lesser"] = w.hi
+	}
+	capped, err := s.walk(ctx, queryStartDates(greater, lesser), vars, em.emit)
+	if err != nil {
+		return s.skipped(ctx, fmt.Sprintf("%s titles starting %s", kind, w), err)
+	}
+	if !capped {
+		return nil
 	}
 	parts := w.split()
 	if len(parts) == 0 {
@@ -170,7 +235,14 @@ func (s *Source) walkMalIDs(ctx context.Context, kind taxonomy.MediaKind, malIDs
 		batch := malIDs[start:min(start+PerPage, len(malIDs))]
 		capped, err := s.walk(ctx, queryByMalIDs, map[string]any{"type": MediaType(kind), "malIDs": batch}, note)
 		if err != nil {
-			return err
+			if err := s.skipped(ctx, fmt.Sprintf("%s for MAL ids %d-%d", kind, batch[0], batch[len(batch)-1]), err); err != nil {
+				return err
+			}
+			// Not reported as missing: they were never asked about.
+			for _, id := range batch {
+				found[id] = true
+			}
+			continue
 		}
 		if capped {
 			s.Client.Log.Warn(ctx, "AniList has more than %d %s titles for %d MAL ids, its result cap: the rest were not synced", s.maxResults(), kind, len(batch))
@@ -194,7 +266,8 @@ func (s *Source) walkMalIDs(ctx context.Context, kind taxonomy.MediaKind, malIDs
 // YYYYMMDD with 00 for an unknown month or day, so 20270000 (2027, month
 // unknown) sorts before 20270101 and falls in 2027's window. Its filters
 // are strict (startDate_greater: 20090405 leaves out a title that started
-// 2009-04-05; checked 2026-12-13), hence greater = lo-1, lesser = hi.
+// 2009-04-05; checked 2026-12-13), hence greater = lo-1, lesser = hi. A
+// window from 0 has no lower filter and one to maxFuzzyDate no upper one.
 type window struct{ lo, hi int }
 
 // maxFuzzyDate is one past 9999-99-99.

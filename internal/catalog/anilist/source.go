@@ -34,6 +34,8 @@ type Source struct {
 	MaxResults int
 	// Now is the clock the full walk's last year comes from.
 	Now func() time.Time
+
+	problems Problems
 }
 
 func NewSource(c *Client) *Source {
@@ -163,7 +165,8 @@ func (s *Source) Discover(ctx context.Context, q catalog.DiscoverQuery) ([]catal
 // synced; the full walk splits the window instead.
 func (s *Source) DiscoverRecords(ctx context.Context, q catalog.DiscoverQuery, fn func(catalog.Fetched) error) error {
 	vars := map[string]any{"type": MediaType(q.Kind)}
-	em := &emitter{fn: fn, limit: q.Limit}
+	s.problems = Problems{}
+	em := &emitter{ctx: ctx, src: s, fn: fn, limit: q.Limit}
 	var err error
 	switch {
 	case q.All:
