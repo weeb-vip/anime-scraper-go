@@ -81,14 +81,20 @@ func (s *Source) FetchPayload(ctx context.Context, ref catalog.Ref) (catalog.Fet
 	if err != nil {
 		return catalog.Fetched{}, err
 	}
-	if rec.Ref.SourceID != id {
-		return catalog.Fetched{}, fmt.Errorf("mangaupdates: asked for series %s, got %s", id, rec.Ref.SourceID)
-	}
 	payload, err := Payload(raw)
 	if err != nil {
 		return catalog.Fetched{}, err
 	}
-	return catalog.Fetched{Record: rec, Payload: payload}, nil
+	f := catalog.Fetched{Record: rec, Payload: payload}
+	if rec.Ref.SourceID != id {
+		// MangaUpdates merged the series into another and answers with
+		// that one: the sync moves the crosswalk row to it.
+		return catalog.Fetched{}, &catalog.MovedError{
+			From:    catalog.Ref{Kind: taxonomy.MediaWork, Source: taxonomy.SourceMangaUpdate, SourceID: id},
+			Fetched: f,
+		}
+	}
+	return f, nil
 }
 
 // Discover lists the crosswalked series (q.Limit caps them). MangaUpdates

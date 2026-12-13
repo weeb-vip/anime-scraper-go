@@ -103,10 +103,16 @@ func (s *Source) FetchPayload(ctx context.Context, ref catalog.Ref) (catalog.Fet
 	if err := json.Unmarshal(body, &entity); err != nil {
 		return catalog.Fetched{}, fmt.Errorf("mangadex: decoding manga: %w", err)
 	}
-	return fetched(entity.Data)
+	return s.fetched(ctx, entity.Data)
 }
 
-func fetched(raw json.RawMessage) (catalog.Fetched, error) {
+// fetched maps one manga object. A refused old numeric MangaUpdates link is
+// noted at Debug (the manga gets no MangaUpdates crosswalk).
+func (s *Source) fetched(ctx context.Context, raw json.RawMessage) (catalog.Fetched, error) {
+	if old := oldMU(raw); old != "" && s.Client != nil && s.Client.Log != nil {
+		_, id := updatedAt(raw)
+		s.Client.Log.Debug(ctx, "MangaDex %s links MangaUpdates by an old numeric id (%s); no crosswalk", id, old)
+	}
 	rec, err := MapManga(raw)
 	if err != nil {
 		return catalog.Fetched{}, err
@@ -160,7 +166,7 @@ func (s *Source) FetchBatch(ctx context.Context, kind taxonomy.MediaKind, ids []
 			return out, err
 		}
 		for _, raw := range c.Data {
-			f, err := fetched(raw)
+			f, err := s.fetched(ctx, raw)
 			if err != nil {
 				// One manga that does not map fails alone.
 				_, id := updatedAt(raw)
@@ -239,7 +245,7 @@ func (s *Source) DiscoverRecords(ctx context.Context, q catalog.DiscoverQuery, f
 			if handed[id] {
 				continue
 			}
-			f, err := fetched(raw)
+			f, err := s.fetched(ctx, raw)
 			if err != nil {
 				f = catalog.Fetched{
 					Record: &catalog.Record{
@@ -272,4 +278,17 @@ func (s *Source) DiscoverRecords(ctx context.Context, q catalog.DiscoverQuery, f
 			return fmt.Errorf("mangadex: more than %d manga updated at %s; cannot page further", s.window(), since.Format(time.RFC3339))
 		}
 	}
+}
+
+// oldMU is the manga's refused old numeric "mu" link, or "".
+func oldMU(raw json.RawMessage) string {
+	var m struct {
+		Attributes struct {
+			Links json.RawMessage `json:"links"`
+		} `json:"attributes"`
+	}
+	if json.Unmarshal(raw, &m) != nil {
+		return ""
+	}
+	return ParseLinks(m.Attributes.Links).OldMU
 }

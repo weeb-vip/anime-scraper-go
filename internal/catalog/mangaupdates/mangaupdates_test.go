@@ -160,7 +160,8 @@ func TestSourceFetchAndDiscover(t *testing.T) {
 		paths = append(paths, r.URL.Path)
 		assert.Equal(t, httpapi.UserAgent, r.Header.Get("User-Agent"))
 		switch r.URL.Path {
-		case "/v1/series/55099564912":
+		case "/v1/series/55099564912", "/v1/series/11111111111":
+			// 11111111111 was merged into 55099564912.
 			_, _ = w.Write(fixture(t, "series_55099564912.json"))
 		case "/v1/series/42424242424":
 			// A 404 that is not MangaUpdates' answer (a proxy's page).
@@ -187,6 +188,15 @@ func TestSourceFetchAndDiscover(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, "55099564912", f.Record.Ref.SourceID)
 	assert.NotContains(t, string(f.Payload), `"rank"`)
+
+	// A merged series answers as the series it was merged into.
+	_, err = src.FetchPayload(context.Background(), catalog.Ref{Kind: taxonomy.MediaWork, SourceID: "11111111111"})
+	var moved *catalog.MovedError
+	require.ErrorAs(t, err, &moved)
+	assert.Equal(t, "11111111111", moved.From.SourceID)
+	assert.Equal(t, "55099564912", moved.Fetched.Record.Ref.SourceID)
+	assert.NotEmpty(t, moved.Fetched.Payload)
+	paths = paths[:len(paths)-1]
 
 	// A 404 is the source saying the series is gone.
 	_, err = src.Fetch(context.Background(), catalog.Ref{Kind: taxonomy.MediaWork, SourceID: "19001585632"})

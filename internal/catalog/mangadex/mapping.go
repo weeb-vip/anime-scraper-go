@@ -94,17 +94,30 @@ var statuses = map[string]string{
 // Links are the ids a manga names in other sources.
 type Links struct {
 	MAL int
-	// MangaUpdates is the decimal series id ("" when absent or not a slug).
+	// MangaUpdates is the decimal series id ("" when absent, not a slug, or
+	// refused: see OldMU).
 	MangaUpdates string
-	AniList      int
+	// OldMU is a "mu" value that is an old numeric MangaUpdates id (all
+	// digits, six or fewer), refused rather than read as a slug.
+	OldMU   string
+	AniList int
 }
 
 // ParseLinks reads attributes.links.
 func ParseLinks(raw json.RawMessage) Links {
 	var out Links
-	var m map[string]string
-	if len(raw) == 0 || json.Unmarshal(raw, &m) != nil {
+	var rawMap map[string]json.RawMessage
+	if len(raw) == 0 || json.Unmarshal(raw, &rawMap) != nil {
 		return out // null, [] or something else: no links
+	}
+	// Each link on its own: one that is not a string (null, a number) is
+	// skipped, not a reason to drop the others.
+	m := map[string]string{}
+	for k, v := range rawMap {
+		var s string
+		if json.Unmarshal(v, &s) == nil {
+			m[k] = s
+		}
 	}
 	if n, err := strconv.Atoi(strings.TrimSpace(m["mal"])); err == nil && n > 0 {
 		out.MAL = n
@@ -113,9 +126,13 @@ func ParseLinks(raw json.RawMessage) Links {
 		out.AniList = n
 	}
 	if mu := strings.TrimSpace(m["mu"]); mu != "" {
-		// MangaDex's "mu" is always the website's base36 slug, digits or
-		// not: never read as a decimal or a legacy numeric id.
-		if id, err := mangaupdates.ParseSlug(mu); err == nil {
+		// MangaDex's "mu" is the website's base36 slug. Old entries still
+		// hold the retired numeric ids (all digits, up to six): those name
+		// no series any more and are refused, not decoded as slugs (a
+		// seven-character slug can be all digits too, and is read as one).
+		if isOldNumericID(mu) {
+			out.OldMU = mu
+		} else if id, err := mangaupdates.ParseSlug(mu); err == nil {
 			out.MangaUpdates = id
 		}
 	}
@@ -222,4 +239,16 @@ func sortedKeys(m map[string]string) []string {
 	}
 	sort.Strings(keys)
 	return keys
+}
+
+func isOldNumericID(s string) bool {
+	if len(s) == 0 || len(s) > 6 {
+		return false
+	}
+	for _, r := range s {
+		if r < '0' || r > '9' {
+			return false
+		}
+	}
+	return true
 }

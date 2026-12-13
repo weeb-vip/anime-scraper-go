@@ -86,10 +86,15 @@ func TestParseLinks(t *testing.T) {
 	assert.Equal(t, Links{}, ParseLinks(nil))
 	assert.Equal(t, Links{MAL: 2, AniList: 30002, MangaUpdates: "51239621230"},
 		ParseLinks(json.RawMessage(`{"mal":"2","al":"30002","mu":"njeqwry"}`)))
-	// "mu" is always a base36 slug, even when it is all digits: "1234567"
-	// is 1234567 in base36, not a decimal id nor a legacy one.
-	assert.Equal(t, Links{MAL: 2, MangaUpdates: "2"}, ParseLinks(json.RawMessage(`{"mal":"2","mu":"2"}`)))
+	// Old numeric MangaUpdates ids (all digits, up to six) are refused, not
+	// decoded as slugs; a seven-character slug is read as base36, digits or
+	// not.
+	assert.Equal(t, Links{MAL: 2, OldMU: "33"}, ParseLinks(json.RawMessage(`{"mal":"2","mu":"33"}`)))
+	assert.Equal(t, Links{OldMU: "153598"}, ParseLinks(json.RawMessage(`{"mu":"153598"}`)))
 	assert.Equal(t, Links{MangaUpdates: "2302946863"}, ParseLinks(json.RawMessage(`{"mu":"1234567"}`)))
+	// Each link on its own: a null (or a number) does not drop the others.
+	assert.Equal(t, Links{MAL: 13, MangaUpdates: "55099564912"}, ParseLinks(json.RawMessage(`{"mal":"13","mu":"pb8uwds","raw":null}`)))
+	assert.Equal(t, Links{MangaUpdates: "55099564912"}, ParseLinks(json.RawMessage(`{"mal":13,"mu":"pb8uwds"}`)))
 	assert.Equal(t, Links{MangaUpdates: "55099564912"}, ParseLinks(json.RawMessage(`{"mu":"pb8uwds"}`)))
 	assert.Equal(t, Links{}, ParseLinks(json.RawMessage(`{"mal":"x","mu":"!"}`)))
 }

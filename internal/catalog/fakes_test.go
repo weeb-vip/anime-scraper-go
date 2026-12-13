@@ -69,7 +69,7 @@ func (d *fakeData) LinkExternalID(_ context.Context, e *external_id.ExternalID) 
 func (d *fakeData) SourceIDs(_ context.Context, kind, source string, limit int) ([]string, error) {
 	var rows []external_id.ExternalID
 	for _, e := range d.ids {
-		if e.MediaKind == kind && e.Source == source {
+		if e.MediaKind == kind && e.Source == source && e.RetiredAt == nil && !d.deleted[e.MediaID] {
 			rows = append(rows, e)
 		}
 	}
@@ -96,7 +96,7 @@ func (d *fakeData) SourceIDs(_ context.Context, kind, source string, limit int) 
 }
 
 // TouchExternalID stamps checked_at from a clock that only moves forward.
-func (d *fakeData) TouchExternalID(_ context.Context, kind, source, sourceID string) error {
+func (d *fakeData) TouchExternalID(_ context.Context, kind, source, sourceID string, fetched bool) error {
 	k := key(kind, source, sourceID)
 	e, ok := d.ids[k]
 	if !ok {
@@ -105,9 +105,48 @@ func (d *fakeData) TouchExternalID(_ context.Context, kind, source, sourceID str
 	d.clock++
 	at := time.Unix(d.clock, 0)
 	e.CheckedAt = &at
+	if fetched {
+		e.GoneCount, e.GoneAt = 0, nil
+	}
 	d.ids[k] = e
 	d.touched = append(d.touched, sourceID)
 	return nil
+}
+
+func (d *fakeData) MarkExternalIDGone(_ context.Context, kind, source, sourceID string) (int, error) {
+	k := key(kind, source, sourceID)
+	e, ok := d.ids[k]
+	if !ok {
+		return 0, nil
+	}
+	d.clock++
+	at := time.Unix(d.clock, 0)
+	e.GoneCount++
+	e.GoneAt, e.CheckedAt = &at, &at
+	d.ids[k] = e
+	return e.GoneCount, nil
+}
+
+func (d *fakeData) SoftRetireExternalID(_ context.Context, kind, source, sourceID string) error {
+	k := key(kind, source, sourceID)
+	if e, ok := d.ids[k]; ok && e.RetiredAt == nil {
+		at := time.Unix(d.clock, 0)
+		e.RetiredAt = &at
+		d.ids[k] = e
+	}
+	return nil
+}
+
+func (d *fakeData) RekeyExternalID(_ context.Context, kind, source, from, to string) (bool, error) {
+	fk, tk := key(kind, source, from), key(kind, source, to)
+	e, ok := d.ids[fk]
+	if _, taken := d.ids[tk]; !ok || taken {
+		return false, nil
+	}
+	delete(d.ids, fk)
+	e.SourceID, e.GoneCount, e.GoneAt = to, 0, nil
+	d.ids[tk] = e
+	return true, nil
 }
 
 func (d *fakeData) RetireExternalID(_ context.Context, kind, source, sourceID string) (bool, error) {

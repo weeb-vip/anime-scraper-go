@@ -186,14 +186,20 @@ and `--max-read N` stops after reading N records, ours or not.
 `mangaupdates` external id, least recently tried first (`--limit N` takes the
 N least recently tried). Every try is recorded in `external_id.checked_at`,
 whether the series was stored, unchanged or could not be fetched, so
-`--limit` walks on through the crosswalk run after run. A series
-MangaUpdates answers 404 for, with an empty body (its answer for a missing
-series, observed 2026-12-13: 404, `text/html`, no content), is retired: its `external_id` row is removed (logged at Info with the work and
-series ids). A 404 with any body (an HTML error page from another host or a CDN, a
-JSON error) is a failed try, not a retirement. Five
-retirements in a row, or more than a tenth of at least 20 tries, stop the
-run instead: a source that suddenly says everything is gone is more likely
-broken. `--ids` takes series ids (`55099564912`), URL slugs
+`--limit` walks on through the crosswalk run after run. Rows whose work was deleted, and retired
+rows, are not synced. A fetch that fails counts as a failed title (the run
+exits non-zero). A series MangaUpdates answers 404 for with an empty body
+(its answer for a missing series, observed 2026-12-13: 404, `text/html`, no
+content) is not dropped at once: the answer is counted (`gone_count`) and
+only a second one in a row retires the row; a successful fetch in between
+resets the count. Retiring is soft (`retired_at`): the row stays as a
+marker, so `sync mangadex` never links that id again. A 404 with any body
+(an HTML error page from another host or a CDN, a JSON error) is a failed
+try. The run stops instead of retiring a fifth series in a row, or of
+taking retirements past a tenth of at least 20 tries: a source that
+suddenly says everything is gone is more likely broken. A series
+MangaUpdates merged into another answers as that one: the crosswalk row
+moves to the new id (Info), unless a row for that id exists already. `--ids` takes series ids (`55099564912`), URL slugs
 (`pb8uwds`) or series URLs; MangaUpdates' old numeric ids are retired and
 refused. There is no `--updated-since`: the API has no "changed since"
 listing for series. `--per-minute` defaults to 30 (at most 60).
@@ -207,16 +213,19 @@ How the crosswalk works, and what each source contributes:
   A manga that does not map fails alone (Warn, counted failed) and the walk
   carries on; MangaDex's `[]` for an empty localised string is read as
   empty.
-- MangaDex `attributes.links` gives `mal` and `mu`. The `mu` value is always
-  the website's base36 slug (`pb8uwds`), decoded to the decimal series id
-  the API takes; it is never read as a decimal or old numeric id. MangaDex's `al` link is not
+- MangaDex `attributes.links` gives `mal` and `mu` (each read on its own; a
+  value that is not a string is skipped). The `mu` value is the website's
+  base36 slug (`pb8uwds`), decoded to the decimal series id the API takes.
+  Old entries still hold retired numeric ids (all digits, up to six): those
+  are refused (Debug), never decoded as slugs, and give no crosswalk. MangaDex's `al` link is not
   used: AniList ids come from AniList's own `idMal`.
 - A crossref into a third source (not MAL) that matches nothing yet is linked
   to the title the record matched (`external_id.matched_by = 'crossref'`);
   existing rows are never repointed and disagreements are logged as
   conflicts. A work has at most one id per third source: when the MangaDex
   manga that gave a work its MangaUpdates id now names another (its link
-  was edited), the new id replaces the old (Info); when a different MangaDex
+  was edited) and no other stored record of the work still names the old
+  one, the new id replaces the old (Info); when a different MangaDex
   manga names a different id for that work, it is a conflict (Warn) and the
   work keeps its id.
 - MangaUpdates' status line ("27 Volumes (Complete)") gives the status

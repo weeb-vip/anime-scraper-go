@@ -88,72 +88,142 @@ func TestListedSyncRotatesUnchangedSeries(t *testing.T) {
 	assert.Equal(t, []string{"1", "2", "3", "1", "2", "3"}, src.asked)
 }
 
-// A series that cannot be fetched moves to the back too; one MangaUpdates
-// no longer has is retired (its crosswalk row removed, at Info).
-func TestListedSyncRecordsFailuresAndRetiresGoneSeries(t *testing.T) {
-	var logs bytes.Buffer
-	s, src, d := newListed(t, logger.New(logger.LevelInfo, &logs), "1", "2", "3")
+// A series that cannot be fetched moves to the back too, and counts as a
+// failed title (the run exits non-zero).
+func TestListedSyncRecordsFailures(t *testing.T) {
+	s, src, d := newListed(t, quietLog(), "1", "2", "3")
 	src.fail["1"] = errors.New("mangaupdates: mapping: no title")
-	src.fail["2"] = fmt.Errorf("mangaupdates: series 2: %w", ErrGone)
 
 	opts := SyncOptions{Query: DiscoverQuery{Kind: taxonomy.MediaWork}}
-	_, err := s.Run(context.Background(), opts)
+	sum, err := s.Run(context.Background(), opts)
 	require.NoError(t, err)
-
+	assert.Equal(t, 1, sum.Failed, "a fetch that failed is a failed title")
 	_, kept := d.ids[key("work", "mangaupdates", "1")]
 	assert.True(t, kept, "a failed fetch keeps its row")
-	_, kept = d.ids[key("work", "mangaupdates", "2")]
-	assert.False(t, kept, "a series the source no longer has is retired")
-	assert.Contains(t, logs.String(), "INFO [ScraperCommandModule] Retired mangaupdates:work:2 from work w1")
-	assert.NotContains(t, logs.String(), "work:2: ", "a retired series is no warning")
-	ids, err := d.SourceIDs(context.Background(), "work", "mangaupdates", 0)
-	require.NoError(t, err)
-	assert.Equal(t, []string{"1", "3"}, ids, "both tried: the failed one first, it was tried first")
 
-	// Next run with --limit 1: "1" (failed) was tried before "3", so it is
-	// still first; once tried again it goes behind "3".
+	// Next run with --limit 1: "1" (failed) was tried first, so it is still
+	// first; once tried again it goes behind the others.
 	src.asked = nil
 	opts.Query.Limit = 1
-	_, err = s.Run(context.Background(), opts)
-	require.NoError(t, err)
-	_, err = s.Run(context.Background(), opts)
-	require.NoError(t, err)
-	assert.Equal(t, []string{"1", "3"}, src.asked)
+	for i := 0; i < 2; i++ {
+		_, err = s.Run(context.Background(), opts)
+		require.NoError(t, err)
+	}
+	assert.Equal(t, []string{"1", "2"}, src.asked)
 	assert.Contains(t, d.touched, "1")
 }
 
-// Every request answers "series gone": the run retires five, then stops
-// rather than empty the crosswalk.
-func TestListedSyncStopsAfterFiveRetirementsInARow(t *testing.T) {
+// One "gone" answer is not believed: the row stays and is tried again. A
+// second in a row retires it (softly: the row stays, marked, out of the
+// queue). A successful fetch in between starts the count again.
+func TestListedSyncRetiresOnlyOnTheSecondGone(t *testing.T) {
+	var logs bytes.Buffer
+	s, src, d := newListed(t, logger.New(logger.LevelInfo, &logs), "1", "2")
+	gone := fmt.Errorf("mangaupdates: series 2: %w", ErrGone)
+	opts := SyncOptions{Query: DiscoverQuery{Kind: taxonomy.MediaWork}}
+	row := func() external_id.ExternalID { return d.ids[key("work", "mangaupdates", "2")] }
+
+	src.fail["2"] = gone
+	sum, err := s.Run(context.Background(), opts)
+	require.NoError(t, err)
+	assert.Equal(t, 0, sum.Failed, "a gone answer is not a failure")
+	assert.Equal(t, 1, row().GoneCount)
+	assert.Nil(t, row().RetiredAt, "one answer keeps the row")
+	assert.Contains(t, logs.String(), "INFO [ScraperCommandModule] mangaupdates:work:2 (work w1) answered as gone")
+
+	// It answers after all: the count starts again.
+	delete(src.fail, "2")
+	_, err = s.Run(context.Background(), opts)
+	require.NoError(t, err)
+	assert.Equal(t, 0, row().GoneCount)
+
+	src.fail["2"] = gone
+	_, err = s.Run(context.Background(), opts)
+	require.NoError(t, err)
+	assert.Nil(t, row().RetiredAt, "gone once since it last answered")
+	_, err = s.Run(context.Background(), opts)
+	require.NoError(t, err)
+	assert.NotNil(t, row().RetiredAt, "gone twice in a row: retired")
+	assert.Equal(t, "w1", row().MediaID, "the row stays")
+	assert.Contains(t, logs.String(), "INFO [ScraperCommandModule] Retired mangaupdates:work:2 from work w1")
+	assert.NotContains(t, logs.String(), "WARN")
+	ids, err := d.SourceIDs(context.Background(), "work", "mangaupdates", 0)
+	require.NoError(t, err)
+	assert.Equal(t, []string{"1"}, ids, "a retired id is not synced")
+}
+
+// Every request answers "gone": the first run only counts; the second
+// retires four and stops before the fifth, which keeps its row.
+func TestListedSyncBreakerTripsBeforeTheFifthRetirement(t *testing.T) {
 	ids := []string{"1", "2", "3", "4", "5", "6", "7", "8"}
 	s, src, d := newListed(t, quietLog(), ids...)
 	for _, id := range ids {
 		src.fail[id] = fmt.Errorf("mangaupdates: series %s: %w", id, ErrGone)
 	}
-	_, err := s.Run(context.Background(), SyncOptions{Query: DiscoverQuery{Kind: taxonomy.MediaWork}})
+	opts := SyncOptions{Query: DiscoverQuery{Kind: taxonomy.MediaWork}}
+	_, err := s.Run(context.Background(), opts)
+	require.NoError(t, err, "first answers are only counted")
+	_, err = s.Run(context.Background(), opts)
 	require.ErrorIs(t, err, ErrStopRun)
-	assert.Len(t, src.asked, 5)
-	left, err := d.SourceIDs(context.Background(), "work", "mangaupdates", 0)
-	require.NoError(t, err)
-	assert.Len(t, left, 3, "five retired, three kept")
+
+	var retired []string
+	for _, id := range ids {
+		if d.ids[key("work", "mangaupdates", id)].RetiredAt != nil {
+			retired = append(retired, id)
+		}
+	}
+	assert.Equal(t, []string{"1", "2", "3", "4"}, retired, "the fifth is not retired")
+	assert.Nil(t, d.ids[key("work", "mangaupdates", "5")].RetiredAt)
 }
 
 // Retirements are also capped at a tenth of the tries (from 20 tries on),
-// even when they are not in a row.
-func TestListedSyncStopsWhenRetirementsPassATenth(t *testing.T) {
+// even when they are not in a row; the one that would pass it is kept.
+func TestListedSyncBreakerCapsRetirementsAtATenth(t *testing.T) {
 	var ids []string
 	for i := 0; i < 40; i++ {
 		ids = append(ids, fmt.Sprintf("%02d", i))
 	}
-	s, src, _ := newListed(t, quietLog(), ids...)
-	// Every fourth one is gone: never five in a row, but a quarter.
-	for i := 0; i < 40; i += 4 {
+	s, src, d := newListed(t, quietLog(), ids...)
+	for i := 0; i < 40; i += 4 { // every fourth: never five in a row
 		src.fail[ids[i]] = ErrGone
 	}
-	_, err := s.Run(context.Background(), SyncOptions{Query: DiscoverQuery{Kind: taxonomy.MediaWork}})
+	opts := SyncOptions{Query: DiscoverQuery{Kind: taxonomy.MediaWork}}
+	_, err := s.Run(context.Background(), opts)
+	require.NoError(t, err)
+	_, err = s.Run(context.Background(), opts)
 	require.ErrorIs(t, err, ErrStopRun)
-	assert.Less(t, len(src.asked), 40)
-	assert.GreaterOrEqual(t, len(src.asked), 20)
+	n := 0
+	for _, e := range d.ids {
+		if e.RetiredAt != nil {
+			n++
+		}
+	}
+	assert.Equal(t, 5, n, "the sixth would pass a tenth of 21 tries")
+}
+
+// A series MangaUpdates merged into another answers as that id: the
+// crosswalk row moves to it (Info) and the answer is synced; when a row for
+// the new id exists already, the try fails and nothing moves.
+func TestListedSyncMovesAMergedSeries(t *testing.T) {
+	var logs bytes.Buffer
+	s, src, d := newListed(t, logger.New(logger.LevelInfo, &logs), "1", "3")
+	src.fail["1"] = &MovedError{From: Ref{Kind: taxonomy.MediaWork, Source: taxonomy.SourceMangaUpdate, SourceID: "1"}, Fetched: Fetched{Record: muRecord("9")}}
+	sum, err := s.Run(context.Background(), SyncOptions{Query: DiscoverQuery{Kind: taxonomy.MediaWork}})
+	require.NoError(t, err)
+	assert.Equal(t, 0, sum.Failed)
+	assert.Equal(t, 2, sum.Matched)
+	_, old := d.ids[key("work", "mangaupdates", "1")]
+	assert.False(t, old)
+	assert.Equal(t, "w0", d.ids[key("work", "mangaupdates", "9")].MediaID)
+	assert.Contains(t, logs.String(), "INFO [ScraperCommandModule] Moved mangaupdates:work:1 to mangaupdates:work:9")
+
+	// "3" merged into "9" too, but "9" has its row: not moved, a failure.
+	src.fail["3"] = &MovedError{From: Ref{Kind: taxonomy.MediaWork, Source: taxonomy.SourceMangaUpdate, SourceID: "3"}, Fetched: Fetched{Record: muRecord("9")}}
+	delete(src.fail, "1")
+	sum, err = s.Run(context.Background(), SyncOptions{Query: DiscoverQuery{Kind: taxonomy.MediaWork}, IDs: []string{"3"}})
+	require.NoError(t, err)
+	assert.Equal(t, 1, sum.Failed)
+	assert.Equal(t, "w1", d.ids[key("work", "mangaupdates", "3")].MediaID)
 }
 
 // A source that reads a record but cannot map it fails that record alone.

@@ -13,6 +13,18 @@ import (
 // source keeps refusing us). Any other error fails only the one title.
 var ErrStopRun = errors.New("source refuses requests; stopping the run")
 
+// MovedError is a source answering for an id with another id's title (a
+// merged MangaUpdates series): Fetched is that answer. A match-only sync
+// moves the id's external_id row to the new id when it can.
+type MovedError struct {
+	From    Ref
+	Fetched Fetched
+}
+
+func (e *MovedError) Error() string {
+	return fmt.Sprintf("%s now answers as %s (merged)", refString(e.From), refString(e.Fetched.Record.Ref))
+}
+
 // ErrGone is a source saying an id no longer exists (a 404 for a series
 // it used to have). A match-only sync retires the id's external_id row.
 var ErrGone = errors.New("the source no longer has this id")

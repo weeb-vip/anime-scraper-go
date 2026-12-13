@@ -53,8 +53,8 @@ type Syncer struct {
 	Progress TitleProgress
 
 	// One run's tally of tries and retirements, for the retirement circuit
-	// breaker (see fetchFailed).
-	attempts, retired, retiredInRow int
+	// breaker (see fetchFailed), and of fetches that failed.
+	attempts, retired, retiredInRow, fetchFailures int
 }
 
 const (
@@ -79,7 +79,7 @@ type TitleProgress interface {
 // says to (ErrStopRun) or ctx ends; a title that fails is logged and counted.
 func (s *Syncer) Run(ctx context.Context, opts SyncOptions) (Summary, error) {
 	var sum Summary
-	s.attempts, s.retired, s.retiredInRow = 0, 0, 0
+	s.attempts, s.retired, s.retiredInRow, s.fetchFailures = 0, 0, 0, 0
 	matchOnly := s.matchOnly()
 	unmapped := 0
 	// ours is the titles that count against Query.Limit: every title, or
@@ -129,7 +129,8 @@ func (s *Syncer) Run(ctx context.Context, opts SyncOptions) (Summary, error) {
 		if matchOnly && !opts.DryRun {
 			// Tried, whatever came of it: the least recently tried ids are
 			// synced first (MangaUpdates), so this one moves to the back.
-			s.touch(ctx, f.Record.Ref)
+			// The source answered with the title, so it is not gone.
+			s.touch(ctx, f.Record.Ref, true)
 		}
 		begin() // a title that failed before it was known not to be ours
 		if err != nil && ctx.Err() != nil {
@@ -154,6 +155,9 @@ func (s *Syncer) Run(ctx context.Context, opts SyncOptions) (Summary, error) {
 	if errors.Is(err, errLimit) {
 		err = nil
 	}
+	// Ids the source could not give us failed too (the run exits non-zero);
+	// a retirement or a first "gone" answer is not a failure.
+	sum.Failed += s.fetchFailures
 	return sum, err
 }
 
@@ -195,17 +199,7 @@ func (s *Syncer) walk(ctx context.Context, opts SyncOptions, handle func(Fetched
 				return nil
 			}
 			ref := Ref{Kind: kind, Source: s.Source.Name(), SourceID: id}
-			f, err := s.fetch(ctx, ref)
-			if err != nil {
-				if errors.Is(err, ErrStopRun) || ctx.Err() != nil {
-					return err
-				}
-				if err := s.fetchFailed(ctx, ref, err, opts.DryRun); err != nil {
-					return err
-				}
-				continue
-			}
-			if err := handle(f); err != nil {
+			if err := s.fetchOne(ctx, ref, opts.DryRun, handle); err != nil {
 				return err
 			}
 		}
@@ -223,73 +217,121 @@ func (s *Syncer) walk(ctx context.Context, opts SyncOptions, handle func(Fetched
 		if full() {
 			return nil
 		}
-		f, err := s.fetch(ctx, ref)
-		if err != nil {
-			if errors.Is(err, ErrStopRun) || ctx.Err() != nil {
-				return err
-			}
-			if err := s.fetchFailed(ctx, ref, err, opts.DryRun); err != nil {
-				return err
-			}
-			continue
-		}
-		if err := handle(f); err != nil {
+		if err := s.fetchOne(ctx, ref, opts.DryRun, handle); err != nil {
 			return err
 		}
 	}
 	return nil
 }
 
+// fetchOne fetches one id and hands it on. A match-only source that
+// answers with a merged id's title has the id's row moved to the new id
+// (when no row has that id yet) and the answer is synced as that id.
+func (s *Syncer) fetchOne(ctx context.Context, ref Ref, dryRun bool, handle func(Fetched) error) error {
+	f, err := s.fetch(ctx, ref)
+	var moved *MovedError
+	if errors.As(err, &moved) && s.matchOnly() && !dryRun {
+		to := moved.Fetched.Record.Ref
+		ok, rerr := s.Store.Data.RekeyExternalID(ctx, string(ref.Kind), ref.Source, ref.SourceID, to.SourceID)
+		switch {
+		case rerr != nil:
+			err = fmt.Errorf("%w; moving its row: %w", err, rerr)
+		case ok:
+			s.Log.Info(ctx, "Moved %s to %s: the source merged it into that id", refString(ref), refString(to))
+			return handle(moved.Fetched)
+		default:
+			err = fmt.Errorf("%w; a row for %s already exists, so it was not moved", err, refString(to))
+		}
+	}
+	if err != nil {
+		if errors.Is(err, ErrStopRun) || ctx.Err() != nil {
+			return err
+		}
+		return s.fetchFailed(ctx, ref, err, dryRun)
+	}
+	return handle(f)
+}
+
 // fetchFailed handles an id the source could not give us. A match-only
-// source's id is one of ours (its external_id row is what listed it): when
-// the source says the id is gone the row is retired, otherwise the attempt
-// is recorded so the id moves to the back of the queue instead of being
-// tried first on every run.
+// source's id is one of ours (its external_id row is what listed it).
 //
-// Retiring is guarded: maxRetiredInRow retirements in a row, or more than
-// one in retireShareDiv of at least retireShareMin tries, stop the run with
-// ErrStopRun rather than empty the crosswalk on a source's bad day.
+// When the source says the id is gone, one answer is not believed: it is
+// counted (gone_count), and only a second "gone" in a row (a successful
+// fetch in between resets the count) retires the row. Retiring is soft:
+// the row stays, marked, so the crosswalk does not link the id again.
+// Retirement is guarded too: the run stops with ErrStopRun, before
+// retiring, when this would be the maxRetiredInRow-th retirement in a row
+// or put retirements above one in retireShareDiv of at least
+// retireShareMin tries, rather than empty the crosswalk on a source's bad
+// day.
+//
+// Any other failure is a failed title (counted in the summary) and the
+// attempt is recorded, so the id moves to the back of the queue.
 func (s *Syncer) fetchFailed(ctx context.Context, ref Ref, err error, dryRun bool) error {
 	s.attempts++
-	if !s.matchOnly() || dryRun {
+	if !errors.Is(err, ErrGone) || !s.matchOnly() || dryRun {
 		s.retiredInRow = 0
+		s.fetchFailures++
 		s.Log.Warn(ctx, "Could not fetch %s: %s", refString(ref), err)
+		if s.matchOnly() && !dryRun {
+			s.touch(ctx, ref, false)
+		}
 		return nil
 	}
-	if !errors.Is(err, ErrGone) {
-		s.retiredInRow = 0
-		s.Log.Warn(ctx, "Could not fetch %s: %s", refString(ref), err)
-		s.touch(ctx, ref)
-		return nil
-	}
-	row, ferr := s.Store.Data.FindExternalID(ctx, string(ref.Kind), ref.Source, ref.SourceID)
+	kind := string(ref.Kind)
+	row, ferr := s.Store.Data.FindExternalID(ctx, kind, ref.Source, ref.SourceID)
 	if ferr != nil {
+		s.fetchFailures++
 		s.Log.Warn(ctx, "Could not fetch %s: %s; and could not look up its row: %s", refString(ref), err, ferr)
 		return nil
 	}
-	if row == nil {
-		s.Log.Info(ctx, "%s no longer exists at the source (no row to retire)", refString(ref))
+	if row == nil || row.Retired() {
+		s.Log.Info(ctx, "%s no longer exists at the source (no live row to retire)", refString(ref))
 		return nil
 	}
-	if _, derr := s.Store.Data.RetireExternalID(ctx, string(ref.Kind), ref.Source, ref.SourceID); derr != nil {
-		s.Log.Warn(ctx, "Could not retire %s (gone at the source): %s", refString(ref), derr)
+	n, merr := s.Store.Data.MarkExternalIDGone(ctx, kind, ref.Source, ref.SourceID)
+	if merr != nil {
+		s.fetchFailures++
+		s.Log.Warn(ctx, "Could not record that %s is gone at the source: %s", refString(ref), merr)
+		return nil
+	}
+	if n < 2 {
+		s.Log.Info(ctx, "%s (%s %s) answered as gone; retired if it is gone again next time", refString(ref), ref.Kind, row.MediaID)
+		return nil
+	}
+	switch {
+	case s.retiredInRow+1 >= maxRetiredInRow:
+		return fmt.Errorf("%w: %s would be the %d%s %s id retired in a row; the source may be failing, not the ids", ErrStopRun, refString(ref), s.retiredInRow+1, ordinal(s.retiredInRow+1), ref.Source)
+	case s.attempts >= retireShareMin && (s.retired+1)*retireShareDiv > s.attempts:
+		return fmt.Errorf("%w: retiring %s would make %d of %d %s ids retired; the source may be failing, not the ids", ErrStopRun, refString(ref), s.retired+1, s.attempts, ref.Source)
+	}
+	if rerr := s.Store.Data.SoftRetireExternalID(ctx, kind, ref.Source, ref.SourceID); rerr != nil {
+		s.fetchFailures++
+		s.Log.Warn(ctx, "Could not retire %s (gone at the source): %s", refString(ref), rerr)
 		return nil
 	}
 	s.retired++
 	s.retiredInRow++
-	s.Log.Info(ctx, "Retired %s from %s %s: the source no longer has it", refString(ref), ref.Kind, row.MediaID)
-	switch {
-	case s.retiredInRow >= maxRetiredInRow:
-		return fmt.Errorf("%w: %d %s ids retired in a row; the source may be failing, not the ids", ErrStopRun, s.retiredInRow, ref.Source)
-	case s.attempts >= retireShareMin && s.retired*retireShareDiv > s.attempts:
-		return fmt.Errorf("%w: %d of %d %s ids retired; the source may be failing, not the ids", ErrStopRun, s.retired, s.attempts, ref.Source)
-	}
+	s.Log.Info(ctx, "Retired %s from %s %s: the source answered it is gone %d times in a row", refString(ref), ref.Kind, row.MediaID, n)
 	return nil
 }
 
-// touch records that the sync tried ref (external_id.checked_at).
-func (s *Syncer) touch(ctx context.Context, ref Ref) {
-	if err := s.Store.Data.TouchExternalID(ctx, string(ref.Kind), ref.Source, ref.SourceID); err != nil {
+func ordinal(n int) string {
+	switch n {
+	case 1:
+		return "st"
+	case 2:
+		return "nd"
+	case 3:
+		return "rd"
+	}
+	return "th"
+}
+
+// touch records that the sync tried ref (external_id.checked_at); fetched
+// (the source answered with the title) also resets its gone count.
+func (s *Syncer) touch(ctx context.Context, ref Ref, fetched bool) {
+	if err := s.Store.Data.TouchExternalID(ctx, string(ref.Kind), ref.Source, ref.SourceID, fetched); err != nil {
 		s.Log.Warn(ctx, "Could not record the attempt at %s: %s", refString(ref), err)
 	}
 }

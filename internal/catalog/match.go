@@ -97,7 +97,7 @@ func (m *Matcher) match(ctx context.Context, rec *Record, dryRun, create bool, o
 	if err != nil {
 		return nil, err
 	}
-	if own != nil {
+	if own != nil && !own.Retired() {
 		out.MediaID, out.By = own.MediaID, MatchedByExternalID
 		ref := rec.Ref
 		out.Via = &ref
@@ -118,6 +118,11 @@ func (m *Matcher) match(ctx context.Context, rec *Record, dryRun, create bool, o
 		e, err := m.Data.FindExternalID(ctx, string(kind), cr.Source, cr.SourceID)
 		if err != nil {
 			return nil, err
+		}
+		if e.Retired() {
+			// Retired as gone at its source: never linked again, and not
+			// a conflict either.
+			continue
 		}
 		if e != nil {
 			hits = append(hits, crossHit{ref: cr, mediaID: e.MediaID, linked: true})
@@ -199,6 +204,15 @@ func (m *Matcher) match(ctx context.Context, rec *Record, dryRun, create bool, o
 			mine, err := m.namedBefore(ctx, rec.Ref, others)
 			if err != nil {
 				return nil, err
+			}
+			if mine {
+				// Another stored record of the title still naming the old
+				// id keeps it: then this is a disagreement, not an edit.
+				elsewhere, err := m.namedElsewhere(ctx, kind, out.MediaID, rec.Ref, others)
+				if err != nil {
+					return nil, err
+				}
+				mine = !elsewhere
 			}
 			if mine {
 				// This record named the old id last time: its link was
@@ -310,11 +324,37 @@ func (m *Matcher) otherIDs(ctx context.Context, kind taxonomy.MediaKind, mediaID
 	}
 	var out []external_id.ExternalID
 	for _, r := range rows {
-		if r.Source == ref.Source && r.SourceID != ref.SourceID {
+		if r.Source == ref.Source && r.SourceID != ref.SourceID && !r.Retired() {
 			out = append(out, r)
 		}
 	}
 	return out, nil
+}
+
+// namedElsewhere says a stored record of the title, other than own's, names
+// one of rows as a crossref.
+func (m *Matcher) namedElsewhere(ctx context.Context, kind taxonomy.MediaKind, mediaID string, own Ref, rows []external_id.ExternalID) (bool, error) {
+	stored, err := m.Data.SourceRecordsForMedia(ctx, string(kind), mediaID)
+	if err != nil {
+		return false, err
+	}
+	for _, sr := range stored {
+		if sr.Source == own.Source && sr.SourceID == own.SourceID {
+			continue
+		}
+		var other Record
+		if json.Unmarshal([]byte(sr.Record), &other) != nil {
+			continue
+		}
+		for _, cr := range other.CrossRefs {
+			for _, r := range rows {
+				if cr.Source == r.Source && cr.SourceID == r.SourceID {
+					return true, nil
+				}
+			}
+		}
+	}
+	return false, nil
 }
 
 // namedBefore says the stored (previous) answer of the record's own source

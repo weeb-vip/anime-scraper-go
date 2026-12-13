@@ -272,3 +272,57 @@ func TestCrosswalkOneThirdSourceIDPerWork(t *testing.T) {
 		assert.Contains(t, logs.String(), "WARN [ScraperCommandModule] Crossref conflict, left as it is: mangadex:work:2 names mangaupdates:work:22222222222, but work w1 already has mangaupdates 11111111111")
 	})
 }
+
+// The old id is replaced only when no other stored record of the work still
+// names it: two MangaDex entries name 111; one edits its link to 222, the
+// other still says 111, so that is a conflict, not an edit.
+func TestCrosswalkKeepsAnIDAnotherRecordStillNames(t *testing.T) {
+	src := &matchOnlySource{fakeSource{records: map[string]*Record{
+		"1": mangaDexRecord("1", "13", "11111111111"),
+		"2": mangaDexRecord("2", "13", "11111111111"),
+	}}}
+	var logs bytes.Buffer
+	s, d, m := newSyncer(src, logger.New(logger.LevelInfo, &logs))
+	m.malIDs[13] = "w1"
+	m.rows["w1"] = Values{}
+	_, err := s.Run(context.Background(), SyncOptions{Query: DiscoverQuery{Kind: taxonomy.MediaWork}})
+	require.NoError(t, err)
+
+	src.records["1"] = mangaDexRecord("1", "13", "22222222222")
+	_, err = s.Run(context.Background(), SyncOptions{Query: DiscoverQuery{Kind: taxonomy.MediaWork}, IDs: []string{"1"}})
+	require.NoError(t, err)
+	ids, err := d.SourceIDs(context.Background(), "work", "mangaupdates", 0)
+	require.NoError(t, err)
+	assert.Equal(t, []string{"11111111111"}, ids)
+	assert.Contains(t, logs.String(), "WARN [ScraperCommandModule] Crossref conflict, left as it is: mangadex:work:1 names mangaupdates:work:22222222222, but work w1 already has mangaupdates 11111111111")
+}
+
+// An id retired as gone is never linked again by the crosswalk (no
+// link/retire loop), and is no conflict; a new id for the work links.
+func TestCrosswalkDoesNotRelinkARetiredID(t *testing.T) {
+	src := &matchOnlySource{fakeSource{records: map[string]*Record{"1": mangaDexRecord("1", "13", "11111111111")}}}
+	var logs bytes.Buffer
+	s, d, m := newSyncer(src, logger.New(logger.LevelInfo, &logs))
+	m.malIDs[13] = "w1"
+	m.rows["w1"] = Values{}
+	_, err := d.LinkExternalID(context.Background(), &external_id.ExternalID{MediaKind: "work", Source: "mangaupdates", SourceID: "11111111111", MediaID: "w1", MatchedBy: "crossref"})
+	require.NoError(t, err)
+	require.NoError(t, d.SoftRetireExternalID(context.Background(), "work", "mangaupdates", "11111111111"))
+
+	_, err = s.Run(context.Background(), SyncOptions{Query: DiscoverQuery{Kind: taxonomy.MediaWork}})
+	require.NoError(t, err)
+	assert.NotNil(t, d.ids[key("work", "mangaupdates", "11111111111")].RetiredAt, "still retired")
+	ids, err := d.SourceIDs(context.Background(), "work", "mangaupdates", 0)
+	require.NoError(t, err)
+	assert.Empty(t, ids)
+	assert.NotContains(t, logs.String(), "WARN")
+
+	src.records["1"] = mangaDexRecord("1", "13", "22222222222")
+	_, err = s.Run(context.Background(), SyncOptions{Query: DiscoverQuery{Kind: taxonomy.MediaWork}})
+	require.NoError(t, err)
+	ids, err = d.SourceIDs(context.Background(), "work", "mangaupdates", 0)
+	require.NoError(t, err)
+	assert.Equal(t, []string{"22222222222"}, ids, "a retired id does not block a new one")
+	_, kept := d.ids[key("work", "mangaupdates", "11111111111")]
+	assert.True(t, kept, "the retired marker stays, so the old id is never linked again")
+}

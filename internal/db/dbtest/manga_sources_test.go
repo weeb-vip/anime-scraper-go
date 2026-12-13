@@ -91,12 +91,19 @@ func TestExternalIDSourceIDsLeastRecentlyTriedFirst(t *testing.T) {
 	resetCatalog(t)
 	ids := external_id.NewExternalIDRepository(database)
 	records := source_record.NewSourceRecordRepository(database)
-	media := "11111111-1111-1111-1111-111111111111"
-	for _, id := range []string{"30", "10", "20"} {
+	works := newWorkService()
+	w, err := works.Create(ctx(), &work.Work{TitleEn: ptr("Live")})
+	require.NoError(t, err)
+	gone, err := works.Create(ctx(), &work.Work{TitleEn: ptr("Deleted later")})
+	require.NoError(t, err)
+	media := w.ID
+	for _, id := range []string{"30", "10", "20", "40"} {
 		_, err := ids.Insert(ctx(), &external_id.ExternalID{MediaKind: "work", Source: "mangaupdates", SourceID: id, MediaID: media})
 		require.NoError(t, err)
 	}
-	_, err := ids.Insert(ctx(), &external_id.ExternalID{MediaKind: "work", Source: "mangadex", SourceID: "x", MediaID: media})
+	_, err = ids.Insert(ctx(), &external_id.ExternalID{MediaKind: "work", Source: "mangaupdates", SourceID: "50", MediaID: gone.ID})
+	require.NoError(t, err)
+	_, err = ids.Insert(ctx(), &external_id.ExternalID{MediaKind: "work", Source: "mangadex", SourceID: "x", MediaID: media})
 	require.NoError(t, err)
 	_, err = ids.Insert(ctx(), &external_id.ExternalID{MediaKind: "anime", Source: "mangaupdates", SourceID: "99", MediaID: media})
 	require.NoError(t, err)
@@ -105,23 +112,52 @@ func TestExternalIDSourceIDsLeastRecentlyTriedFirst(t *testing.T) {
 	require.NoError(t, records.Upsert(ctx(), &source_record.SourceRecord{MediaKind: "work", Source: "mangaupdates", SourceID: "10", Payload: `{}`, Record: `{}`, Hash: "h"}))
 	for _, id := range []string{"20", "10"} {
 		tick()
-		require.NoError(t, ids.Touch(ctx(), "work", "mangaupdates", id))
+		require.NoError(t, ids.Touch(ctx(), "work", "mangaupdates", id, true))
 	}
+	// A retired row is not synced; nor is one whose work was deleted.
+	require.NoError(t, ids.Retire(ctx(), "work", "mangaupdates", "40"))
+	require.NoError(t, database.DB.Exec(`DELETE FROM work WHERE id = ?`, gone.ID).Error)
 
 	got, err := ids.SourceIDs(ctx(), "work", "mangaupdates", 0)
 	require.NoError(t, err)
-	assert.Equal(t, []string{"30", "20", "10"}, got, "never tried, then least recently tried")
+	assert.Equal(t, []string{"30", "20", "10"}, got, "never tried, then least recently tried; no retired row, no deleted work")
 	got, err = ids.SourceIDs(ctx(), "work", "mangaupdates", 2)
 	require.NoError(t, err)
 	assert.Equal(t, []string{"30", "20"}, got)
 
-	gone, err := ids.Delete(ctx(), "work", "mangaupdates", "30")
+	// Gone answers count in a row; a fetch resets them.
+	n, err := ids.MarkGone(ctx(), "work", "mangaupdates", "30")
 	require.NoError(t, err)
-	assert.True(t, gone)
-	gone, err = ids.Delete(ctx(), "work", "mangaupdates", "30")
+	assert.Equal(t, 1, n)
+	n, err = ids.MarkGone(ctx(), "work", "mangaupdates", "30")
 	require.NoError(t, err)
-	assert.False(t, gone)
-	require.NoError(t, ids.Touch(ctx(), "work", "mangaupdates", "nope"), "touching a missing row is a no-op")
+	assert.Equal(t, 2, n)
+	require.NoError(t, ids.Touch(ctx(), "work", "mangaupdates", "30", true))
+	row, err := ids.Find(ctx(), "work", "mangaupdates", "30")
+	require.NoError(t, err)
+	assert.Zero(t, row.GoneCount)
+	assert.Nil(t, row.GoneAt)
+	n, err = ids.MarkGone(ctx(), "work", "mangaupdates", "nope")
+	require.NoError(t, err)
+	assert.Zero(t, n)
+
+	// Rekey moves a row to a merged id, unless that id has a row.
+	moved, err := ids.Rekey(ctx(), "work", "mangaupdates", "30", "31")
+	require.NoError(t, err)
+	assert.True(t, moved)
+	moved, err = ids.Rekey(ctx(), "work", "mangaupdates", "31", "20")
+	require.NoError(t, err)
+	assert.False(t, moved)
+
+	// A retired row blocks the id from being linked again.
+	inserted, err := ids.Insert(ctx(), &external_id.ExternalID{MediaKind: "work", Source: "mangaupdates", SourceID: "40", MediaID: media})
+	require.NoError(t, err)
+	assert.False(t, inserted)
+
+	deleted, err := ids.Delete(ctx(), "work", "mangaupdates", "31")
+	require.NoError(t, err)
+	assert.True(t, deleted)
+	require.NoError(t, ids.Touch(ctx(), "work", "mangaupdates", "nope", false), "touching a missing row is a no-op")
 }
 
 // sync mangaupdates --limit 1, run after run: unchanged series and one that
@@ -158,9 +194,13 @@ func TestMangaUpdatesSyncRotatesAndRetires(t *testing.T) {
 			return data.SourceIDs(ctx, string(taxonomy.MediaWork), taxonomy.SourceMangaUpdate, limit)
 		})
 	all := catalog.SyncOptions{Query: catalog.DiscoverQuery{Kind: taxonomy.MediaWork}}
-	_, err := pipeline.Syncer(src).Run(ctx(), all)
+	sum, err := pipeline.Syncer(src).Run(ctx(), all)
 	require.NoError(t, err)
-	assert.Zero(t, rawInt(t, `SELECT count(*) FROM external_id WHERE source_id = '33333333333'`), "retired")
+	assert.Equal(t, 1, sum.Failed, "the JSON 404 failed; the first gone answer did not")
+	assert.Equal(t, int64(1), rawInt(t, `SELECT gone_count FROM external_id WHERE source_id = '33333333333' AND retired_at IS NULL`), "one gone answer keeps the row")
+	_, err = pipeline.Syncer(src).Run(ctx(), all)
+	require.NoError(t, err)
+	assert.Equal(t, int64(1), rawInt(t, `SELECT count(*) FROM external_id WHERE source_id = '33333333333' AND retired_at IS NOT NULL`), "retired on the second, and kept as a marker")
 	assert.Contains(t, logs.String(), "Retired mangaupdates:work:33333333333 from work "+goneWork)
 	assert.Equal(t, int64(1), rawInt(t, `SELECT count(*) FROM external_id WHERE source_id = '44444444444'`), "a 404 with a body is a failed try, not gone")
 
