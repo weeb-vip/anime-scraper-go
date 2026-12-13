@@ -27,10 +27,15 @@ type series struct {
 	Status string `json:"status"`
 }
 
-// volatile are the answer's fields that change without the series changing
-// (weekly ranks, recommendation lists); they are dropped from the stored
-// payload so its hash only moves when the series does.
-var volatile = []string{"rank", "recommendations", "category_recommendations"}
+// volatile are the answer's fields that move without the series' own
+// details changing: ranks, ratings and their vote counts, recommendation
+// lists, the latest scanlated chapter and the last-updated stamp. They are
+// dropped from the stored payload so its hash only moves when the series
+// does (the record still maps them, e.g. the score, when it is stored).
+var volatile = []string{
+	"rank", "recommendations", "category_recommendations",
+	"bayesian_rating", "rating_votes", "latest_chapter", "last_updated",
+}
 
 // Payload is the answer without its volatile fields.
 func Payload(raw json.RawMessage) (json.RawMessage, error) {
@@ -128,7 +133,12 @@ var (
 	reCancelled  = regexp.MustCompile(`\b(?:cancel(?:l?ed)?|discontinued|axed)\b`)
 )
 
-var reStatusLine = regexp.MustCompile(`^\s*(?:(\d+)\s+([^(]*?))?\s*(?:\(([^)]*)\))?\s*$`)
+// reStatusLine reads the start of the line: an optional count and unit,
+// then the first parenthesised word. Whatever follows ("+ 3 side
+// stories", a second bracket) is ignored.
+var reBareWord = regexp.MustCompile(`^[A-Za-z]+\.?$`)
+
+var reStatusLine = regexp.MustCompile(`^\s*(?:(\d+)\s+([^(]*))?(?:\(([^)]*)\))?`)
 
 // ParseStatus reads the first line of a series' status text.
 func ParseStatus(text string) Status {
@@ -157,6 +167,10 @@ func ParseStatus(text string) Status {
 		}
 	}
 	word := strings.ToLower(m[3])
+	if word == "" && m[1] == "" && reBareWord.MatchString(line) {
+		// No count and no brackets, just the word: "Complete", "Ongoing".
+		word = strings.ToLower(line)
+	}
 	var st string
 	// Whole words only: "(Incomplete)" is not "complete", and says nothing
 	// sure about why it stopped, so it gives no status at all.

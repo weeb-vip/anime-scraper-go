@@ -29,6 +29,9 @@ import (
 	"github.com/weeb-vip/anime-scraper-go/internal/taxonomy"
 )
 
+// muGone as a route answers MangaUpdates' 404 for a series it does not have.
+const muGone = "@mangaupdates-gone"
+
 // fakeAPI serves recorded answers by path and counts the requests.
 type fakeAPI struct {
 	mu       sync.Mutex
@@ -45,6 +48,11 @@ func (f *fakeAPI) server(t *testing.T, routes map[string]string) *httptest.Serve
 		file, ok := routes[r.URL.Path]
 		if !ok {
 			w.WriteHeader(http.StatusNotFound)
+			return
+		}
+		if file == muGone {
+			w.WriteHeader(http.StatusNotFound)
+			_, _ = w.Write([]byte(`{"status":"exception","reason":"The requested series does not exist.","context":{}}`))
 			return
 		}
 		b, err := os.ReadFile(filepath.Join("..", "..", "catalog", file))
@@ -130,6 +138,7 @@ func TestMangaUpdatesSyncRotatesAndRetires(t *testing.T) {
 	srv := api.server(t, map[string]string{
 		"/v1/series/55099564912": "mangaupdates/testdata/series_55099564912.json",
 		"/v1/series/19001585632": "mangaupdates/testdata/series_19001585632.json",
+		"/v1/series/33333333333": muGone,
 	})
 	src := mangaupdates.NewSource(testHTTPClient(mangaupdates.NewClient(0, log), srv.URL+"/v1"),
 		func(ctx context.Context, limit int) ([]string, error) {

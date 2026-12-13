@@ -72,16 +72,24 @@ type Matcher struct {
 // Match resolves rec. With dryRun nothing is written: a title that would be
 // created comes back with an empty MediaID.
 func (m *Matcher) Match(ctx context.Context, rec *Record, dryRun bool) (*Match, error) {
-	return m.match(ctx, rec, dryRun, true)
+	return m.match(ctx, rec, dryRun, true, nil)
 }
 
 // MatchExisting is Match for a match-only source: a record that matches none
 // of our titles comes back as Unmatched and nothing is written.
 func (m *Matcher) MatchExisting(ctx context.Context, rec *Record, dryRun bool) (*Match, error) {
-	return m.match(ctx, rec, dryRun, false)
+	return m.match(ctx, rec, dryRun, false, nil)
 }
 
-func (m *Matcher) match(ctx context.Context, rec *Record, dryRun, create bool) (*Match, error) {
+// MatchExistingIn is MatchExisting that calls ours once the record is known
+// to be one of our titles, before anything is written or logged, and does
+// the writes and logs in the context it returns (the title's progress
+// item, so a conflict's Warn marks that item partial).
+func (m *Matcher) MatchExistingIn(ctx context.Context, rec *Record, dryRun bool, ours func() context.Context) (*Match, error) {
+	return m.match(ctx, rec, dryRun, false, ours)
+}
+
+func (m *Matcher) match(ctx context.Context, rec *Record, dryRun, create bool, ours func() context.Context) (*Match, error) {
 	kind := rec.Ref.Kind
 	out := &Match{}
 
@@ -143,6 +151,9 @@ func (m *Matcher) match(ctx context.Context, rec *Record, dryRun, create bool) (
 	if out.MediaID == "" && !create {
 		out.By = MatchedByNone
 		return out, nil
+	}
+	if ours != nil && out.MediaID != "" {
+		ctx = ours()
 	}
 	if out.MediaID == "" {
 		out.By = MatchedByCreated

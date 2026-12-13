@@ -72,6 +72,10 @@ func TestParseStatus(t *testing.T) {
 		"9 Volumes (Incomplete due to the author's death)": {Volumes: num(9)},
 		"2 Volumes (Completed)":                            {Status: str("FINISHED"), Volumes: num(2)},
 		"(Ongoing)":                                        {Status: str("RELEASING")},
+		"27 Volumes (Complete) + 3 Side Stories":           {Status: str("FINISHED"), Volumes: num(27)},
+		"150 Chapters (Ongoing) (Scanlated)":               {Status: str("RELEASING"), Chapters: num(150)},
+		"Complete":                                         {Status: str("FINISHED")},
+		"Ongoing":                                          {Status: str("RELEASING")},
 		"14 Volumes":                                       {Volumes: num(14)},
 		"":                                                 {},
 		"Ongoing in Weekly Shounen Jump":                   {},
@@ -158,8 +162,13 @@ func TestSourceFetchAndDiscover(t *testing.T) {
 		switch r.URL.Path {
 		case "/v1/series/55099564912":
 			_, _ = w.Write(fixture(t, "series_55099564912.json"))
+		case "/v1/series/42424242424":
+			// A 404 that is not MangaUpdates' answer (a proxy's page).
+			w.WriteHeader(http.StatusNotFound)
+			_, _ = w.Write([]byte("<html>404 Not Found</html>"))
 		default:
 			w.WriteHeader(http.StatusNotFound)
+			_, _ = w.Write([]byte(seriesGoneBody))
 		}
 	})
 	var limits []int
@@ -183,6 +192,11 @@ func TestSourceFetchAndDiscover(t *testing.T) {
 	_, err = src.Fetch(context.Background(), catalog.Ref{Kind: taxonomy.MediaWork, SourceID: "pb8uwds"})
 	assert.Error(t, err)
 	assert.Equal(t, []string{"/v1/series/55099564912", "/v1/series/19001585632"}, paths, "raw input is never requested")
+	// Any other 404 is not the series being gone.
+	_, err = src.Fetch(context.Background(), catalog.Ref{Kind: taxonomy.MediaWork, SourceID: "42424242424"})
+	assert.ErrorIs(t, err, ErrNotFound)
+	assert.NotErrorIs(t, err, catalog.ErrGone)
+	paths = paths[:len(paths)-1]
 
 	// Canonical ids are asked for as they are, however many digits: a
 	// 7-digit id is not read as a slug, a 6-digit one not as a legacy id.
@@ -204,4 +218,23 @@ func TestSourceFetchAndDiscover(t *testing.T) {
 	assert.Error(t, err)
 	_, err = src.Discover(context.Background(), catalog.DiscoverQuery{Kind: taxonomy.MediaAnime})
 	assert.Error(t, err)
+}
+
+// seriesGoneBody is the shape of MangaUpdates' API error answer (status,
+// reason, context) for a series id it does not have.
+const seriesGoneBody = `{"status":"exception","reason":"The requested series does not exist.","context":{}}`
+
+func TestSeriesNotFound(t *testing.T) {
+	assert.True(t, seriesNotFound([]byte(seriesGoneBody)))
+	assert.True(t, seriesNotFound([]byte(`{"status":"exception","reason":"Series not found"}`)))
+	assert.False(t, seriesNotFound([]byte(`{"status":"exception","reason":"Invalid token"}`)))
+	assert.False(t, seriesNotFound([]byte(`{"status":"success","reason":"series does not exist"}`)))
+	assert.False(t, seriesNotFound([]byte(`<html>404</html>`)))
+	assert.False(t, seriesNotFound(nil))
+}
+
+func TestPayloadDropsRatingsAndUploads(t *testing.T) {
+	got, err := Payload(json.RawMessage(`{"series_id":1,"title":"T","bayesian_rating":7.5,"rating_votes":10,"latest_chapter":99,"last_updated":{"timestamp":1},"rank":{}}`))
+	require.NoError(t, err)
+	assert.JSONEq(t, `{"series_id":1,"title":"T"}`, string(got))
 }

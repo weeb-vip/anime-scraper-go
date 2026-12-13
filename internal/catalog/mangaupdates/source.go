@@ -2,9 +2,11 @@ package mangaupdates
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"strconv"
+	"strings"
 
 	"github.com/weeb-vip/anime-scraper-go/internal/catalog"
 	"github.com/weeb-vip/anime-scraper-go/internal/catalog/httpapi"
@@ -69,7 +71,8 @@ func (s *Source) FetchPayload(ctx context.Context, ref catalog.Ref) (catalog.Fet
 		return catalog.Fetched{}, fmt.Errorf("mangaupdates: %q is not a decimal series id", id)
 	}
 	raw, err := s.Client.Get(ctx, "/series/"+id, nil)
-	if errors.Is(err, ErrNotFound) {
+	var nf *httpapi.NotFoundError
+	if errors.As(err, &nf) && seriesNotFound(nf.Body) {
 		return catalog.Fetched{}, fmt.Errorf("mangaupdates: series %s: %w (%w)", id, catalog.ErrGone, err)
 	}
 	if err != nil {
@@ -113,4 +116,21 @@ func (s *Source) Discover(ctx context.Context, q catalog.DiscoverQuery) ([]catal
 		refs = append(refs, catalog.Ref{Kind: taxonomy.MediaWork, Source: taxonomy.SourceMangaUpdate, SourceID: id})
 	}
 	return refs, nil
+}
+
+// seriesNotFound says a 404's body is MangaUpdates' own answer for a series
+// it does not have: its API error shape, {"status": "exception", "reason":
+// "..."}, with a reason about the series. Any other 404 (an HTML page, an
+// empty body, a route that moved) is not taken as the series being gone,
+// so it never retires a crosswalk row.
+func seriesNotFound(body []byte) bool {
+	var e struct {
+		Status string `json:"status"`
+		Reason string `json:"reason"`
+	}
+	if json.Unmarshal(body, &e) != nil || e.Status != "exception" {
+		return false
+	}
+	r := strings.ToLower(e.Reason)
+	return strings.Contains(r, "series") && (strings.Contains(r, "not found") || strings.Contains(r, "not exist") || strings.Contains(r, "does not exist") || strings.Contains(r, "no series"))
 }

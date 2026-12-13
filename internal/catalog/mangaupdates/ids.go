@@ -77,6 +77,21 @@ func allDigits(s string) bool {
 	return true
 }
 
+// ParseSlug reads the website's base36 slug ("pb8uwds", or with the name
+// after a slash) and returns the decimal id. Unlike ParseID it never reads
+// digits as a decimal or legacy id: MangaDex's "mu" links are always slugs.
+func ParseSlug(s string) (string, error) {
+	s = strings.ToLower(strings.TrimSpace(s))
+	if i := strings.IndexByte(s, '/'); i >= 0 {
+		s = s[:i]
+	}
+	n, err := strconv.ParseInt(s, 36, 64)
+	if s == "" || err != nil || n <= 0 {
+		return "", fmt.Errorf("mangaupdates: bad series slug %q", s)
+	}
+	return strconv.FormatInt(n, 10), nil
+}
+
 // Slug is the base36 form of a decimal id, as in the website's URLs.
 func Slug(id string) string {
 	n, err := strconv.ParseInt(id, 10, 64)

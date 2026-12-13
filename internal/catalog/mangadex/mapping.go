@@ -1,8 +1,8 @@
 package mangadex
 
 import (
+	"bytes"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"sort"
 	"strconv"
@@ -19,19 +19,46 @@ type manga struct {
 	ID         string `json:"id"`
 	Type       string `json:"type"`
 	Attributes struct {
-		Title     map[string]string   `json:"title"`
-		AltTitles []map[string]string `json:"altTitles"`
+		Title     langMap   `json:"title"`
+		AltTitles []langMap `json:"altTitles"`
 		// Links is an object, or [] when the manga has none.
 		Links  json.RawMessage `json:"links"`
 		Status *string         `json:"status"`
 		Tags   []struct {
 			ID         string `json:"id"`
 			Attributes struct {
-				Name map[string]string `json:"name"`
+				Name langMap `json:"name"`
 			} `json:"attributes"`
 		} `json:"tags"`
 		UpdatedAt string `json:"updatedAt"`
 	} `json:"attributes"`
+}
+
+// langMap is a MangaDex localised string ({"en": "..."}). MangaDex's PHP
+// encoder writes an empty one as [] rather than {}; that, and null, decode
+// as empty. A value that is not a string is skipped.
+type langMap map[string]string
+
+func (m *langMap) UnmarshalJSON(b []byte) error {
+	*m = langMap{}
+	var raw map[string]json.RawMessage
+	if err := json.Unmarshal(b, &raw); err != nil {
+		var list []json.RawMessage
+		if json.Unmarshal(b, &list) == nil && len(list) == 0 {
+			return nil // []
+		}
+		if string(bytes.TrimSpace(b)) == "null" {
+			return nil
+		}
+		return err
+	}
+	for k, v := range raw {
+		var s string
+		if json.Unmarshal(v, &s) == nil {
+			(*m)[k] = s
+		}
+	}
+	return nil
 }
 
 // volatile are the manga object's fields that change with every chapter
@@ -67,12 +94,9 @@ var statuses = map[string]string{
 // Links are the ids a manga names in other sources.
 type Links struct {
 	MAL int
-	// MangaUpdates is the decimal series id ("" when absent or a retired
-	// numeric id: see LegacyMU).
+	// MangaUpdates is the decimal series id ("" when absent or not a slug).
 	MangaUpdates string
-	// LegacyMU is set when the "mu" link is an old numeric MangaUpdates id.
-	LegacyMU bool
-	AniList  int
+	AniList      int
 }
 
 // ParseLinks reads attributes.links.
@@ -89,12 +113,10 @@ func ParseLinks(raw json.RawMessage) Links {
 		out.AniList = n
 	}
 	if mu := strings.TrimSpace(m["mu"]); mu != "" {
-		id, err := mangaupdates.ParseID(mu)
-		switch {
-		case err == nil:
+		// MangaDex's "mu" is always the website's base36 slug, digits or
+		// not: never read as a decimal or a legacy numeric id.
+		if id, err := mangaupdates.ParseSlug(mu); err == nil {
 			out.MangaUpdates = id
-		case isLegacy(err):
-			out.LegacyMU = true
 		}
 	}
 	return out
@@ -174,9 +196,15 @@ func titleLang(code string) string {
 	return "synonym"
 }
 
-// updatedAt is a manga's attributes.updatedAt.
+// updatedAt is a manga's attributes.updatedAt and id. It reads only those
+// two fields, so a record that does not map still pages.
 func updatedAt(raw json.RawMessage) (time.Time, string) {
-	var m manga
+	var m struct {
+		ID         string `json:"id"`
+		Attributes struct {
+			UpdatedAt string `json:"updatedAt"`
+		} `json:"attributes"`
+	}
 	if json.Unmarshal(raw, &m) != nil {
 		return time.Time{}, ""
 	}
@@ -195,5 +223,3 @@ func sortedKeys(m map[string]string) []string {
 	sort.Strings(keys)
 	return keys
 }
-
-func isLegacy(err error) bool { return errors.Is(err, mangaupdates.ErrLegacyID) }

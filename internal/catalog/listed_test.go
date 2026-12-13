@@ -12,6 +12,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"github.com/weeb-vip/anime-scraper-go/internal/db/repositories/external_id"
 	"github.com/weeb-vip/anime-scraper-go/internal/logger"
+	"github.com/weeb-vip/anime-scraper-go/internal/progress"
 	"github.com/weeb-vip/anime-scraper-go/internal/taxonomy"
 )
 
@@ -119,4 +120,128 @@ func TestListedSyncRecordsFailuresAndRetiresGoneSeries(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, []string{"1", "3"}, src.asked)
 	assert.Contains(t, d.touched, "1")
+}
+
+// Every request answers "series gone": the run retires five, then stops
+// rather than empty the crosswalk.
+func TestListedSyncStopsAfterFiveRetirementsInARow(t *testing.T) {
+	ids := []string{"1", "2", "3", "4", "5", "6", "7", "8"}
+	s, src, d := newListed(t, quietLog(), ids...)
+	for _, id := range ids {
+		src.fail[id] = fmt.Errorf("mangaupdates: series %s: %w", id, ErrGone)
+	}
+	_, err := s.Run(context.Background(), SyncOptions{Query: DiscoverQuery{Kind: taxonomy.MediaWork}})
+	require.ErrorIs(t, err, ErrStopRun)
+	assert.Len(t, src.asked, 5)
+	left, err := d.SourceIDs(context.Background(), "work", "mangaupdates", 0)
+	require.NoError(t, err)
+	assert.Len(t, left, 3, "five retired, three kept")
+}
+
+// Retirements are also capped at a tenth of the tries (from 20 tries on),
+// even when they are not in a row.
+func TestListedSyncStopsWhenRetirementsPassATenth(t *testing.T) {
+	var ids []string
+	for i := 0; i < 40; i++ {
+		ids = append(ids, fmt.Sprintf("%02d", i))
+	}
+	s, src, _ := newListed(t, quietLog(), ids...)
+	// Every fourth one is gone: never five in a row, but a quarter.
+	for i := 0; i < 40; i += 4 {
+		src.fail[ids[i]] = ErrGone
+	}
+	_, err := s.Run(context.Background(), SyncOptions{Query: DiscoverQuery{Kind: taxonomy.MediaWork}})
+	require.ErrorIs(t, err, ErrStopRun)
+	assert.Less(t, len(src.asked), 40)
+	assert.GreaterOrEqual(t, len(src.asked), 20)
+}
+
+// A source that reads a record but cannot map it fails that record alone.
+type unmappableSource struct{ matchOnlySource }
+
+func (s *unmappableSource) DiscoverRecords(_ context.Context, _ DiscoverQuery, fn func(Fetched) error) error {
+	for _, id := range []string{"1", "2", "3"} {
+		f := Fetched{Record: s.records[id]}
+		if id == "2" {
+			f = Fetched{Record: &Record{Ref: Ref{Kind: taxonomy.MediaWork, Source: taxonomy.SourceMangaDex, SourceID: id}}, Err: errors.New("mangadex: decoding manga: bad title")}
+		}
+		if err := fn(f); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func TestSyncCountsAnUnmappableRecordFailedAndCarriesOn(t *testing.T) {
+	src := &unmappableSource{matchOnlySource{fakeSource{records: map[string]*Record{
+		"1": mangaDexRecord("1", "13", ""), "3": mangaDexRecord("3", "14", ""),
+	}}}}
+	var logs bytes.Buffer
+	s, _, m := newSyncer(src, logger.New(logger.LevelInfo, &logs))
+	m.malIDs[13], m.malIDs[14] = "w1", "w2"
+	m.rows["w1"], m.rows["w2"] = Values{}, Values{}
+	p := &recordingProgress{}
+	s.Progress = p
+	sum, err := s.Run(context.Background(), SyncOptions{Query: DiscoverQuery{Kind: taxonomy.MediaWork, UpdatedSince: &now}})
+	require.NoError(t, err)
+	assert.Equal(t, Summary{Seen: 3, Matched: 2, Failed: 1}, sum)
+	assert.Contains(t, logs.String(), "WARN [ScraperCommandModule] Could not map mangadex:work:2: mangadex: decoding manga: bad title")
+	assert.Equal(t, []string{"1", "3"}, p.begun, "no item for a record not known to be ours")
+}
+
+// A crosswalk conflict found while matching is logged inside the title's
+// item: the Warn carries its id and marks it partial.
+func TestMatchOnlyConflictLandsInTheItem(t *testing.T) {
+	src := &matchOnlySource{fakeSource{records: map[string]*Record{"1": mangaDexRecord("1", "13", "22222222222")}}}
+	var logs bytes.Buffer
+	log := logger.New(logger.LevelInfo, &logs)
+	s, d, m := newSyncer(src, log)
+	m.malIDs[13] = "w1"
+	m.rows["w1"] = Values{}
+	_, err := d.LinkExternalID(context.Background(), &external_id.ExternalID{MediaKind: "work", Source: "mangaupdates", SourceID: "11111111111", MediaID: "w1", MatchedBy: "crossref"})
+	require.NoError(t, err)
+
+	sink := &eventSink{}
+	tracker := progress.NewTracker("run", sink, 1, logger.TrackerLog(log), nil)
+	s.Progress = trackerProgress{tracker}
+	_, err = s.Run(context.Background(), SyncOptions{Query: DiscoverQuery{Kind: taxonomy.MediaWork}})
+	require.NoError(t, err)
+
+	assert.Contains(t, logs.String(), "WARN [ScraperCommandModule] [item:mangadex:1] Crossref conflict")
+	var outcome string
+	for _, e := range sink.events {
+		if f, ok := e.(*progress.ItemFinished); ok {
+			outcome = f.Outcome
+		}
+	}
+	assert.Equal(t, "partial", outcome)
+}
+
+// trackerProgress is the commands package's syncProgress, for these tests.
+type trackerProgress struct{ t *progress.Tracker }
+
+func (p trackerProgress) Begin(ctx context.Context, rec *Record) (context.Context, func(error)) {
+	q := p.t.Enqueue(ctx, progress.Data{"type": rec.Ref.Source, "id": rec.Ref.SourceID, "url": rec.URL, "title": rec.Title()})
+	tctx, scope := p.t.Start(ctx, q, 1)
+	return tctx, func(err error) {
+		if err != nil {
+			p.t.Fail(q, err, false)
+			return
+		}
+		p.t.Finish(q, scope)
+	}
+}
+
+type eventSink struct{ events []progress.Event }
+
+func (s *eventSink) Publish(e progress.Event) { s.events = append(s.events, e) }
+func (s *eventSink) Flush()                   {}
+
+// With --ids the limit stops the fetching, not only the syncing.
+func TestListedSyncIDsStopFetchingAtTheLimit(t *testing.T) {
+	s, src, _ := newListed(t, quietLog(), "1", "2", "3")
+	sum, err := s.Run(context.Background(), SyncOptions{Query: DiscoverQuery{Kind: taxonomy.MediaWork, Limit: 1}, IDs: []string{"1", "2", "3"}})
+	require.NoError(t, err)
+	assert.Equal(t, 1, sum.Seen)
+	assert.Equal(t, []string{"1"}, src.asked)
 }

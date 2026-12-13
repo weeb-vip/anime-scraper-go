@@ -187,18 +187,28 @@ and `--max-read N` stops after reading N records, ours or not.
 N least recently tried). Every try is recorded in `external_id.checked_at`,
 whether the series was stored, unchanged or could not be fetched, so
 `--limit` walks on through the crosswalk run after run. A series
-MangaUpdates answers 404 for is retired: its `external_id` row is removed
-(logged at Info with the work and series ids). `--ids` takes series ids (`55099564912`), URL slugs
+MangaUpdates answers 404 for, with its own "no such series" error body, is
+retired: its `external_id` row is removed (logged at Info with the work and
+series ids). Any other 404 is a failed try, not a retirement. Five
+retirements in a row, or more than a tenth of at least 20 tries, stop the
+run instead: a source that suddenly says everything is gone is more likely
+broken. `--ids` takes series ids (`55099564912`), URL slugs
 (`pb8uwds`) or series URLs; MangaUpdates' old numeric ids are retired and
 refused. There is no `--updated-since`: the API has no "changed since"
 listing for series. `--per-minute` defaults to 30 (at most 60).
 
 How the crosswalk works, and what each source contributes:
 
-- MangaDex `attributes.links` gives `mal` and `mu`. The `mu` value is a base36
-  slug (`pb8uwds`) for new ids, decoded to the decimal series id the API
-  takes; an old numeric id (up to 6 digits) is dropped, since MangaUpdates
-  answers 404/410 for those and nothing maps them. MangaDex's `al` link is not
+- `sync mangadex --updated-since` pages by key: each page starts at the
+  last `updatedAt` the previous one reached, so a manga updated during the
+  walk cannot push others out of it (offset paging would); only when a
+  whole page shares one instant does it page by offset within that instant.
+  A manga that does not map fails alone (Warn, counted failed) and the walk
+  carries on; MangaDex's `[]` for an empty localised string is read as
+  empty.
+- MangaDex `attributes.links` gives `mal` and `mu`. The `mu` value is always
+  the website's base36 slug (`pb8uwds`), decoded to the decimal series id
+  the API takes; it is never read as a decimal or old numeric id. MangaDex's `al` link is not
   used: AniList ids come from AniList's own `idMal`.
 - A crossref into a third source (not MAL) that matches nothing yet is linked
   to the title the record matched (`external_id.matched_by = 'crossref'`);
@@ -209,7 +219,9 @@ How the crosswalk works, and what each source contributes:
   manga names a different id for that work, it is a conflict (Warn) and the
   work keeps its id.
 - MangaUpdates' status line ("27 Volumes (Complete)") gives the status
-  (whole words: "Incomplete" gives no status rather than a guess) and the
+  (whole words: "Incomplete" gives no status rather than a guess; only the
+  count, unit and first bracket at the start count, and a bare "Complete" or
+  "Ongoing" line works too) and the
   volume count (chapters only when the line counts chapters). Its
   `latest_chapter` follows scanlation releases across editions and is not
   used. Genres become source tags (`genre:<name>`); its user-voted categories
@@ -286,7 +298,7 @@ The scraper is meant to be gentle with the sites it reads:
   sites using its API. The client defaults to one request a second.
 - Both send a plain `User-Agent` naming this project, pause every caller on
   429/403 (honouring `Retry-After` / `X-RateLimit-Retry-After`), retry 5xx
-  with a doubling wait, and stop the run after five failures in a row.
+  with a doubling wait, and stop the run on the sixth refusal in a row.
 
 ## Deployment
 

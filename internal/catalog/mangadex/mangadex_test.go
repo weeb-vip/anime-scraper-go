@@ -86,7 +86,11 @@ func TestParseLinks(t *testing.T) {
 	assert.Equal(t, Links{}, ParseLinks(nil))
 	assert.Equal(t, Links{MAL: 2, AniList: 30002, MangaUpdates: "51239621230"},
 		ParseLinks(json.RawMessage(`{"mal":"2","al":"30002","mu":"njeqwry"}`)))
-	assert.Equal(t, Links{MAL: 2, LegacyMU: true}, ParseLinks(json.RawMessage(`{"mal":"2","mu":"2"}`)), "an old numeric MangaUpdates id")
+	// "mu" is always a base36 slug, even when it is all digits: "1234567"
+	// is 1234567 in base36, not a decimal id nor a legacy one.
+	assert.Equal(t, Links{MAL: 2, MangaUpdates: "2"}, ParseLinks(json.RawMessage(`{"mal":"2","mu":"2"}`)))
+	assert.Equal(t, Links{MangaUpdates: "2302946863"}, ParseLinks(json.RawMessage(`{"mu":"1234567"}`)))
+	assert.Equal(t, Links{MangaUpdates: "55099564912"}, ParseLinks(json.RawMessage(`{"mu":"pb8uwds"}`)))
 	assert.Equal(t, Links{}, ParseLinks(json.RawMessage(`{"mal":"x","mu":"!"}`)))
 }
 
@@ -164,6 +168,18 @@ type fakeCatalog struct {
 	times  []time.Time
 	mu     sync.Mutex
 	asks   []string
+	// served, when set, runs after each answer (to update manga mid-walk).
+	served func(f *fakeCatalog, n int)
+}
+
+// touch gives item i a new updatedAt (and its JSON with it).
+func (f *fakeCatalog) touch(i int, at time.Time) {
+	var m map[string]any
+	require.NoError(f.t, json.Unmarshal(f.items[i], &m))
+	m["attributes"].(map[string]any)["updatedAt"] = at.Format(time.RFC3339)
+	b, err := json.Marshal(m)
+	require.NoError(f.t, err)
+	f.items[i], f.times[i] = b, at
 }
 
 func newFakeCatalog(t *testing.T, n, window int, start time.Time) *fakeCatalog {
@@ -211,17 +227,24 @@ func (f *fakeCatalog) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		_, _ = w.Write([]byte(`{"result":"error","errors":[{"detail":"offset + limit > window"}]}`))
 		return
 	}
-	var match []json.RawMessage
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	// Ordered by updatedAt, as MangaDex does (ties in catalogue order).
+	var idx []int
 	for i, at := range f.times {
 		if !at.Before(since) {
-			match = append(match, f.items[i])
+			idx = append(idx, i)
 		}
 	}
+	sort.SliceStable(idx, func(a, b int) bool { return f.times[idx[a]].Before(f.times[idx[b]]) })
 	page := []json.RawMessage{}
-	if offset < len(match) {
-		page = match[offset:min(offset+limit, len(match))]
+	for _, i := range idx[min(offset, len(idx)):min(offset+limit, len(idx))] {
+		page = append(page, f.items[i])
 	}
-	_ = json.NewEncoder(w).Encode(collection{Data: page, Limit: limit, Offset: offset, Total: len(match)})
+	_ = json.NewEncoder(w).Encode(collection{Data: page, Limit: limit, Offset: offset, Total: len(idx)})
+	if f.served != nil {
+		f.served(f, len(f.asks))
+	}
 }
 
 func TestDiscoverRecordsPagesPastTheWindow(t *testing.T) {
@@ -281,4 +304,99 @@ func TestDiscoverRecordsWindowEndsInsideAnInstant(t *testing.T) {
 		want = append(want, fmt.Sprintf("00000000-0000-4000-8000-%012d", i))
 	}
 	assert.Equal(t, want, ids, "each once, the third at T included")
+}
+
+// A manga already handed on is updated during the walk: it moves to the end
+// of the list. Offset paging would then skip the manga that slid into its
+// place; paging by key does not.
+func TestDiscoverRecordsSurvivesUpdatesMidWalk(t *testing.T) {
+	t0 := time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
+	var times []time.Time
+	for i := 0; i < 8; i++ {
+		times = append(times, t0.Add(time.Duration(i)*time.Second))
+	}
+	fc := newFakeCatalogAt(t, 100, times)
+	fc.served = func(f *fakeCatalog, n int) {
+		if n == 1 {
+			f.touch(0, t0.Add(time.Hour)) // the first manga is edited
+		}
+	}
+	s := testSource(t, fc.ServeHTTP)
+	s.PerPage, s.Window = 3, 100
+
+	seen := map[string]bool{}
+	err := s.DiscoverRecords(context.Background(), catalog.DiscoverQuery{Kind: taxonomy.MediaWork, UpdatedSince: &t0}, func(f catalog.Fetched) error {
+		seen[f.Record.Ref.SourceID] = true
+		return nil
+	})
+	require.NoError(t, err)
+	for i := 0; i < 8; i++ {
+		assert.True(t, seen[fmt.Sprintf("00000000-0000-4000-8000-%012d", i)], "manga %d handed on", i)
+	}
+}
+
+// More manga share one instant than fit a page: the walk pages by offset
+// within that instant, then moves on.
+func TestDiscoverRecordsPagesWithinOneInstant(t *testing.T) {
+	t0 := time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
+	at := t0.Add(time.Second)
+	fc := newFakeCatalogAt(t, 100, []time.Time{t0, at, at, at, at, at, at.Add(time.Second)})
+	s := testSource(t, fc.ServeHTTP)
+	s.PerPage, s.Window = 2, 100
+
+	var ids []string
+	err := s.DiscoverRecords(context.Background(), catalog.DiscoverQuery{Kind: taxonomy.MediaWork, UpdatedSince: &t0}, func(f catalog.Fetched) error {
+		ids = append(ids, f.Record.Ref.SourceID)
+		return nil
+	})
+	require.NoError(t, err)
+	var want []string
+	for i := 0; i < 7; i++ {
+		want = append(want, fmt.Sprintf("00000000-0000-4000-8000-%012d", i))
+	}
+	assert.Equal(t, want, ids)
+}
+
+// MangaDex's PHP encoder writes an empty localised string as []. A title
+// of [] (and altTitles and tag names of []) map; a manga that cannot map
+// at all is handed on as failed, and the walk carries on past it.
+func TestDiscoverRecordsToleratesPHPEmptyMaps(t *testing.T) {
+	t0 := time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
+	fc := newFakeCatalogAt(t, 100, []time.Time{t0, t0.Add(time.Second), t0.Add(2 * time.Second), t0.Add(3 * time.Second)})
+	set := func(i int, edit func(attrs map[string]any)) {
+		var m map[string]any
+		require.NoError(t, json.Unmarshal(fc.items[i], &m))
+		edit(m["attributes"].(map[string]any))
+		b, err := json.Marshal(m)
+		require.NoError(t, err)
+		fc.items[i] = b
+	}
+	set(1, func(a map[string]any) {
+		a["title"] = []any{}
+		a["altTitles"] = []any{[]any{}, map[string]any{"en": "Alt"}}
+		a["tags"] = []any{map[string]any{"id": "t1", "attributes": map[string]any{"name": []any{}}}}
+	})
+	set(2, func(a map[string]any) { a["title"] = "not a map" })
+	s := testSource(t, fc.ServeHTTP)
+	s.PerPage, s.Window = 10, 100
+
+	var ok, failed []string
+	err := s.DiscoverRecords(context.Background(), catalog.DiscoverQuery{Kind: taxonomy.MediaWork, UpdatedSince: &t0}, func(f catalog.Fetched) error {
+		if f.Err != nil {
+			failed = append(failed, f.Record.Ref.SourceID)
+		} else {
+			ok = append(ok, f.Record.Ref.SourceID)
+		}
+		return nil
+	})
+	require.NoError(t, err)
+	id := func(i int) string { return fmt.Sprintf("00000000-0000-4000-8000-%012d", i) }
+	assert.Equal(t, []string{id(0), id(1), id(3)}, ok)
+	assert.Equal(t, []string{id(2)}, failed)
+
+	rec, err := MapManga(fc.items[1])
+	require.NoError(t, err)
+	assert.Equal(t, []catalog.Title{{Lang: "synonym", Text: "Alt"}}, rec.Titles)
+	require.Len(t, rec.Tags, 1)
+	assert.Empty(t, rec.Tags[0].Name)
 }

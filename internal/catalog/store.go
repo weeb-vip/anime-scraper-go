@@ -15,6 +15,10 @@ type Fetched struct {
 	// Payload is the source's raw JSON for the title (stored in
 	// source_record.payload and hashed). Empty means the record itself.
 	Payload json.RawMessage
+	// Err is set when the source read the title but could not map it:
+	// Record then carries only its Ref. The sync counts it failed (Warn)
+	// and carries on with the next title.
+	Err error
 }
 
 func (f Fetched) payload() (json.RawMessage, error) {

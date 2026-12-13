@@ -162,7 +162,9 @@ func (s *Source) FetchBatch(ctx context.Context, kind taxonomy.MediaKind, ids []
 		for _, raw := range c.Data {
 			f, err := fetched(raw)
 			if err != nil {
-				return out, err
+				// One manga that does not map fails alone.
+				_, id := updatedAt(raw)
+				f = catalog.Fetched{Record: &catalog.Record{Ref: catalog.Ref{Kind: taxonomy.MediaWork, Source: taxonomy.SourceMangaDex, SourceID: id}}, Err: err}
 			}
 			out = append(out, f)
 		}
@@ -181,10 +183,19 @@ func (s *Source) Discover(ctx context.Context, q catalog.DiscoverQuery) ([]catal
 }
 
 // DiscoverRecords walks every manga MangaDex changed since q.UpdatedSince,
-// oldest change first, PerPage at a time. MangaDex refuses offset + limit
-// past 10,000, so when a window is used up the walk starts a new one at the
-// last updatedAt seen (manga seen at that instant are not repeated). A full
+// oldest change first, PerPage at a time.
+//
+// It pages by key, not by offset: after each page the next request starts
+// at the last updatedAt the page held (offset 0), skipping the ids already
+// handed on at that instant. Offset paging within one updatedAtSince would
+// skip manga whenever one already read is updated during the walk (it moves
+// to the end and everything after it shifts back a place), and MangaDex
+// refuses offset + limit past 10,000 anyway. Only when a whole page shares
+// one instant does the walk page by offset, within that instant. A full
 // crosswalk is a walk since a date before MangaDex (2018-01-01).
+//
+// A manga that does not map is handed on with Fetched.Err set (the sync
+// counts it failed and carries on); it never stops the walk.
 func (s *Source) DiscoverRecords(ctx context.Context, q catalog.DiscoverQuery, fn func(catalog.Fetched) error) error {
 	if q.Kind != taxonomy.MediaWork {
 		return fmt.Errorf("mangadex: only works, not %s", q.Kind)
@@ -197,12 +208,10 @@ func (s *Source) DiscoverRecords(ctx context.Context, q catalog.DiscoverQuery, f
 	}
 	since := q.UpdatedSince.UTC().Truncate(time.Second)
 	per := s.perPage()
-	offset := 0
+	offset := 0 // only within one instant (a page that all shares since)
 	seen := 0
-	// ids already handed on at the instant the current window starts.
-	atSince := map[string]bool{}
-	var last time.Time
-	lastIDs := map[string]bool{}
+	// handed is the ids already handed on whose updatedAt is since.
+	handed := map[string]bool{}
 	for {
 		query := url.Values{
 			"limit":            {strconv.Itoa(per)},
@@ -214,22 +223,31 @@ func (s *Source) DiscoverRecords(ctx context.Context, q catalog.DiscoverQuery, f
 		if err != nil {
 			return err
 		}
+		last := since
+		atLast := maps.Clone(handed)
 		for _, raw := range c.Data {
 			at, id := updatedAt(raw)
+			at = at.UTC().Truncate(time.Second)
 			if !at.IsZero() {
 				switch {
 				case at.After(last):
-					last, lastIDs = at, map[string]bool{id: true}
+					last, atLast = at, map[string]bool{id: true}
 				case at.Equal(last):
-					lastIDs[id] = true
+					atLast[id] = true
 				}
 			}
-			if atSince[id] {
+			if handed[id] {
 				continue
 			}
 			f, err := fetched(raw)
 			if err != nil {
-				return err
+				f = catalog.Fetched{
+					Record: &catalog.Record{
+						Ref: catalog.Ref{Kind: taxonomy.MediaWork, Source: taxonomy.SourceMangaDex, SourceID: id},
+						URL: "https://mangadex.org/title/" + id,
+					},
+					Err: err,
+				}
 			}
 			if err := fn(f); err != nil {
 				return err
@@ -239,19 +257,19 @@ func (s *Source) DiscoverRecords(ctx context.Context, q catalog.DiscoverQuery, f
 				return nil
 			}
 		}
-		offset += len(c.Data)
-		if len(c.Data) == 0 || offset >= c.Total {
+		if len(c.Data) == 0 || offset+len(c.Data) >= c.Total {
 			return nil
 		}
+		if last.After(since) {
+			// The next page starts at the last instant this one reached.
+			since, offset, handed = last, 0, atLast
+			continue
+		}
+		// The whole page shares since: page through that instant.
+		offset += len(c.Data)
+		handed = atLast
 		if offset+per > s.window() {
-			next := last.UTC().Truncate(time.Second)
-			if !next.After(since) {
-				// A whole window at one instant: cannot page past it.
-				return fmt.Errorf("mangadex: more than %d manga updated at %s; cannot page further", s.window(), since.Format(time.RFC3339))
-			}
-			// A copy: lastIDs keeps growing in the new window, and an id
-			// added there is not one handed on before it.
-			since, offset, atSince = next, 0, maps.Clone(lastIDs)
+			return fmt.Errorf("mangadex: more than %d manga updated at %s; cannot page further", s.window(), since.Format(time.RFC3339))
 		}
 	}
 }

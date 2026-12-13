@@ -36,6 +36,17 @@ const UserAgent = "weeb-vip-anime-scraper/1.0 (+https://github.com/weeb-vip/anim
 // ErrNotFound is a 404 answer.
 var ErrNotFound = errors.New("not found")
 
+// NotFoundError is a 404 with its body, so a source can tell its own "no
+// such title" answer from any other 404 (a proxy's, a moved route's). It
+// is ErrNotFound to errors.Is.
+type NotFoundError struct {
+	Name, Path string
+	Body       []byte
+}
+
+func (e *NotFoundError) Error() string { return fmt.Sprintf("%s: %s: %s", e.Name, e.Path, ErrNotFound) }
+func (e *NotFoundError) Unwrap() error { return ErrNotFound }
+
 // Client is one API's client.
 type Client struct {
 	// Name is the API's name in logs and errors ("MangaUpdates").
@@ -160,7 +171,7 @@ func (c *Client) Do(ctx context.Context, method, path string, query url.Values, 
 			return resp, nil
 		case status == http.StatusNotFound:
 			c.answered()
-			return nil, fmt.Errorf("%s: %s: %w", c.Name, path, ErrNotFound)
+			return nil, &NotFoundError{Name: c.Name, Path: path, Body: resp}
 		case status == http.StatusTooManyRequests || status == http.StatusForbidden:
 			wait := retryAfter(header, c.now())
 			if err := c.refused(ctx, fmt.Sprintf("HTTP %d", status), wait); err != nil {
