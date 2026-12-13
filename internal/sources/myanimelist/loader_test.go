@@ -6,13 +6,13 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
 	"github.com/PuerkitoBio/goquery"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-	"github.com/weeb-vip/anime-scraper-go/internal/crawler"
 	"github.com/weeb-vip/anime-scraper-go/internal/fetch"
 	"github.com/weeb-vip/anime-scraper-go/internal/logger"
 	"github.com/weeb-vip/anime-scraper-go/internal/progress"
@@ -21,93 +21,197 @@ import (
 const restrictedHTML = `<html><body><div class="display-submit"><p class="caption">We are temporarily restricting site connections due to heavy access.
         Please click "Submit" to verify that you are not a bot.</p><button type="submit">Submit</button></div></body></html>`
 
-// scriptedFetcher returns its responses in order.
+type response func() (*fetch.Page, error)
+
+// scriptedFetcher returns its responses in order, then repeats the last.
 type scriptedFetcher struct {
-	responses []func() (*fetch.Page, error)
+	mu        sync.Mutex
+	responses []response
 	calls     int
 }
 
-func (s *scriptedFetcher) Fetch(_ context.Context, url string, _ fetch.Options) (*fetch.Page, error) {
-	r := s.responses[s.calls]
+func (s *scriptedFetcher) Fetch(context.Context, string, fetch.Options) (*fetch.Page, error) {
+	s.mu.Lock()
+	i := s.calls
+	if i >= len(s.responses) {
+		i = len(s.responses) - 1
+	}
 	s.calls++
+	r := s.responses[i]
+	s.mu.Unlock()
 	return r()
 }
 func (s *scriptedFetcher) Close() error { return nil }
 
-func htmlPage(body string, partial bool) func() (*fetch.Page, error) {
+func htmlPage(body string, partial bool) response {
 	return func() (*fetch.Page, error) {
 		doc, err := goquery.NewDocumentFromReader(strings.NewReader(body))
-		return &fetch.Page{Doc: doc, Partial: partial}, err
+		return &fetch.Page{Doc: doc, Partial: partial, Status: 200}, err
 	}
 }
 
-func newTestLoader(f fetch.Fetcher, logs *bytes.Buffer) (*Loader, *[]time.Duration) {
-	l := NewLoader(f, logger.New(logger.LevelDebug, logs))
-	var slept []time.Duration
-	l.sleep = func(_ context.Context, d time.Duration) error { slept = append(slept, d); return nil }
-	return l, &slept
+func httpStatus(code int, retryAfter time.Duration) response {
+	return func() (*fetch.Page, error) {
+		return nil, &fetch.StatusError{Status: code, URL: "u", RetryAfter: retryAfter}
+	}
+}
+
+var okPage = htmlPage(`<html><body><h1>ok</h1></body></html>`, false)
+
+// testLoader has a fake clock: sleeping moves it forward.
+type testLoader struct {
+	*Loader
+	mu    sync.Mutex
+	clock time.Time
+	slept []time.Duration
+	logs  *bytes.Buffer
+}
+
+func newTestLoader(f fetch.Fetcher) *testLoader {
+	tl := &testLoader{clock: time.Date(2026, 12, 13, 15, 0, 0, 0, time.UTC), logs: &bytes.Buffer{}}
+	tl.Loader = NewLoader(f, logger.New(logger.LevelDebug, tl.logs))
+	tl.Loader.now = func() time.Time { tl.mu.Lock(); defer tl.mu.Unlock(); return tl.clock }
+	tl.Loader.sleep = func(_ context.Context, d time.Duration) error {
+		tl.mu.Lock()
+		defer tl.mu.Unlock()
+		tl.slept = append(tl.slept, d)
+		tl.clock = tl.clock.Add(d)
+		return nil
+	}
+	return tl
 }
 
 func TestLoaderBacksOffFromTheHeavyAccessPageWithoutSubmittingIt(t *testing.T) {
-	var logs bytes.Buffer
-	f := &scriptedFetcher{responses: []func() (*fetch.Page, error){
-		htmlPage(restrictedHTML, false),
-		htmlPage(`<html><body><h1>ok</h1></body></html>`, false),
-	}}
-	l, slept := newTestLoader(f, &logs)
+	f := &scriptedFetcher{responses: []response{htmlPage(restrictedHTML, false), okPage}}
+	l := newTestLoader(f)
 	page, err := l.Load(context.Background(), "https://myanimelist.net/anime/1", fetch.Options{})
 	require.NoError(t, err)
 	assert.Equal(t, "ok", page.Doc.Find("h1").Text())
-	assert.Equal(t, []time.Duration{35 * time.Second}, *slept)
+	assert.Equal(t, []time.Duration{35 * time.Second}, l.slept)
 	assert.Equal(t, 2, f.calls, "loaded again, never submitted")
+	assert.Contains(t, l.logs.String(), "every worker pauses for 35s")
 }
 
-func TestLoaderGivesUpAfterRepeatedRestriction(t *testing.T) {
-	var logs bytes.Buffer
-	f := &scriptedFetcher{}
-	for i := 0; i < 4; i++ {
-		f.responses = append(f.responses, htmlPage(restrictedHTML, false))
+func TestLoaderTreatsErrorStatusesAsRefusals(t *testing.T) {
+	// The block that looped the first Go manga run: MAL answered 405 to
+	// everything, and the page was read as an empty one.
+	for _, code := range []int{403, 405, 429, 503} {
+		f := &scriptedFetcher{responses: []response{httpStatus(code, 0), okPage}}
+		l := newTestLoader(f)
+		_, err := l.Load(context.Background(), "u", fetch.Options{})
+		require.NoError(t, err, code)
+		assert.Equal(t, []time.Duration{35 * time.Second}, l.slept, code)
 	}
-	l, slept := newTestLoader(f, &logs)
+}
+
+func TestLoaderGivesTheItemBackAfterThreeRefusals(t *testing.T) {
+	f := &scriptedFetcher{responses: []response{htmlPage(restrictedHTML, false)}}
+	l := newTestLoader(f)
 	_, err := l.Load(context.Background(), "https://myanimelist.net/anime/1", fetch.Options{})
 	assert.ErrorIs(t, err, ErrRestricted)
-	assert.Equal(t, []time.Duration{35 * time.Second, 70 * time.Second, 140 * time.Second}, *slept, "doubling backoff")
+	assert.Equal(t, 3, f.calls)
+	assert.Equal(t, []time.Duration{35 * time.Second, 70 * time.Second}, l.slept, "doubling; the third refusal returns at once")
+	assert.Equal(t, 3, l.blocked, "refusals in a row carry over to the next item")
 }
 
-func TestLoaderRetryAfterAndNotFound(t *testing.T) {
-	var logs bytes.Buffer
-	f := &scriptedFetcher{responses: []func() (*fetch.Page, error){
+func TestLoaderStopsTheRunAfterTooManyRefusalsInARow(t *testing.T) {
+	f := &scriptedFetcher{responses: []response{httpStatus(405, 0)}}
+	l := newTestLoader(f)
+	var err error
+	for i := 0; i < 5 && err == nil || errors.Is(err, ErrRestricted) && !isFatalErr(err); i++ {
+		_, err = l.Load(context.Background(), fmt.Sprintf("u%d", i), fetch.Options{})
+	}
+	require.True(t, isFatalErr(err), "the run stops: %v", err)
+	assert.ErrorIs(t, err, ErrRestricted)
+	assert.Equal(t, 7, f.calls, "six pauses, then the seventh refusal stops it")
+	assert.Equal(t, []time.Duration{35 * time.Second, 70 * time.Second, 140 * time.Second, 280 * time.Second, 560 * time.Second, 1120 * time.Second}, l.slept)
+	assert.Contains(t, l.logs.String(), "7 refusals in a row, the last HTTP 405")
+
+	// Once stopped, nothing else is fetched.
+	_, err = l.Load(context.Background(), "next", fetch.Options{})
+	assert.True(t, isFatalErr(err))
+	assert.Equal(t, 7, f.calls)
+}
+
+func TestLoaderASuccessResetsTheRunOfRefusals(t *testing.T) {
+	f := &scriptedFetcher{responses: []response{httpStatus(429, 0), okPage, httpStatus(429, 0), okPage}}
+	l := newTestLoader(f)
+	for i := 0; i < 2; i++ {
+		_, err := l.Load(context.Background(), "u", fetch.Options{})
+		require.NoError(t, err)
+	}
+	assert.Equal(t, []time.Duration{35 * time.Second, 35 * time.Second}, l.slept, "the second refusal starts over at 35s")
+}
+
+func TestLoaderPauseIsSharedByEveryWorker(t *testing.T) {
+	f := &scriptedFetcher{}
+	l := newTestLoader(f)
+	// Worker A's request is refused while it is in flight, another worker
+	// starts a 20s pause: A's refusal neither counts nor lengthens the pause,
+	// and A waits it out before loading again.
+	f.responses = []response{
 		func() (*fetch.Page, error) {
-			return nil, &fetch.StatusError{Status: 429, RetryAfter: 2 * time.Minute}
+			l.Loader.mu.Lock()
+			l.Loader.pausedUntil = l.clock.Add(20 * time.Second)
+			l.Loader.blocked = 1
+			l.Loader.mu.Unlock()
+			return nil, &fetch.StatusError{Status: 405, URL: "a"}
 		},
-		htmlPage(`<p>ok</p>`, false),
-	}}
-	l, slept := newTestLoader(f, &logs)
+		okPage,
+	}
+	_, err := l.Load(context.Background(), "a", fetch.Options{})
+	require.NoError(t, err)
+	assert.Equal(t, []time.Duration{20 * time.Second}, l.slept)
+	assert.Equal(t, 2, f.calls)
+
+	// And a worker starting a load during a pause waits before fetching.
+	l.Loader.pausedUntil = l.clock.Add(15 * time.Second)
+	l.slept = nil
+	_, err = l.Load(context.Background(), "b", fetch.Options{})
+	require.NoError(t, err)
+	assert.Equal(t, []time.Duration{15 * time.Second}, l.slept)
+	assert.Equal(t, 3, f.calls, "one fetch, after the pause")
+}
+
+func TestLoaderRetryAfterWinsWhenLonger(t *testing.T) {
+	f := &scriptedFetcher{responses: []response{httpStatus(429, 2*time.Minute), okPage}}
+	l := newTestLoader(f)
 	_, err := l.Load(context.Background(), "u", fetch.Options{})
 	require.NoError(t, err)
-	assert.Equal(t, []time.Duration{2 * time.Minute}, *slept, "Retry-After wins when longer")
+	assert.Equal(t, []time.Duration{2 * time.Minute}, l.slept)
+}
 
-	f = &scriptedFetcher{responses: []func() (*fetch.Page, error){
-		func() (*fetch.Page, error) { return nil, fmt.Errorf("%w: u", fetch.ErrNotFound) },
-	}}
-	l, _ = newTestLoader(f, &logs)
-	_, err = l.Load(context.Background(), "u", fetch.Options{})
+func TestLoaderNotFoundIsPermanent(t *testing.T) {
+	f := &scriptedFetcher{responses: []response{func() (*fetch.Page, error) { return nil, fmt.Errorf("%w: u", fetch.ErrNotFound) }}}
+	l := newTestLoader(f)
+	_, err := l.Load(context.Background(), "u", fetch.Options{})
 	require.Error(t, err)
-	assert.True(t, errors.Is(err, fetch.ErrNotFound))
-	var p interface{ Unwrap() error }
-	assert.True(t, errors.As(err, &p))
-	_ = crawler.Permanent // a 404 is wrapped Permanent so the crawler does not retry it
+	assert.ErrorIs(t, err, fetch.ErrNotFound)
+	assert.Empty(t, l.slept)
 }
 
 func TestLoaderPartialLoadWarnsAgainstTheItem(t *testing.T) {
-	var logs bytes.Buffer
-	f := &scriptedFetcher{responses: []func() (*fetch.Page, error){htmlPage(`<p>half</p>`, true)}}
-	l, _ := newTestLoader(f, &logs)
+	f := &scriptedFetcher{responses: []response{htmlPage(`<p>half</p>`, true)}}
+	l := newTestLoader(f)
 	scope := &progress.ItemScope{ID: "anime:1", Attempt: 1}
 	page, err := l.Load(progress.WithScope(context.Background(), scope), "https://myanimelist.net/anime/1", fetch.Options{})
 	require.NoError(t, err)
 	assert.True(t, page.Partial)
 	require.Len(t, scope.Warnings(), 1)
 	assert.Contains(t, scope.Warnings()[0], "Page load timed out after 15000ms, continuing with partial data")
-	assert.Contains(t, logs.String(), "WARN [ScraperCommandModule] [item:anime:1]")
+	assert.Contains(t, l.logs.String(), "WARN [ScraperCommandModule] [item:anime:1]")
+}
+
+func TestLoaderRefusalIsNotAWarningOnTheItem(t *testing.T) {
+	f := &scriptedFetcher{responses: []response{httpStatus(405, 0), okPage}}
+	l := newTestLoader(f)
+	scope := &progress.ItemScope{ID: "anime:1", Attempt: 1}
+	_, err := l.Load(progress.WithScope(context.Background(), scope), "u", fetch.Options{})
+	require.NoError(t, err)
+	assert.Empty(t, scope.Warnings(), "a page that loads after a pause is a clean load")
+}
+
+func isFatalErr(err error) bool {
+	// crawler.Fatal's type is unexported; its message is the stop message.
+	return err != nil && strings.Contains(err.Error(), "stopping the run")
 }

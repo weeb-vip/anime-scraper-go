@@ -82,7 +82,15 @@ func (f *BrowserFetcher) newPage() (*rod.Page, error) {
 	if err != nil {
 		return nil, err
 	}
-	return incognito.Page(proto.TargetCreateTarget{})
+	page, err := incognito.Page(proto.TargetCreateTarget{})
+	if err != nil {
+		return nil, err
+	}
+	// Network events stay on for the tab's life, so each load's status
+	// listener neither enables nor (when it ends) disables them under the
+	// next load's feet.
+	page.EnableDomain(&proto.NetworkEnable{})
+	return page, nil
 }
 
 func (f *BrowserFetcher) Fetch(ctx context.Context, url string, opts Options) (*Page, error) {
@@ -124,12 +132,40 @@ func (f *BrowserFetcher) Fetch(ctx context.Context, url string, opts Options) (*
 		defer func() { _ = router.Stop() }()
 	}
 
+	// The main document's HTTP status. A navigation "succeeds" whatever the
+	// status, so without this an error page reads like an empty page.
+	statusCtx, stopStatus := context.WithCancel(ctx)
+	defer stopStatus()
+	status := make(chan int, 1)
+	waitStatus := page.Context(statusCtx).EachEvent(func(e *proto.NetworkResponseReceived) bool {
+		if e.Type != proto.NetworkResourceTypeDocument || e.FrameID != page.FrameID {
+			return false
+		}
+		status <- e.Response.Status
+		return true
+	})
+	statusDone := make(chan struct{})
+	go func() { waitStatus(); close(statusDone) }()
+	defer func() { stopStatus(); <-statusDone }()
+
 	partial := false
 	timeout := opts.loadTimeout()
 	loadErr := p.Timeout(timeout).Navigate(url)
 	if loadErr == nil {
 		loadErr = p.Timeout(timeout).WaitLoad()
 	}
+
+	// An error status wins over the navigation error it can cause (Chrome
+	// fails the navigation outright for an error response with no body).
+	code := 0
+	select {
+	case code = <-status:
+	default:
+	}
+	if err := statusErr(url, code); err != nil {
+		return nil, err
+	}
+
 	if loadErr != nil {
 		if ctx.Err() != nil {
 			healthy = false
@@ -152,7 +188,7 @@ func (f *BrowserFetcher) Fetch(ctx context.Context, url string, opts Options) (*
 	if err != nil {
 		return nil, fmt.Errorf("parsing %s: %w", url, err)
 	}
-	return &Page{URL: url, Doc: doc, Partial: partial}, nil
+	return &Page{URL: url, Doc: doc, Partial: partial, Status: code}, nil
 }
 
 func (f *BrowserFetcher) Close() error {

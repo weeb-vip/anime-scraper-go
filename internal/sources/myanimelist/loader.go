@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/weeb-vip/anime-scraper-go/internal/crawler"
@@ -21,31 +22,50 @@ type PageLoader interface {
 	Load(ctx context.Context, url string, opts fetch.Options) (*fetch.Page, error)
 }
 
-// ErrRestricted is MAL refusing us with its "heavy access" interstitial.
-var ErrRestricted = errors.New("MAL is restricting connections (heavy access page); backing off")
+// ErrRestricted is MAL refusing us: its "heavy access" interstitial, or an
+// error status such as 403, 405 or 429.
+var ErrRestricted = errors.New("MyAnimeList is refusing requests")
 
 // interstitialText is the caption of MAL's "we are temporarily restricting
 // site connections" page.
 const interstitialText = "We are temporarily restricting site connections due to heavy access."
 
-// Loader is the PageLoader over a fetch.Fetcher.
+// Loader is the PageLoader over a fetch.Fetcher. One Loader serves a whole
+// run, so its back-off is shared by every worker.
 //
-// On the interstitial it backs off and tries again. It does not submit the
-// interstitial's form: that page is MAL asking automated clients to slow
-// down, and the answer is to slow down.
+// When MAL refuses a request (the interstitial or an error status) every
+// worker pauses, not just the one that saw it: the others would be refused
+// too, and their requests are what keeps the block in place. The pause starts
+// at Backoff and doubles with each refusal in a row; a page that loads resets
+// it. After MaxBlocked refusals in a row the run stops (crawler.Fatal).
+//
+// It does not submit the interstitial's form: that page is MAL asking
+// automated clients to slow down, and the answer is to slow down.
 type Loader struct {
 	fetcher fetch.Fetcher
 	log     logger.Logger
-	// Backoff is how long to wait after seeing the interstitial; it doubles
-	// each time.
+	// Backoff is the first pause after a refusal; it doubles each time.
 	Backoff time.Duration
-	// MaxRestricted is how many interstitials one Load sits out.
+	// MaxRestricted is how many refusals one Load sits out for its page
+	// before returning the error (the crawler retries the item later).
 	MaxRestricted int
-	sleep         func(ctx context.Context, d time.Duration) error
+	// MaxBlocked is how many refusals in a row, across the run, stop it.
+	MaxBlocked int
+	sleep      func(ctx context.Context, d time.Duration) error
+	now        func() time.Time
+
+	mu          sync.Mutex
+	pausedUntil time.Time
+	blocked     int
+	stopped     error
 }
 
 func NewLoader(fetcher fetch.Fetcher, log logger.Logger) *Loader {
-	return &Loader{fetcher: fetcher, log: log, Backoff: 35 * time.Second, MaxRestricted: 3, sleep: sleepCtx}
+	return &Loader{
+		fetcher: fetcher, log: log,
+		Backoff: 35 * time.Second, MaxRestricted: 3, MaxBlocked: 6,
+		sleep: sleepCtx, now: time.Now,
+	}
 }
 
 func sleepCtx(ctx context.Context, d time.Duration) error {
@@ -60,29 +80,30 @@ func sleepCtx(ctx context.Context, d time.Duration) error {
 }
 
 func (l *Loader) Load(ctx context.Context, url string, opts fetch.Options) (*fetch.Page, error) {
-	backoff := l.Backoff
 	for attempt := 0; ; attempt++ {
-		page, err := l.fetcher.Fetch(ctx, url, opts)
-		if err != nil {
-			if errors.Is(err, fetch.ErrNotFound) {
-				return nil, crawler.Permanent(err)
-			}
-			var status *fetch.StatusError
-			if errors.As(err, &status) && attempt < l.MaxRestricted {
-				wait := backoff
-				if status.RetryAfter > wait {
-					wait = status.RetryAfter
-				}
-				l.log.Debug(ctx, "%s; waiting %s before trying again", err, wait)
-				if serr := l.sleep(ctx, wait); serr != nil {
-					return nil, serr
-				}
-				backoff *= 2
-				continue
-			}
+		if err := l.waitForPause(ctx); err != nil {
 			return nil, err
 		}
-		if !IsRestricted(page) {
+		page, err := l.fetcher.Fetch(ctx, url, opts)
+
+		var refusal string
+		var retryAfter time.Duration
+		var status *fetch.StatusError
+		switch {
+		case err != nil && errors.Is(err, fetch.ErrNotFound):
+			l.loaded()
+			return nil, crawler.Permanent(err)
+		case err != nil && errors.As(err, &status):
+			refusal = fmt.Sprintf("HTTP %d", status.Status)
+			retryAfter = status.RetryAfter
+		case err != nil:
+			return nil, err
+		case IsRestricted(page):
+			refusal = "the heavy-access page"
+		}
+
+		if refusal == "" {
+			l.loaded()
 			if page.Partial {
 				l.log.Warn(ctx, "Page load timed out after %dms, continuing with partial data: %s", opts.LoadTimeoutMs(), url)
 			} else {
@@ -90,15 +111,75 @@ func (l *Loader) Load(ctx context.Context, url string, opts fetch.Options) (*fet
 			}
 			return page, nil
 		}
-		if attempt >= l.MaxRestricted {
-			return nil, fmt.Errorf("%w: %s", ErrRestricted, url)
+
+		if stop := l.refused(ctx, refusal, url, retryAfter); stop != nil {
+			return nil, stop
 		}
-		l.log.Debug(ctx, "found MAL's heavy-access page, waiting %s before loading %s again", backoff, url)
-		if err := l.sleep(ctx, backoff); err != nil {
-			return nil, err
+		if attempt+1 >= l.MaxRestricted {
+			return nil, fmt.Errorf("%w (%s) for %s", ErrRestricted, refusal, url)
 		}
-		backoff *= 2
 	}
+}
+
+// waitForPause sits out a pause another worker started, and fails once the
+// run has been stopped.
+func (l *Loader) waitForPause(ctx context.Context) error {
+	for {
+		l.mu.Lock()
+		stopped := l.stopped
+		wait := l.pausedUntil.Sub(l.now())
+		l.mu.Unlock()
+		if stopped != nil {
+			return crawler.Fatal(stopped)
+		}
+		if wait <= 0 {
+			return nil
+		}
+		if err := l.sleep(ctx, wait); err != nil {
+			return err
+		}
+	}
+}
+
+// loaded resets the run of refusals.
+func (l *Loader) loaded() {
+	l.mu.Lock()
+	l.blocked = 0
+	l.mu.Unlock()
+}
+
+// refused records a refusal and pauses every worker, or stops the run after
+// MaxBlocked in a row. A refusal that arrives while a pause is already on was
+// a request sent before it, and neither counts nor extends it.
+func (l *Loader) refused(ctx context.Context, refusal, url string, retryAfter time.Duration) error {
+	l.mu.Lock()
+	now := l.now()
+	if l.stopped != nil {
+		err := l.stopped
+		l.mu.Unlock()
+		return crawler.Fatal(err)
+	}
+	if now.Before(l.pausedUntil) {
+		l.mu.Unlock()
+		return nil
+	}
+	l.blocked++
+	n := l.blocked
+	if n > l.MaxBlocked {
+		l.stopped = fmt.Errorf("%w: %d refusals in a row, the last %s for %s; stopping the run", ErrRestricted, n, refusal, url)
+		err := l.stopped
+		l.mu.Unlock()
+		l.log.Error(ctx, "%s", err)
+		return crawler.Fatal(err)
+	}
+	wait := l.Backoff << (n - 1)
+	if retryAfter > wait {
+		wait = retryAfter
+	}
+	l.pausedUntil = now.Add(wait)
+	l.mu.Unlock()
+	l.log.Info(ctx, "MyAnimeList refused %s (%s); every worker pauses for %s (refusal %d of %d before the run stops)", url, refusal, wait, n, l.MaxBlocked)
+	return nil
 }
 
 // IsRestricted says whether page is MAL's heavy-access interstitial.

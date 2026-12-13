@@ -149,8 +149,12 @@ func (r *Run) Queue(ctx context.Context, data progress.Data) { r.crawler.Queue(c
 // QueueURL adds a page by URL.
 func (r *Run) QueueURL(ctx context.Context, u string) { r.crawler.Queue(ctx, progress.URLData(u)) }
 
-// Wait blocks until every queued page, and everything they queued, is done.
-func (r *Run) Wait() { r.crawler.Idle() }
+// Wait blocks until every queued page, and everything they queued, is done,
+// or the run stopped early; then it returns the error that stopped it.
+func (r *Run) Wait() error {
+	r.crawler.Idle()
+	return r.crawler.Err()
+}
 
 // Close reports the run's summary, sends any progress events still buffered,
 // and closes the browser.

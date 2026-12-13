@@ -256,6 +256,16 @@ func (t *Tracker) Finish(q *QueuedItem, scope *ItemScope) {
 
 // Fail reports a failed attempt, which may be retried.
 func (t *Tracker) Fail(q *QueuedItem, err error, willRetry bool) {
+	t.fail(q, err, willRetry, true)
+}
+
+// Drop fails an item that will not run because the run stopped, without a log
+// line each: a stopped run can drop tens of thousands of queued pages.
+func (t *Tracker) Drop(q *QueuedItem, err error) {
+	t.fail(q, err, false, false)
+}
+
+func (t *Tracker) fail(q *QueuedItem, err error, willRetry, logIt bool) {
 	message := "unknown error"
 	if err != nil {
 		message = err.Error()
@@ -292,6 +302,9 @@ func (t *Tracker) Fail(q *QueuedItem, err error, willRetry bool) {
 	what := DescribeItem(item.kind, item.label, item.url)
 	t.mu.Unlock()
 
+	if !logIt {
+		return
+	}
 	if willRetry {
 		t.log("warn", fmt.Sprintf("Attempt %d of %d failed for %s: %s. It goes to the back of the queue.", attempt, t.maxAttempts, what, message), item.id)
 		return

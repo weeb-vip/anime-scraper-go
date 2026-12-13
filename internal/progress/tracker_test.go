@@ -163,3 +163,16 @@ func TestClassifyItemAndLabels(t *testing.T) {
 	assert.Equal(t, `anime "Bebop" (u)`, DescribeItem(KindAnime, "Bebop", "u"))
 	assert.Equal(t, "database", string(ClassifyError("ERROR: duplicate key value violates unique constraint (SQLSTATE 23505)")))
 }
+
+func TestDropFailsWithoutRetryOrLogLine(t *testing.T) {
+	sink := &memSink{}
+	var logged []string
+	tr := NewTracker("r", sink, 4, func(level, msg, item string) { logged = append(logged, msg) }, fixedClock())
+	q := tr.Enqueue(context.Background(), URLData("https://myanimelist.net/anime/1/a"))
+	tr.Drop(q, errors.New("not run, the run stopped: blocked"))
+	assert.Empty(t, logged)
+	assert.Equal(t, 1, tr.Counts().Failed)
+	last := sink.events[len(sink.events)-1].(*ItemFailed)
+	assert.False(t, last.WillRetry)
+	assert.Equal(t, "not run, the run stopped: blocked", last.Error)
+}

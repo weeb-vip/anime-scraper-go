@@ -71,8 +71,7 @@ func (s *ScraperService) crawl(ctx context.Context, opts RunOptions, first []pro
 	for _, d := range first {
 		run.Queue(ctx, d)
 	}
-	run.Wait()
-	return nil
+	return run.Wait()
 }
 
 func urlData(urls []string) []progress.Data {
