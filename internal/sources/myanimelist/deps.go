@@ -11,6 +11,7 @@ import (
 	"github.com/weeb-vip/anime-scraper-go/internal/services/links"
 	"github.com/weeb-vip/anime-scraper-go/internal/services/scrape_record"
 	"github.com/weeb-vip/anime-scraper-go/internal/services/work"
+	"github.com/weeb-vip/anime-scraper-go/internal/taxonomy"
 )
 
 // BaseURL is MAL's origin.
@@ -28,4 +29,7 @@ type Deps struct {
 	Log     logger.Logger
 	// DataTypes says which follow-up crawls an anime or manga page queues.
 	DataTypes DataTypes
+	// Tags records the genres, themes and demographics a page lists. Nil
+	// skips tagging (the taxonomy is not wired yet, or a test).
+	Tags taxonomy.Tagger
 }

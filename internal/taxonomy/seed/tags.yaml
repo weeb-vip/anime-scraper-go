@@ -1,0 +1,19 @@
+# The starting tag list: one canonical tag per entry, with every source's
+# spelling of it. Key formats per source: internal/taxonomy/key.go.
+# Loaded at start-up for tags and aliases not yet in the database; the admin
+# panel's Tags page is the place to change them after that.
+tags:
+  - slug: action
+    name: Action
+    category: genre
+    aliases:
+      myanimelist: ["anime:1", "manga:1"]
+      anilist: ["genre:action"]
+  - slug: hentai
+    name: Hentai
+    category: content
+    adult: true
+    aliases:
+      myanimelist: ["anime:12", "manga:12"]
+      anilist: ["genre:hentai"]
+ignore: []
