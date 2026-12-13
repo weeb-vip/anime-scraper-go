@@ -15,7 +15,7 @@ func newScrapeCmd() *cobra.Command {
 		headless, onlyNew             bool
 	)
 	cmd := &cobra.Command{
-		Use:   "scrape",
+		Use:   "scrape [urls...]",
 		Short: "Scrape anime pages: every recorded MAL link, only new ones (-n), or a file of URLs (-f)",
 		RunE: func(cmd *cobra.Command, args []string) error {
 			if site == "" {
@@ -43,6 +43,11 @@ func newScrapeCmd() *cobra.Command {
 			}
 
 			sel := scraper.AnimeSelection{OnlyNew: onlyNew, Days: days}
+			// URLs as arguments: what the admin panel's "scrape these titles"
+			// sends. (The Node scraper ignored them and scraped every anime.)
+			if len(args) > 0 {
+				sel.URLs = args
+			}
 			if file != "" {
 				if sel.URLs, err = readURLFile(file); err != nil {
 					return err

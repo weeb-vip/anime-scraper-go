@@ -83,6 +83,9 @@ type RunFactory struct {
 	log      logger.Logger
 	// Command is what run.started reports; defaults to the process args.
 	Command string
+	// NewSink overrides where progress events go (tests); nil means NATS
+	// from config, or nowhere when it is not configured.
+	NewSink func() progress.Sink
 }
 
 func NewRunFactory(cfg config.ProgressConfig, services Services, fetchers FetcherFactory, log logger.Logger) *RunFactory {
@@ -106,7 +109,12 @@ func (f *RunFactory) Start(ctx context.Context, opts RunOptions) (*Run, error) {
 		return nil, err
 	}
 
-	sink := progress.NewSink(f.cfg.NatsURL, f.cfg.Run, f.cfg.SubjectPrefix, logger.SinkLog(f.log))
+	var sink progress.Sink
+	if f.NewSink != nil {
+		sink = f.NewSink()
+	} else {
+		sink = progress.NewSink(f.cfg.NatsURL, f.cfg.Run, f.cfg.SubjectPrefix, logger.SinkLog(f.log))
+	}
 	runName := f.cfg.Run
 	if runName == "" {
 		runName = "local"
