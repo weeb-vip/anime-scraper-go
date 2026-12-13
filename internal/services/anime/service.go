@@ -47,6 +47,11 @@ type AnimeServiceImpl interface {
 	// AddSeason records that an anime aired in season (e.g. SUMMER_2025).
 	AddSeason(ctx context.Context, animeID, season string, status anime_season.Status) error
 
+	// WithGenresAfter pages through anime that have stored genres, by id:
+	// up to limit rows after afterID ("" for the first page). Only ID,
+	// TitleEn, TitleJp and Genres are filled in.
+	WithGenresAfter(ctx context.Context, afterID string, limit int) ([]animerepo.Anime, error)
+
 	Duplicates(ctx context.Context) ([]animerepo.Anime, error)
 	Delete(ctx context.Context, id string) error
 	DeleteEpisodes(ctx context.Context, animeID string) error

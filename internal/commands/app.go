@@ -35,7 +35,8 @@ type app struct {
 	anime   anime.AnimeServiceImpl
 	scraper scraper.ScraperServiceImpl
 	dedupe  deduplicate.DeduplicateServiceImpl
-	tags    taxonomy.Tagger
+	// tags is the tag taxonomy (scrapes and backfill-tags write through it).
+	tags taxonomy.Tagger
 	// taxonomy is the same service as tags, for the taxonomy commands.
 	taxonomy taxonomysvc.TaxonomyServiceImpl
 }

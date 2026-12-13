@@ -15,6 +15,7 @@ import (
 	"github.com/weeb-vip/anime-scraper-go/internal/fetch"
 	"github.com/weeb-vip/anime-scraper-go/internal/progress"
 	"github.com/weeb-vip/anime-scraper-go/internal/sources/myanimelist/parse"
+	"github.com/weeb-vip/anime-scraper-go/internal/taxonomy"
 )
 
 // mangaPageScraper scrapes a MAL manga page into a work row.
@@ -136,6 +137,7 @@ func (s *mangaPageScraper) Handle(ctx context.Context, data progress.Data) error
 	}
 
 	s.recordAuthorLinks(ctx, rows, w.ID)
+	recordTags(ctx, d, doc, taxonomy.MediaWork, w.ID)
 	s.linkAdaptedAnime(ctx, doc, w.ID, parse.RowText(rows, "type"))
 
 	// Characters are their own task, as on the anime side, so --data can
