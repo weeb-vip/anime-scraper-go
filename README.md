@@ -104,6 +104,55 @@ separated AniList ids) or `--updated-since` (`7d`, `12h`, or a date such as
 `2026-12-01`), plus `--kind anime|manga`, `--limit N`, `--dry-run` and
 `--per-minute` (default 25, at most 60).
 
+### MAL scrapes and the catalog
+
+A MAL anime or manga scrape is one source in the multi-source catalog, not
+the owner of the row:
+
+- **Matching by id.** The row is found by the MAL id first: the
+  `external_id` row for `myanimelist`, then the recorded MAL link (exact URL,
+  then the oldest link for the same id whose row exists, the order the
+  AniList sync's matcher uses too), then `mal_id`. Only when none of those
+  exists does the old title match run, and then only against rows nothing
+  identifies (no `mal_id`, no `external_id`, no anime link): rows the Node
+  scraper wrote before it kept MAL ids. Works were never matched by title.
+  Link ids that are not uuids (legacy rows) name no row; a legacy link whose
+  `record_id` is empty or junk but whose `anime_id` is the row gets its
+  `record_id` rewritten on the next scrape. When `external_id`
+  and the link name different live rows, `external_id` wins and the link is
+  repointed (logged at Info with the other row's id: a likely duplicate).
+  Every link a MAL handler records (listings, seasons, the page's own link,
+  source works, authors) is keyed on its URL, then for anime and manga on the
+  same MAL id under another slug form (that row moves to the new URL), never
+  on name: remakes share names. A link's MAL id finds the first recorded
+  link whose row still exists; the anime page resolves its source manga, and
+  the manga page its adaptations, that way when the exact href has no live
+  row.
+  `work.mal_id` is unique: when the work matched by `external_id` or link is
+  not the one holding the MAL id, the scrape updates it without `mal_id` and
+  logs the holder at Info, rather than failing on the index.
+- **Merged columns follow precedence.** The columns in
+  `internal/catalog/precedence.go` (titles, synopsis, dates, status,
+  episodes/duration, chapters/volumes, image, the anime's source work) are not
+  written straight from the page. MAL's values compete with every other
+  source's stored record through the same merger the AniList sync uses: a
+  locked column is never touched, a column whose list puts another source
+  first stays theirs unless that source's record is stale (90 days), and
+  `field_provenance` names MAL wherever it wins. Everything else (rank,
+  rating, genres, studios, broadcast, authors, characters, episodes lists...)
+  is written as before.
+- **MAL's record is kept** in `source_record` (`myanimelist`, the MAL id), so
+  MAL goes stale like any source and an AniList sync still knows MAL's values
+  for columns MAL does not own. The external_id row for the MAL id is
+  recorded on every scrape (`matched_by = source`). An existing row is only
+  repointed when the title it names has been deleted; when it names another
+  live title, the scrape merges and stores nothing for that MAL id on its
+  row and logs it at Info. If this scrape had just created its row (two
+  workers raced on one new MAL id), that duplicate is deleted and the scrape
+  is written to the winner instead; otherwise the next scrape matches the
+  external_id's title. (Works cannot race that way: `work.mal_id` is unique,
+  so the loser's insert fails and the item is retried.)
+
 `-s anidb` is accepted for compatibility but does nothing; the Node scraper's
 AniDB path never stored anything either.
 
@@ -174,7 +223,8 @@ version from the conventional-commit history and pushes the versioned and
 commit takes the PR title.
 
 A release bumps the image tag in a GitOps repository, where the scraper runs as
-Kubernetes CronJobs (for example a weekly `scrape new` + `scrape -n` pass, and
-a `year current` re-scrape). Each sync first runs `anime-scraper migrate up` as a
+Kubernetes CronJobs (for example a weekly `scrape new` + `scrape -n` pass, a
+`year current` re-scrape, and a weekly `sync anilist --updated-since 8d` for
+anime then manga). Each sync first runs `anime-scraper migrate up` as a
 Job with the same image, so a release's schema is in place before its first
 scrape.

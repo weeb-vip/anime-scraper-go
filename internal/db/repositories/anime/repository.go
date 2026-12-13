@@ -60,8 +60,9 @@ func (r *AnimeRepository) UpdateColumns(ctx context.Context, id string, cols map
 // and when no row has that id, a new row is inserted with it. Otherwise it is
 // matched on title_en + title_jp when both are set, else on whichever one is.
 // With neither title Node queried `title_jp = NULL`, which matches nothing, so
-// the anime is inserted.
-func (r *AnimeRepository) Upsert(ctx context.Context, in *Anime) (*Anime, error) {
+// the anime is inserted. skipOnUpdate columns are left out when an existing
+// row is updated (an insert writes them).
+func (r *AnimeRepository) Upsert(ctx context.Context, in *Anime, skipOnUpdate ...string) (*Anime, error) {
 	clean := types.Columns(in, types.Truthy, "created_at", "updated_at")
 	tx := r.db.DB.WithContext(ctx)
 
@@ -95,6 +96,9 @@ func (r *AnimeRepository) Upsert(ctx context.Context, in *Anime) (*Anime, error)
 	var out Anime
 	if hit {
 		delete(clean, "id")
+		for _, col := range skipOnUpdate {
+			delete(clean, col)
+		}
 		if _, err := rowsql.Update(ctx, r.db.DB, table, clean, true, &out, "id = ?", found.ID); err != nil {
 			return nil, err
 		}
@@ -108,6 +112,41 @@ func (r *AnimeRepository) Upsert(ctx context.Context, in *Anime) (*Anime, error)
 		return nil, err
 	}
 	return &out, nil
+}
+
+// FindUnclaimedByTitle is Upsert's title match restricted to rows nothing
+// identifies: no mal_id, no external_id row, and no anime link of
+// myanimelist_link resolving to them. Those are rows the Node scraper wrote
+// before it kept MAL ids; anything else that shares a title is a different
+// title (a remake, a sequel with the same name, or another source's row).
+func (r *AnimeRepository) FindUnclaimedByTitle(ctx context.Context, titleEn, titleJp *string) (*Anime, error) {
+	en := titleEn != nil && *titleEn != ""
+	jp := titleJp != nil && *titleJp != ""
+	tx := r.db.DB.WithContext(ctx).Table(table + " a")
+	switch {
+	case en && jp:
+		tx = tx.Where("a.title_en = ? AND a.title_jp = ?", *titleEn, *titleJp)
+	case en:
+		tx = tx.Where("a.title_en = ?", *titleEn)
+	case jp:
+		tx = tx.Where("a.title_jp = ?", *titleJp)
+	default:
+		return nil, nil
+	}
+	var found Anime
+	err := tx.Select("a.*").
+		Where("a.mal_id IS NULL").
+		Where(`NOT EXISTS (SELECT 1 FROM external_id e WHERE e.media_kind = 'anime' AND e.media_id = a.id)`).
+		// Either column naming the row claims it: a link's RowTarget falls
+		// back to anime_id when record_id is not a uuid.
+		Where(`NOT EXISTS (SELECT 1 FROM myanimelist_link l WHERE l.type = 'anime'
+			AND (l.record_id = a.id::text OR l.anime_id = a.id::text))`).
+		Order("a.created_at, a.id").
+		Take(&found).Error
+	if missing, err := rowsql.NotFound(err); missing || err != nil {
+		return nil, err
+	}
+	return &found, nil
 }
 
 func (r *AnimeRepository) SetSourceWork(ctx context.Context, animeID, workID string) error {

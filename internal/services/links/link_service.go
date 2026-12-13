@@ -18,12 +18,21 @@ func (s *LinkService) Record(ctx context.Context, in linkrepo.UpsertInput) (*lin
 	return s.Links.Upsert(ctx, in)
 }
 
+func (s *LinkService) RecordByLink(ctx context.Context, in linkrepo.UpsertInput) (*linkrepo.MyanimelistLink, error) {
+	out, _, err := s.Links.UpsertByLink(ctx, in)
+	return out, err
+}
+
 func (s *LinkService) Resolve(ctx context.Context, link string) (*linkrepo.Resolved, error) {
 	return s.Links.ResolveByLink(ctx, link)
 }
 
-func (s *LinkService) ResolveMalID(ctx context.Context, t linkrepo.RecordType, malID int) (*linkrepo.Resolved, error) {
-	return s.Links.ResolveByMalID(ctx, t, malID)
+func (s *LinkService) LiveMalIDTarget(ctx context.Context, t linkrepo.RecordType, malID int, alive linkrepo.Alive) (string, error) {
+	return linkrepo.FirstLive(ctx, s.Links, t, malID, alive)
+}
+
+func (s *LinkService) MalIDTargets(ctx context.Context, t linkrepo.RecordType, malID int) ([]linkrepo.Resolved, error) {
+	return s.Links.TargetsByMalID(ctx, t, malID)
 }
 
 // AnimeURLs ports generateAnimeURLs: getAllNewAnime(days) or getAllAnime.

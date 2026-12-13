@@ -28,8 +28,9 @@ type Seed struct {
 
 // MediaStore is our anime and work rows, as the matcher and merger see them.
 type MediaStore interface {
-	// FindByMalID is our title for a MAL id, by the recorded MAL link or the
-	// mal_id column, or "".
+	// FindByMalID is our title for a MAL id: the oldest recorded MAL link
+	// whose row exists (linkrepo.FirstLive), then the oldest row with that
+	// mal_id; or "".
 	FindByMalID(ctx context.Context, kind taxonomy.MediaKind, malID int) (string, error)
 	// Current is the row's mergeable values; an error when there is no row.
 	Current(ctx context.Context, kind taxonomy.MediaKind, id string) (Values, error)
@@ -50,19 +51,14 @@ func (m *ServiceMedia) FindByMalID(ctx context.Context, kind taxonomy.MediaKind,
 	if kind == taxonomy.MediaWork {
 		linkType = linkrepo.RecordManga
 	}
-	resolved, err := m.Links.ResolveMalID(ctx, linkType, malID)
-	if err != nil {
-		return "", err
-	}
-	if resolved != nil {
-		// A link can point at a row that was since deleted (deduplicate).
-		ok, err := m.exists(ctx, kind, resolved.RecordID)
-		if err != nil {
-			return "", err
-		}
-		if ok {
-			return resolved.RecordID, nil
-		}
+	// No exact URL here: the oldest link whose row exists (a link can
+	// name a row since deleted by deduplicate), as the MAL scrape does once
+	// its exact URL has missed.
+	id, err := m.Links.LiveMalIDTarget(ctx, linkType, malID, func(ctx context.Context, id string) (bool, error) {
+		return m.exists(ctx, kind, id)
+	})
+	if err != nil || id != "" {
+		return id, err
 	}
 	if kind == taxonomy.MediaWork {
 		w, err := m.Works.FindByMalID(ctx, malID)
@@ -79,6 +75,9 @@ func (m *ServiceMedia) FindByMalID(ctx context.Context, kind taxonomy.MediaKind,
 }
 
 func (m *ServiceMedia) exists(ctx context.Context, kind taxonomy.MediaKind, id string) (bool, error) {
+	if !linkrepo.IsRowID(id) {
+		return false, nil
+	}
 	if kind == taxonomy.MediaWork {
 		w, err := m.Works.FindByID(ctx, id)
 		return w != nil, err

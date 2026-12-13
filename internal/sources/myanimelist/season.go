@@ -44,7 +44,7 @@ func (c *seasonCollector) Handle(ctx context.Context, data progress.Data) error 
 	// Node saved them all with Promise.all before queuing any.
 	var first error
 	for i, link := range links {
-		_, err := c.d.Links.Record(ctx, linkrepo.UpsertInput{Name: link.Name, Link: urls[i], Type: linkrepo.RecordAnime})
+		_, err := c.d.Links.RecordByLink(ctx, linkrepo.UpsertInput{Name: link.Name, Link: urls[i], Type: linkrepo.RecordAnime})
 		if err != nil && first == nil {
 			first = err
 		}

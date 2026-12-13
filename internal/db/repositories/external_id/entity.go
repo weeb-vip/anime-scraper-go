@@ -38,4 +38,9 @@ type Repository interface {
 	// Insert adds the row unless (kind, source, source_id) is already there;
 	// an existing row is never repointed. It reports whether it inserted.
 	Insert(ctx context.Context, in *ExternalID) (bool, error)
+	// RepointOrphaned moves the (kind, source, source_id) row to in.MediaID
+	// only when the title it names no longer exists (deleted by
+	// deduplicate); a row naming a live title is left. It reports whether
+	// it moved the row.
+	RepointOrphaned(ctx context.Context, in *ExternalID) (bool, error)
 }
