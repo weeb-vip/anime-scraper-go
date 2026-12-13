@@ -153,3 +153,61 @@ func TestRegistry(t *testing.T) {
 	assert.Error(t, err)
 	assert.Equal(t, []string{"anilist"}, r.Names())
 }
+
+// recordingProgress is a TitleProgress that notes each title and how it ended.
+type recordingProgress struct {
+	begun []string
+	ended map[string]error
+}
+
+type progressKey struct{}
+
+func (p *recordingProgress) Begin(ctx context.Context, rec *Record) (context.Context, func(error)) {
+	id := rec.Ref.SourceID
+	p.begun = append(p.begun, id)
+	return context.WithValue(ctx, progressKey{}, id), func(err error) {
+		if p.ended == nil {
+			p.ended = map[string]error{}
+		}
+		p.ended[id] = err
+	}
+}
+
+// createFails is media whose inserts fail, so a new title's sync does.
+type createFails struct{ *fakeMedia }
+
+func (createFails) Create(context.Context, taxonomy.MediaKind, Seed) (string, error) {
+	return "", errors.New("insert refused")
+}
+
+func TestSyncReportsEachTitleToProgress(t *testing.T) {
+	src := &fakeSource{records: map[string]*Record{"1": animeRecord("1", ""), "2": animeRecord("2", "")}}
+	s, _, _ := newSyncer(src, quietLog())
+	p := &recordingProgress{}
+	s.Progress = p
+
+	sum, err := s.Run(context.Background(), SyncOptions{Query: DiscoverQuery{Kind: taxonomy.MediaAnime}})
+	require.NoError(t, err)
+	assert.Equal(t, 2, sum.Created)
+	assert.Equal(t, []string{"1", "2"}, p.begun)
+	assert.Equal(t, map[string]error{"1": nil, "2": nil}, p.ended)
+}
+
+func TestSyncReportsAFailedTitleToProgress(t *testing.T) {
+	src := &fakeSource{records: map[string]*Record{"1": animeRecord("1", "")}}
+	d, m := newFakeData(), newFakeMedia()
+	s := NewPipeline(d, createFails{m}, nil, quietLog()).Syncer(src)
+	p := &recordingProgress{}
+	s.Progress = p
+
+	sum, err := s.Run(context.Background(), SyncOptions{Query: DiscoverQuery{Kind: taxonomy.MediaAnime}})
+	require.NoError(t, err)
+	assert.Equal(t, 1, sum.Failed)
+	require.Error(t, p.ended["1"])
+	assert.Contains(t, p.ended["1"].Error(), "insert refused")
+}
+
+func TestRecordTitle(t *testing.T) {
+	assert.Equal(t, "English 1", animeRecord("1", "").Title())
+	assert.Equal(t, "", (&Record{}).Title())
+}

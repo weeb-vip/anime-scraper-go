@@ -75,6 +75,7 @@ var typeKinds = map[string]Kind{
 	"episodes":         KindEpisodes,
 	"character":        KindCharacter,
 	"voice_actor":      KindPerson,
+	"anilist":          KindAniList,
 }
 
 var kindNouns = map[Kind]string{
@@ -87,6 +88,7 @@ var kindNouns = map[Kind]string{
 	KindManga:     "manga",
 	KindMangaCast: "manga cast list",
 	KindListing:   "listing page",
+	KindAniList:   "AniList title",
 	KindPage:      "page",
 }
 

@@ -3,6 +3,7 @@ package commands
 import (
 	"errors"
 	"fmt"
+	"os"
 	"strconv"
 	"strings"
 	"time"
@@ -10,6 +11,8 @@ import (
 	"github.com/spf13/cobra"
 	"github.com/weeb-vip/anime-scraper-go/internal/catalog"
 	"github.com/weeb-vip/anime-scraper-go/internal/catalog/anilist"
+	"github.com/weeb-vip/anime-scraper-go/internal/logger"
+	"github.com/weeb-vip/anime-scraper-go/internal/progress"
 	"github.com/weeb-vip/anime-scraper-go/internal/taxonomy"
 )
 
@@ -60,8 +63,15 @@ func newSyncAniListCmd() *cobra.Command {
 				mode = " (dry run: nothing is written)"
 			}
 			a.log.Info(ctx, "Syncing %s from AniList at up to %d requests a minute%s", describeSync(f, opts), client.PerMinute(), mode)
+			sink := progress.NewSink(a.cfg.ProgressConfig.NatsURL, a.cfg.ProgressConfig.Run, a.cfg.ProgressConfig.SubjectPrefix, logger.SinkLog(a.log))
+			tracker := newSyncTracker(a.cfg.ProgressConfig.Run, sink, a.log)
+			syncer.Progress = syncProgress{tracker: tracker}
+			tracker.RunStarted(strings.Join(os.Args[1:], " "), 1)
+
 			sum, err := syncer.Run(ctx, opts)
 			a.log.Info(ctx, "AniList sync finished: %s", sum)
+			tracker.RunSummary()
+			sink.Flush()
 			if err != nil {
 				return err
 			}
