@@ -1,6 +1,7 @@
 package db
 
 import (
+	"context"
 	"fmt"
 
 	"github.com/weeb-vip/anime-scraper-go/config"
@@ -38,4 +39,12 @@ func (d *DB) Close() error {
 		return err
 	}
 	return sqlDB.Close()
+}
+
+// Transaction runs fn in one database transaction: committed when fn returns
+// nil, rolled back otherwise. Repositories built on tx take part in it.
+func (d *DB) Transaction(ctx context.Context, fn func(tx *DB) error) error {
+	return d.DB.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		return fn(&DB{DB: tx})
+	})
 }

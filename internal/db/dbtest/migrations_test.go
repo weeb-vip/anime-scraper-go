@@ -44,11 +44,16 @@ func TestMigrationsAreIdempotent(t *testing.T) {
 	assert.Equal(t, before, schemaFingerprint(t))
 }
 
+const retagFunctions = `SELECT count(*) FROM pg_proc WHERE pronamespace = 'public'::regnamespace
+	AND proname IN ('retag_media', 'retag_media_rows', 'retag_source_key', 'retag_all')`
+
 func TestMigrateDownAndUpAgain(t *testing.T) {
 	require.NoError(t, migrations.MigrateDownWith(cfg))
 	assert.Equal(t, int64(0), rawInt(t, `SELECT count(*) FROM information_schema.tables
 		WHERE table_schema = 'public' AND table_name IN ('anime','work','myanimelist_link','anime_character')`))
+	assert.Equal(t, int64(0), rawInt(t, retagFunctions))
 	require.NoError(t, migrations.MigrateUpWith(cfg))
+	assert.Equal(t, int64(4), rawInt(t, retagFunctions))
 	assert.Equal(t, int64(4), rawInt(t, `SELECT count(*) FROM information_schema.tables
 		WHERE table_schema = 'public' AND table_name IN ('anime','work','myanimelist_link','anime_character')`))
 }
@@ -109,6 +114,8 @@ func schemaFingerprint(t *testing.T) string {
 		`SELECT indexname || ':' || indexdef FROM pg_indexes WHERE schemaname = 'public' ORDER BY 1`,
 		`SELECT tgname || ':' || tgrelid::regclass::text FROM pg_trigger WHERE NOT tgisinternal ORDER BY 1`,
 		`SELECT conname FROM pg_constraint ORDER BY 1`,
+		`SELECT p.proname || '(' || pg_get_function_identity_arguments(p.oid) || '):' || md5(p.prosrc)
+		 FROM pg_proc p WHERE p.pronamespace = 'public'::regnamespace ORDER BY 1`,
 	} {
 		rows, err := database.DB.Raw(q).Rows()
 		require.NoError(t, err)

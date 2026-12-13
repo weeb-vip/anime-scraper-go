@@ -9,6 +9,7 @@ import "strings"
 //	             share the numbering); the id is in the genre link's URL.
 //	anilist      "genre:<KeyFor(name)>" for its genres (they have no ids),
 //	             "tag:<id>" for its tags.
+//	mangadex     "tag:<uuid>" -- the tag's id from /manga/tag, lowercase.
 //	kitsu        "category:<id>".
 //	others       KeyFor(name), until the source's client defines ids.
 //

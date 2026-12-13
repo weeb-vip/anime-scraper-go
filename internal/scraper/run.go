@@ -39,6 +39,10 @@ type Services struct {
 	Records scrape_record.ScrapeRecordServiceImpl
 	// Tags normalises source tags; nil skips tagging.
 	Tags taxonomy.Tagger
+	// SeedTags loads tags.yaml entries the database lacks at the start of
+	// each run (insert-only, cheap); nil skips it. A failure is logged and
+	// the run goes ahead.
+	SeedTags func(ctx context.Context) error
 }
 
 // FetcherFactory builds the page fetcher for a run.
@@ -71,6 +75,8 @@ func NewFetcherFactory(cfg config.Config) FetcherFactory {
 
 // Run is one crawl: its fetcher, crawler, tracker and progress sink.
 type Run struct {
+	// tags is the Tagger this run's handlers use (nil: tagging off).
+	tags    taxonomy.Tagger
 	crawler *crawler.Crawler
 	tracker *progress.Tracker
 	sink    progress.Sink
@@ -107,6 +113,16 @@ func (f *RunFactory) Start(ctx context.Context, opts RunOptions) (*Run, error) {
 	if opts.Concurrency < 1 {
 		opts.Concurrency = 1
 	}
+	tags := f.services.Tags
+	if f.services.SeedTags != nil {
+		if err := f.services.SeedTags(ctx); err != nil {
+			// Most likely the taxonomy tables are not migrated yet. Tagging
+			// would then fail on every page, and its warning would mark every
+			// item partial: switch it off for this run instead.
+			f.log.Error(ctx, "Loading the tag seed failed, so this run records no tags: %v", err)
+			tags = nil
+		}
+	}
 	fetcher, err := f.fetchers(opts)
 	if err != nil {
 		return nil, err
@@ -130,7 +146,7 @@ func (f *RunFactory) Start(ctx context.Context, opts RunOptions) (*Run, error) {
 		Works:     f.services.Works,
 		Links:     f.services.Links,
 		Records:   f.services.Records,
-		Tags:      f.services.Tags,
+		Tags:      tags,
 		Log:       f.log.Named("MyAnimeListService"),
 		DataTypes: myanimelist.NewDataTypes(opts.DataTypes),
 	}
@@ -144,7 +160,7 @@ func (f *RunFactory) Start(ctx context.Context, opts RunOptions) (*Run, error) {
 
 	tracker.RunStarted(f.Command, opts.Concurrency)
 	c.Start(ctx)
-	return &Run{crawler: c, tracker: tracker, sink: sink, fetcher: fetcher, log: f.log}, nil
+	return &Run{crawler: c, tracker: tracker, sink: sink, fetcher: fetcher, log: f.log, tags: tags}, nil
 }
 
 // Queue adds one of the run's first pages.

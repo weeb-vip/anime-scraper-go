@@ -22,6 +22,7 @@ import (
 	"github.com/weeb-vip/anime-scraper-go/internal/services/deduplicate"
 	"github.com/weeb-vip/anime-scraper-go/internal/services/links"
 	"github.com/weeb-vip/anime-scraper-go/internal/services/scrape_record"
+	taxonomysvc "github.com/weeb-vip/anime-scraper-go/internal/services/taxonomy"
 	"github.com/weeb-vip/anime-scraper-go/internal/services/work"
 	"github.com/weeb-vip/anime-scraper-go/internal/taxonomy"
 )
@@ -34,10 +35,10 @@ type app struct {
 	anime   anime.AnimeServiceImpl
 	scraper scraper.ScraperServiceImpl
 	dedupe  deduplicate.DeduplicateServiceImpl
-	// tags is the tag taxonomy. Nil until the taxonomy service is wired in
-	// newApp (it should also go into scraper.Services.Tags); backfill-tags
-	// refuses to write without it.
+	// tags is the tag taxonomy (scrapes and backfill-tags write through it).
 	tags taxonomy.Tagger
+	// taxonomy is the same service as tags, for the taxonomy commands.
+	taxonomy taxonomysvc.TaxonomyServiceImpl
 }
 
 // newAppHook lets tests swap the wiring.
@@ -74,21 +75,33 @@ func newApp(ctx context.Context) (*app, error) {
 		work_character_link.NewWorkCharacterLinkRepository(database),
 	)
 	records := scrape_record.NewScrapeRecordService(cfg.AppConfig.ScrapeRecordFile)
+	tags := taxonomysvc.NewTaxonomyService(taxonomysvc.NewStore(database))
+	seedLog := log.Named("TaxonomyService")
 
 	runs := scraper.NewRunFactory(cfg.ProgressConfig, scraper.Services{
 		Anime:   animeService,
 		Works:   workService,
 		Links:   links,
 		Records: records,
+		Tags:    tags,
+		SeedTags: func(ctx context.Context) error {
+			res, err := tags.LoadSeed(ctx)
+			if err == nil {
+				seedLog.Debug(ctx, "Tag seed: %s", res)
+			}
+			return err
+		},
 	}, scraper.NewFetcherFactory(*cfg), log)
 
 	return &app{
-		cfg:     *cfg,
-		log:     log,
-		db:      database,
-		anime:   animeService,
-		scraper: scraper.NewScraperService(runs, links, records, log),
-		dedupe:  deduplicate.NewDeduplicateService(animeService, log),
+		cfg:      *cfg,
+		log:      log,
+		db:       database,
+		anime:    animeService,
+		scraper:  scraper.NewScraperService(runs, links, records, log),
+		dedupe:   deduplicate.NewDeduplicateService(animeService, log),
+		tags:     tags,
+		taxonomy: tags,
 	}, nil
 }
 
