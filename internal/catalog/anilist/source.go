@@ -185,15 +185,15 @@ func (s *Source) DiscoverRecords(ctx context.Context, q catalog.DiscoverQuery, f
 		var capped bool
 		capped, err = s.walk(ctx, querySeason, vars, em.emit)
 		if capped {
-			s.Client.Log.Warn(ctx, "AniList's %s has more than %d %s titles, its result cap: the rest were not synced", q.Season, s.maxResults(), q.Kind)
+			s.capped(ctx, fmt.Sprintf("%s titles in %s", q.Kind, q.Season), "")
 		}
 	case q.UpdatedSince != nil:
 		em.since = q.UpdatedSince
 		var capped bool
 		capped, err = s.walk(ctx, queryUpdated, vars, em.emit)
 		if capped {
-			s.Client.Log.Warn(ctx, "More than %d %s titles changed on AniList since %s, its result cap: the older ones were not synced (sync anilist --all walks everything)",
-				s.maxResults(), q.Kind, q.UpdatedSince.UTC().Format(time.RFC3339))
+			s.capped(ctx, fmt.Sprintf("%s titles changed since %s", q.Kind, q.UpdatedSince.UTC().Format(time.RFC3339)),
+				" (sync anilist --all walks everything)")
 		}
 	default:
 		return errors.New("anilist: discovery needs a season, an updated-since time, MAL ids or all")

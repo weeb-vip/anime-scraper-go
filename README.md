@@ -131,12 +131,14 @@ never asks past page 100, and treats a full page 100 as the cap whatever
   to AniList, with `--include-matched` all of them. It reaches titles
   whatever their dates, and logs how many MAL ids AniList has no title for.
 
-A title AniList returns that cannot be mapped is logged (Warn, with its
-AniList id) and passed over. In `--all` and `--from-catalog`, a page whose
+A title AniList returns that cannot be read or mapped is logged (Warn, with
+its AniList id or page position) and passed over. In `--all` and `--from-catalog`, a page whose
 query still fails after the client's retries skips the rest of its window or
 batch (Warn) and the walk goes on; refusals (429/403) still stop the run as
-before. Either way the run ends with a Warn listing what was left out and
-exits non-zero; rerunning the same sync picks it up (unchanged titles are
+before. Titles left out by the cap (an `--updated-since` or `--season` walk
+that reached it, the no-start-date pass, a single date past it) count too.
+Either way the run ends with a Warn listing what was left out and exits
+non-zero; rerunning the same sync picks it up (unchanged titles are
 skipped).
 
 ### MAL scrapes and the catalog

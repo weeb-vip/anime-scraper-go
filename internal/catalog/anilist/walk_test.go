@@ -30,6 +30,8 @@ type fakeTitle struct {
 	updatedAt int64
 	// bogus gives the title a type the mapping refuses.
 	bogus bool
+	// broken makes the Media unreadable (a string id).
+	broken bool
 }
 
 func (f fakeTitle) json() string {
@@ -46,6 +48,9 @@ func (f fakeTitle) json() string {
 	mal := "null"
 	if f.idMal != 0 {
 		mal = fmt.Sprint(f.idMal)
+	}
+	if f.broken {
+		return `{"id":"broken","type":"ANIME"}`
 	}
 	typ := "ANIME"
 	if f.bogus {
@@ -197,7 +202,8 @@ func TestUpdatedSinceStopsAtTheResultCapAndWarns(t *testing.T) {
 	assert.Len(t, got, MaxResults)
 	assert.Len(t, fake.requests(), MaxResults/PerPage, "never past page 100")
 	assert.Contains(t, logs.String(), "WARN")
-	assert.Contains(t, logs.String(), "More than 5000 anime titles changed on AniList since 1970-01-01T00:00:00Z, its result cap")
+	assert.Contains(t, logs.String(), "AniList has more than 5000 anime titles changed since 1970-01-01T00:00:00Z, its result cap: the rest were not synced (sync anilist --all walks everything)")
+	assert.Equal(t, []string{"anime titles changed since 1970-01-01T00:00:00Z"}, src.Problems().Capped, "the run ends with a Warn and exits 1")
 }
 
 // AniList said hasNextPage: true on page 100 (2026-12-13); a full page 100
@@ -212,7 +218,7 @@ func TestFullLastPageIsTheCapWhateverHasNextPageSays(t *testing.T) {
 	got, err := collect(t, src, catalog.DiscoverQuery{Kind: taxonomy.MediaAnime, UpdatedSince: &since})
 	require.NoError(t, err)
 	assert.Len(t, got, MaxResults)
-	assert.Contains(t, logs.String(), "More than 5000 anime titles changed on AniList")
+	assert.Contains(t, logs.String(), "AniList has more than 5000 anime titles changed since")
 
 	all, src2, logs2 := fullWalkFake(t)
 	all.quietCap = true
@@ -308,7 +314,9 @@ func TestWalkAllSplitsCappedWindows(t *testing.T) {
 	out := logs.String()
 	assert.Contains(t, out, "titles starting in 2020 reach its 4-result cap: walking them as 13 smaller windows")
 	assert.Contains(t, out, "titles starting in 2020-03 reach its 4-result cap: walking them as 32 smaller windows")
-	assert.Contains(t, out, "more than 4 anime titles starting on 2020-03-01, its result cap, and the window cannot be split further")
+	assert.Contains(t, out, "more than 4 anime titles starting on 2020-03-01, its result cap: the rest were not synced (a single date: it cannot be split further)")
+	assert.Equal(t, Problems{Capped: []string{"anime titles starting on 2020-03-01"}}, src.Problems())
+	assert.Contains(t, out, "Walked AniList's anime: 18 titles, with 1 windows skipped or cut short")
 	assert.Equal(t, 1, strings.Count(out, "WARN"), "a split that recovers is not a warning")
 }
 
@@ -330,6 +338,7 @@ func TestWalkAllWarnsWhenNoStartDateIsCapped(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, []string{"1", "2"}, got)
 	assert.Contains(t, logs.String(), "more than 2 work titles with no start date")
+	assert.Equal(t, []string{"work titles with no start date"}, src.Problems().Capped)
 	assert.Equal(t, "MANGA", fake.requests()[0].Variables["type"])
 }
 
@@ -485,7 +494,7 @@ func TestWalkAllWarnsAndGoesOnPastAnUnmappableTitle(t *testing.T) {
 	assert.Len(t, got, len(fake.titles)-2, "all but the unmappable one and the over-cap day's fifth")
 	assert.Contains(t, got, "18", "titles after it are synced")
 	assert.Contains(t, logs.String(), "Could not map AniList title 100")
-	assert.Equal(t, Problems{Unmapped: []int{100}}, src.Problems())
+	assert.Equal(t, []int{100}, src.Problems().Unmapped)
 	assert.Contains(t, src.Problems().String(), "1 titles could not be mapped (AniList ids [100])")
 }
 
@@ -544,4 +553,53 @@ func TestDiscoverByMalIDsSkipsAFailedBatch(t *testing.T) {
 	_, err = collect(t, src, catalog.DiscoverQuery{Kind: taxonomy.MediaAnime, MalIDs: []int{60}})
 	require.NoError(t, err)
 	assert.Equal(t, Problems{Unmapped: []int{3}}, src.Problems())
+}
+
+func TestWalkAllGoesOnWhenTheNoStartDatePassFails(t *testing.T) {
+	fake, src, logs := fullWalkFake(t)
+	fake.fail = func(req gqlRequest) int {
+		if strings.Contains(req.Query, "startDate: null") {
+			return http.StatusBadGateway
+		}
+		return 0
+	}
+	got, err := collect(t, src, catalog.DiscoverQuery{Kind: taxonomy.MediaAnime, All: true})
+	require.NoError(t, err)
+	assert.Len(t, got, len(fake.titles)-2-1, "every dated title but the over-cap day's fifth")
+	assert.Contains(t, got, "19")
+	p := src.Problems()
+	require.Len(t, p.Skipped, 1)
+	assert.Contains(t, p.Skipped[0], "anime titles with no start date from page 1")
+	assert.Len(t, p.Capped, 1)
+	assert.Contains(t, logs.String(), "with 2 windows skipped or cut short")
+	assert.NotContains(t, logs.String(), "Walked every AniList")
+}
+
+func TestWalkAllSaysSoWhenNothingWasLeftOut(t *testing.T) {
+	fake := &fakeAniList{t: t, maxResults: 4, titles: []fakeTitle{{id: 1}, {id: 2, start: 20200101}}}
+	src, logs := loggedSource(t, fake.serve().URL)
+	src.PerPage, src.MaxResults = 2, 4
+	got, err := collect(t, src, catalog.DiscoverQuery{Kind: taxonomy.MediaAnime, All: true})
+	require.NoError(t, err)
+	assert.Equal(t, []string{"1", "2"}, got)
+	assert.True(t, src.Problems().Empty())
+	assert.Contains(t, logs.String(), "Walked every AniList anime: 2 titles")
+}
+
+func TestUnreadableMediaIsWarnedAndSkipped(t *testing.T) {
+	fake := &fakeAniList{t: t, maxResults: 4, titles: []fakeTitle{
+		{id: 1, start: 20200101, broken: true}, {id: 2, start: 20200101}, {id: 3, start: 20200101, broken: true},
+	}}
+	src, logs := loggedSource(t, fake.serve().URL)
+	src.PerPage, src.MaxResults = 2, 4
+	got, err := collect(t, src, catalog.DiscoverQuery{Kind: taxonomy.MediaAnime, All: true})
+	require.NoError(t, err)
+	assert.Equal(t, []string{"2"}, got)
+	p := src.Problems()
+	// Both reported: an unreadable title is not remembered as id 0, which
+	// would pass the second over as already synced.
+	require.Len(t, p.Skipped, 2)
+	assert.Contains(t, p.Skipped[0], "an unreadable AniList title at page 1, title 1")
+	assert.Contains(t, p.Skipped[1], "an unreadable AniList title at page 2, title 1")
+	assert.Contains(t, logs.String(), "Skipped an unreadable AniList title at page 1, title 1")
 }

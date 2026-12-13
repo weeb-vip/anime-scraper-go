@@ -24,9 +24,14 @@ var errDone = errors.New("anilist: walk done")
 type Problems struct {
 	Unmapped []int
 	Skipped  []string
+	// Capped is the queries that reached AniList's result cap with titles
+	// left over that no smaller query could reach.
+	Capped []string
 }
 
-func (p Problems) Empty() bool { return len(p.Unmapped) == 0 && len(p.Skipped) == 0 }
+func (p Problems) Empty() bool {
+	return len(p.Unmapped) == 0 && len(p.Skipped) == 0 && len(p.Capped) == 0
+}
 
 func (p Problems) String() string {
 	var parts []string
@@ -35,6 +40,9 @@ func (p Problems) String() string {
 	}
 	if len(p.Skipped) > 0 {
 		parts = append(parts, fmt.Sprintf("%d windows or batches skipped: %s", len(p.Skipped), strings.Join(p.Skipped, "; ")))
+	}
+	if len(p.Capped) > 0 {
+		parts = append(parts, fmt.Sprintf("%d queries cut short by the %d-result cap: %s", len(p.Capped), MaxResults, strings.Join(p.Capped, "; ")))
 	}
 	return strings.Join(parts, "; ")
 }
@@ -65,6 +73,14 @@ func (s *Source) skipped(ctx context.Context, what string, err error) error {
 	return nil
 }
 
+// capped Warns that what reached the result cap with titles left over that
+// were not synced, and records it in Problems.
+// hint, if any, is appended to the Warn.
+func (s *Source) capped(ctx context.Context, what, hint string) {
+	s.Client.Log.Warn(ctx, "AniList has more than %d %s, its result cap: the rest were not synced%s", s.maxResults(), what, hint)
+	s.problems.Capped = append(s.problems.Capped, what)
+}
+
 // emitter hands a walk's Media to the sync, once each.
 type emitter struct {
 	ctx   context.Context
@@ -80,12 +96,21 @@ type emitter struct {
 	done map[int]bool
 }
 
-func (e *emitter) emit(raw json.RawMessage) error {
+// emit hands over one Media; at is where it was ("page 3, title 7").
+func (e *emitter) emit(raw json.RawMessage, at string) error {
 	var head struct {
 		ID        int   `json:"id"`
 		UpdatedAt int64 `json:"updatedAt"`
 	}
-	_ = json.Unmarshal(raw, &head)
+	if err := json.Unmarshal(raw, &head); err != nil || head.ID == 0 {
+		if err == nil {
+			err = errors.New("no id")
+		}
+		msg := fmt.Sprintf("an unreadable AniList title at %s (%s)", at, err)
+		e.src.Client.Log.Warn(e.ctx, "Skipped %s", msg)
+		e.src.problems.Skipped = append(e.src.problems.Skipped, msg)
+		return nil
+	}
 	if e.since != nil && head.UpdatedAt < e.since.Unix() {
 		return errDone
 	}
@@ -130,7 +155,7 @@ func (s *Source) now() time.Time {
 // capped reports that it stopped there with more titles to come (a next
 // page, or a full last page, whatever hasNextPage says), which is never the
 // end of the query. A page that fails is a *pageError.
-func (s *Source) walk(ctx context.Context, query string, vars map[string]any, emit func(json.RawMessage) error) (capped bool, err error) {
+func (s *Source) walk(ctx context.Context, query string, vars map[string]any, emit func(raw json.RawMessage, at string) error) (capped bool, err error) {
 	per := s.perPage()
 	lastPage := max(s.maxResults()/per, 1)
 	for pageNo := 1; ; pageNo++ {
@@ -144,8 +169,8 @@ func (s *Source) walk(ctx context.Context, query string, vars map[string]any, em
 		if err := json.Unmarshal(data, &p); err != nil {
 			return false, &pageError{page: pageNo, err: fmt.Errorf("anilist: decoding page: %w", err)}
 		}
-		for _, raw := range p.Page.Media {
-			if err := emit(raw); err != nil {
+		for i, raw := range p.Page.Media {
+			if err := emit(raw, fmt.Sprintf("page %d, title %d", pageNo, i+1)); err != nil {
 				return false, err
 			}
 		}
@@ -169,19 +194,27 @@ func (s *Source) walk(ctx context.Context, query string, vars map[string]any, em
 // (see Problems), not the walk.
 func (s *Source) walkAll(ctx context.Context, kind taxonomy.MediaKind, em *emitter) error {
 	em.done = map[int]bool{}
+	before := len(s.problems.Skipped) + len(s.problems.Capped)
 	capped, err := s.walk(ctx, queryNoStartDate, map[string]any{"type": MediaType(kind)}, em.emit)
 	if err != nil {
-		return s.skipped(ctx, fmt.Sprintf("%s titles with no start date", kind), err)
+		// A failed page here skips only these titles, not the dated windows.
+		if err := s.skipped(ctx, fmt.Sprintf("%s titles with no start date", kind), err); err != nil {
+			return err
+		}
 	}
 	if capped {
-		s.Client.Log.Warn(ctx, "AniList has more than %d %s titles with no start date, its result cap: the rest were not synced", s.maxResults(), kind)
+		s.capped(ctx, fmt.Sprintf("%s titles with no start date", kind), "")
 	}
 	for _, w := range startWindows(s.now().Year()) {
 		if err := s.walkWindow(ctx, kind, w, em); err != nil {
 			return err
 		}
 	}
-	s.Client.Log.Info(ctx, "Walked every AniList %s: %d titles", kind, len(em.done))
+	if left := len(s.problems.Skipped) + len(s.problems.Capped) - before; left > 0 {
+		s.Client.Log.Info(ctx, "Walked AniList's %s: %d titles, with %d windows skipped or cut short (listed at the end)", kind, len(em.done), left)
+	} else {
+		s.Client.Log.Info(ctx, "Walked every AniList %s: %d titles", kind, len(em.done))
+	}
 	return nil
 }
 
@@ -203,8 +236,7 @@ func (s *Source) walkWindow(ctx context.Context, kind taxonomy.MediaKind, w wind
 	}
 	parts := w.split()
 	if len(parts) == 0 {
-		s.Client.Log.Warn(ctx, "AniList has more than %d %s titles starting %s, its result cap, and the window cannot be split further: the rest were not synced",
-			s.maxResults(), kind, w)
+		s.capped(ctx, fmt.Sprintf("%s titles starting %s", kind, w), " (a single date: it cannot be split further)")
 		return nil
 	}
 	s.Client.Log.Info(ctx, "AniList's %s titles starting %s reach its %d-result cap: walking them as %d smaller windows",
@@ -221,7 +253,7 @@ func (s *Source) walkWindow(ctx context.Context, kind taxonomy.MediaKind, w wind
 // ids a request, and reports how many ids AniList has no title for.
 func (s *Source) walkMalIDs(ctx context.Context, kind taxonomy.MediaKind, malIDs []int, em *emitter) error {
 	found := map[int]bool{}
-	note := func(raw json.RawMessage) error {
+	note := func(raw json.RawMessage, at string) error {
 		var head struct {
 			IDMal *int `json:"idMal"`
 		}
@@ -229,7 +261,7 @@ func (s *Source) walkMalIDs(ctx context.Context, kind taxonomy.MediaKind, malIDs
 		if head.IDMal != nil {
 			found[*head.IDMal] = true
 		}
-		return em.emit(raw)
+		return em.emit(raw, at)
 	}
 	for start := 0; start < len(malIDs); start += PerPage {
 		batch := malIDs[start:min(start+PerPage, len(malIDs))]
@@ -245,7 +277,7 @@ func (s *Source) walkMalIDs(ctx context.Context, kind taxonomy.MediaKind, malIDs
 			continue
 		}
 		if capped {
-			s.Client.Log.Warn(ctx, "AniList has more than %d %s titles for %d MAL ids, its result cap: the rest were not synced", s.maxResults(), kind, len(batch))
+			s.capped(ctx, fmt.Sprintf("%s titles for MAL ids %d-%d", kind, batch[0], batch[len(batch)-1]), "")
 		}
 	}
 	var missing []int
