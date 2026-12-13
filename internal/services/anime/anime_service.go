@@ -111,8 +111,16 @@ func (s *AnimeService) UpsertFromMyAnimeList(ctx context.Context, in *animerepo.
 	}
 
 	var saved *animerepo.Anime
+	var previousMalID *int
 	switch {
 	case m.id != "" && !m.created:
+		var before *animerepo.Anime
+		if before, err = s.Anime.FindByID(ctx, m.id); err != nil {
+			return nil, err
+		}
+		if before != nil {
+			previousMalID = before.MalID
+		}
 		data.ID = m.id
 		saved, err = s.Anime.Upsert(ctx, &data, skipOnUpdate...)
 	case m.id != "":
@@ -124,7 +132,7 @@ func (s *AnimeService) UpsertFromMyAnimeList(ctx context.Context, in *animerepo.
 	if err != nil {
 		return nil, err
 	}
-	res := &MalUpsert{Anime: saved, Created: m.created || m.id == "", MatchedBy: m.by}
+	res := &MalUpsert{Anime: saved, Created: m.created || m.id == "", MatchedBy: m.by, PreviousMalID: previousMalID}
 
 	if m.linkRecordID == saved.ID && (m.linkAnimeID == "" || m.linkAnimeID == saved.ID) {
 		// Already resolves here, record_id and anime_id both. A legacy
@@ -359,8 +367,16 @@ func (s *AnimeService) Create(ctx context.Context, in *animerepo.Anime) (*animer
 	return s.Anime.Insert(ctx, in)
 }
 
-func (s *AnimeService) ReleaseMalID(ctx context.Context, id string, malID int) (bool, error) {
-	return s.Anime.ReleaseMalID(ctx, id, malID)
+func (s *AnimeService) RestoreMalID(ctx context.Context, id string, malID int, prev *int) (bool, error) {
+	return s.Anime.RestoreMalID(ctx, id, malID, prev)
+}
+
+// DeleteCreated detaches the links naming the row, then deletes it.
+func (s *AnimeService) DeleteCreated(ctx context.Context, id string) error {
+	if _, err := s.Links.Detach(ctx, id); err != nil {
+		return err
+	}
+	return s.Anime.Delete(ctx, id)
 }
 
 func (s *AnimeService) UpdateFields(ctx context.Context, id string, cols map[string]any) error {

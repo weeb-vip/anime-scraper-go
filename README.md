@@ -148,14 +148,20 @@ the owner of the row:
   recorded on every scrape (`matched_by = source`). An existing row is only
   repointed when the title it names has been deleted; when it names another
   live title (another worker or a sync recorded it between this scrape's
-  match and its merge), nothing is merged into the matched row: the scrape
-  matches again, now by `external_id`, and writes everything (merged
-  columns, links, tags, characters, source work) to that title, logging the
-  other row at Info as a likely duplicate. A row the scrape had just created
-  is deleted first; a matched row is kept, but gives up the `mal_id` the
-  first write put on it, so the `external_id` title takes it (and the MAL
-  link). Anime and manga both do this. If
-  the second match still disagrees the item fails and is retried. Merged
+  match and its merge), no merged column or provenance is written to the
+  matched row: the scrape matches again, now by `external_id`, and writes
+  everything (merged columns, links, tags, characters, source work) to that
+  title, logging the other row once at Info as a likely duplicate. A row
+  the scrape had just created is deleted first. A matched row is kept and
+  gives back the MAL identity the first write put on it: its `mal_id` is
+  restored to what it was before, so the `external_id` title takes it
+  unless the matched row already held it (then it stays, as described for
+  `work.mal_id` above), and the MAL link moves on. Only the identity is returned: the other
+  non-merged columns that one write put on it (ranking, members, ...) stay
+  until its own page is scraped. Anime and manga both do this. If the
+  second match still disagrees, that write is undone too (a created row is
+  deleted and its links detached, kept as unresolved URLs; a matched row
+  gets its `mal_id` back) and the item fails and is retried. Merged
   strings are trimmed, as MAL's stored record reads back, so a MAL-owned
   column does not flip between scrape and sync.
 

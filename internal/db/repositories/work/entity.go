@@ -69,7 +69,8 @@ type Repository interface {
 	Insert(ctx context.Context, in *Work) (*Work, error)
 	// UpdateColumns sets exactly cols on the row (and moves updated_at).
 	UpdateColumns(ctx context.Context, id string, cols map[string]any) error
-	// ReleaseMalID clears the work's mal_id when it is malID (and only
-	// then), saying whether it did: another work can then take it.
-	ReleaseMalID(ctx context.Context, id string, malID int) (bool, error)
+	// RestoreMalID sets the row's mal_id back to prev (nil: NULL), only
+	// while it is malID, saying whether it changed anything. prev equal to
+	// malID changes nothing.
+	RestoreMalID(ctx context.Context, id string, malID int, prev *int) (bool, error)
 }

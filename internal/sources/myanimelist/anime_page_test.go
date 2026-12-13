@@ -80,8 +80,10 @@ type apAnime struct {
 	// rowTitle is the saved row's title_en, when it is not the page's.
 	rowTitle *string
 	deleted  []string
-	// released is every ReleaseMalID call, "<id>/<malID>".
-	released []string
+	// restored is every RestoreMalID call, "<id>/<malID>/<prev or nil>".
+	restored []string
+	// dropped is every DeleteCreated call.
+	dropped []string
 	// after, when set, replaces result after the first upsert.
 	after *anime.MalUpsert
 }
@@ -102,9 +104,21 @@ func (a *apAnime) UpsertFromMyAnimeList(_ context.Context, in *animerepo.Anime, 
 	return &res, nil
 }
 
-func (a *apAnime) ReleaseMalID(_ context.Context, id string, malID int) (bool, error) {
-	a.released = append(a.released, fmt.Sprintf("%s/%d", id, malID))
+func (a *apAnime) RestoreMalID(_ context.Context, id string, malID int, prev *int) (bool, error) {
+	a.restored = append(a.restored, fmt.Sprintf("%s/%d/%s", id, malID, intOrNil(prev)))
 	return true, nil
+}
+
+func (a *apAnime) DeleteCreated(_ context.Context, id string) error {
+	a.dropped = append(a.dropped, id)
+	return nil
+}
+
+func intOrNil(p *int) string {
+	if p == nil {
+		return "nil"
+	}
+	return fmt.Sprint(*p)
 }
 
 func (a *apAnime) Delete(_ context.Context, id string) error {

@@ -392,6 +392,7 @@ func TestAnimePageScraper_ForeignMatchMovesToTheExternalIDTitle(t *testing.T) {
 	cat := &fakeCatalog{foreignOnce: "anime-winner"}
 	h.deps.Catalog = cat
 	h.anime.result.MatchedBy = "myanimelist_link"
+	h.anime.result.PreviousMalID = ptrTo(9999)
 	// Matching again moves the link off the row left behind.
 	h.anime.after = &anime.MalUpsert{MatchedBy: "external_id", RepointedFrom: "anime-1"}
 
@@ -401,8 +402,8 @@ func TestAnimePageScraper_ForeignMatchMovesToTheExternalIDTitle(t *testing.T) {
 	if len(h.anime.deleted) != 0 {
 		t.Errorf("deleted a row it did not create: %q", h.anime.deleted)
 	}
-	if !reflect.DeepEqual(h.anime.released, []string{"anime-1/5114"}) {
-		t.Errorf("released = %q, want the matched row's mal_id taken back", h.anime.released)
+	if !reflect.DeepEqual(h.anime.restored, []string{"anime-1/5114/9999"}) {
+		t.Errorf("restored = %q, want the matched row's own mal_id put back", h.anime.restored)
 	}
 	if n := strings.Count(h.log.String(), "anime-1 may be a duplicate"); n != 1 {
 		t.Errorf("reported the row left behind %d times:\n%s", n, h.log.String())
@@ -423,14 +424,29 @@ func TestAnimePageScraper_ForeignMatchMovesToTheExternalIDTitle(t *testing.T) {
 	}
 
 	// Still foreign after matching again: the item fails cleanly, nothing
-	// else is written.
-	h2 := newAPHarness(t, map[string]string{fmabURL: "anime-5114-fmab.html"})
-	h2.deps.Catalog = &fakeCatalog{foreignAlways: "elsewhere"}
-	if err := NewAnimePageScraper(h2.deps).Handle(h2.ctx, progress.Data{"url": fmabURL}); err == nil {
-		t.Fatal("want an error")
-	}
-	if len(h2.queue.items) != 0 || len(h2.anime.upserts) != 2 {
-		t.Errorf("queued %v after %d upserts", h2.queue.items, len(h2.anime.upserts))
+	// else is written, and the second write is undone too: a matched row
+	// gets its mal_id back, a created one is dropped with its link.
+	for _, created := range []bool{false, true} {
+		h2 := newAPHarness(t, map[string]string{fmabURL: "anime-5114-fmab.html"})
+		h2.deps.Catalog = &fakeCatalog{foreignAlways: "elsewhere"}
+		h2.anime.result.Created = created
+		if !created {
+			h2.anime.result.PreviousMalID = ptrTo(9999)
+		}
+		if err := NewAnimePageScraper(h2.deps).Handle(h2.ctx, progress.Data{"url": fmabURL}); err == nil {
+			t.Fatal("want an error")
+		}
+		if len(h2.queue.items) != 0 || len(h2.anime.upserts) != 2 {
+			t.Errorf("created=%v queued %v after %d upserts", created, h2.queue.items, len(h2.anime.upserts))
+		}
+		wantRestored := []string{"anime-1/5114/9999", "anime-1/5114/9999"}
+		var wantDropped []string
+		if created {
+			wantRestored, wantDropped = nil, []string{"anime-1"}
+		}
+		if !reflect.DeepEqual(h2.anime.restored, wantRestored) || !reflect.DeepEqual(h2.anime.dropped, wantDropped) {
+			t.Errorf("created=%v restored %q dropped %q", created, h2.anime.restored, h2.anime.dropped)
+		}
 	}
 }
 
@@ -447,6 +463,7 @@ func TestMangaPageScraper_ForeignMatchMovesToTheExternalIDTitle(t *testing.T) {
 			// the mal_id: reported once, by the loop.
 			h.works.repointedFrom = "work-1"
 			h.works.heldBy = "work-1"
+			h.works.previous = ptrTo(9999)
 		}
 
 		if err := NewMangaPageScraper(h.deps).Handle(context.Background(), progress.Data{"url": hellsingURL}); err != nil {
@@ -458,8 +475,8 @@ func TestMangaPageScraper_ForeignMatchMovesToTheExternalIDTitle(t *testing.T) {
 		if want := map[bool]int{false: 0, true: 1}[created]; len(h.works.deleted) != want {
 			t.Errorf("created=%v deleted %q", created, h.works.deleted)
 		}
-		if want := map[bool][]string{false: {"work-1/267"}, true: nil}[created]; !reflect.DeepEqual(h.works.released, want) {
-			t.Errorf("created=%v released %q, want %q", created, h.works.released, want)
+		if want := map[bool][]string{false: {"work-1/267/9999"}, true: nil}[created]; !reflect.DeepEqual(h.works.restored, want) {
+			t.Errorf("created=%v restored %q, want %q", created, h.works.restored, want)
 		}
 		if !created {
 			if n := strings.Count(strings.Join(h.log.at(logger.LevelInfo), "\n"), "work-1 may be a duplicate"); n != 1 {
@@ -479,13 +496,46 @@ func TestMangaPageScraper_ForeignMatchMovesToTheExternalIDTitle(t *testing.T) {
 			t.Errorf("warnings = %q", w)
 		}
 	}
-	h := newMangaHarness(t, map[string]string{hellsingURL: "manga-267-hellsing.html"})
-	h.deps.Catalog = &fakeCatalog{foreignAlways: "elsewhere"}
-	if err := NewMangaPageScraper(h.deps).Handle(context.Background(), progress.Data{"url": hellsingURL}); err == nil {
-		t.Fatal("want an error")
+	// Still foreign after matching again: the second write is undone too.
+	for _, created := range []bool{false, true} {
+		h := newMangaHarness(t, map[string]string{hellsingURL: "manga-267-hellsing.html"})
+		h.deps.Catalog = &fakeCatalog{foreignAlways: "elsewhere"}
+		h.works.createdAll = created
+		h.works.previous = ptrTo(9999)
+		if err := NewMangaPageScraper(h.deps).Handle(context.Background(), progress.Data{"url": hellsingURL}); err == nil {
+			t.Fatal("want an error")
+		}
+		if len(h.works.ownLinks) != 0 {
+			t.Errorf("recorded links after failing: %q", h.works.ownLinks)
+		}
+		wantRestored := []string{"work-1/267/9999", "work-1/267/9999"}
+		var wantDeleted []string
+		if created {
+			wantRestored, wantDeleted = nil, []string{"work-1", "work-1"}
+		}
+		if !reflect.DeepEqual(h.works.restored, wantRestored) || !reflect.DeepEqual(h.works.deleted, wantDeleted) {
+			t.Errorf("created=%v restored %q deleted %q", created, h.works.restored, h.works.deleted)
+		}
 	}
-	if len(h.works.ownLinks) != 0 {
-		t.Errorf("recorded links after failing: %q", h.works.ownLinks)
+}
+
+// The first write found the MAL id held by a third work; the scrape moved
+// on, and that holder is still reported.
+func TestMangaPageScraper_ForeignMatchKeepsTheFirstHolder(t *testing.T) {
+	h := newMangaHarness(t, map[string]string{hellsingURL: "manga-267-hellsing.html"})
+	h.deps.Catalog = &fakeCatalog{foreignOnce: "work-winner"}
+	h.works.afterID = "work-winner"
+	h.works.heldByFirst = "work-other"
+
+	if err := NewMangaPageScraper(h.deps).Handle(context.Background(), progress.Data{"url": hellsingURL}); err != nil {
+		t.Fatal(err)
+	}
+	info := strings.Join(h.log.at(logger.LevelInfo), "\n")
+	if !strings.Contains(info, "held by work work-other; work work-1 (matched by mal_id) was updated without it before the scrape moved to work-winner; work-other may be a duplicate") {
+		t.Errorf("first holder not reported:\n%s", info)
+	}
+	if w := h.log.at(logger.LevelWarn); len(w) != 0 {
+		t.Errorf("warnings = %q", w)
 	}
 }
 

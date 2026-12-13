@@ -23,6 +23,9 @@ type WorkUpsert struct {
 	// MalIDHeldBy is another work that already holds the MAL id (unique);
 	// the matched work was updated without it.
 	MalIDHeldBy string
+	// PreviousMalID is a matched work's mal_id before this write (nil when
+	// it had none, or the work is new), so a caller can put it back.
+	PreviousMalID *int
 }
 
 type WorkServiceImpl interface {
@@ -44,9 +47,10 @@ type WorkServiceImpl interface {
 	Create(ctx context.Context, w *workrepo.Work) (*workrepo.Work, error)
 	// UpdateFields sets exactly cols (column name to value) on the work.
 	UpdateFields(ctx context.Context, id string, cols map[string]any) error
-	// ReleaseMalID clears the work's mal_id if it is malID, saying whether
-	// it did, so the work external_id names can take it (unique index).
-	ReleaseMalID(ctx context.Context, id string, malID int) (bool, error)
+	// RestoreMalID puts back the mal_id a work had before a scrape wrote
+	// malID to it (prev; nil for none), only while it is still malID, so
+	// the work external_id names can take malID (unique index).
+	RestoreMalID(ctx context.Context, id string, malID int, prev *int) (bool, error)
 	// LinkCharacter records that a shared character appears in the work.
 	// An empty role is stored as "Unknown".
 	LinkCharacter(ctx context.Context, workID, characterID, characterName, role string) error

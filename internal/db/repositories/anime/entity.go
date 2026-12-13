@@ -51,9 +51,10 @@ type Repository interface {
 	Insert(ctx context.Context, in *Anime) (*Anime, error)
 	// UpdateColumns sets exactly cols on the row (and moves updated_at).
 	UpdateColumns(ctx context.Context, id string, cols map[string]any) error
-	// ReleaseMalID clears the row's mal_id when it is malID (and only
-	// then), saying whether it did.
-	ReleaseMalID(ctx context.Context, id string, malID int) (bool, error)
+	// RestoreMalID sets the row's mal_id back to prev (nil: NULL), only
+	// while it is malID, saying whether it changed anything. prev equal to
+	// malID changes nothing.
+	RestoreMalID(ctx context.Context, id string, malID int, prev *int) (bool, error)
 	// Upsert writes the anime's non-empty fields (the Node scraper skipped
 	// every falsy value: nil, "", 0). With in.ID set it updates that row;
 	// otherwise it matches on title_en and title_jp (both when both are set,

@@ -133,6 +133,9 @@ func (s *mangaPageScraper) Handle(ctx context.Context, data progress.Data) error
 	// duplicate is a matched work the scrape left for the external_id's
 	// title, already reported as a possible duplicate.
 	duplicate := ""
+	// firstHeldBy is the work that held the MAL id when the first write
+	// went to firstMatched (which the loop then left).
+	var firstHeldBy, firstMatched, firstBy string
 	for attempt := 0; ; attempt++ {
 		var err error
 		if res, err = d.Works.UpsertFromMyAnimeList(ctx, scraped, sanitizedURL, merged); err != nil {
@@ -149,6 +152,15 @@ func (s *mangaPageScraper) Handle(ctx context.Context, data progress.Data) error
 			break
 		}
 		if attempt > 0 {
+			// Undo this write's identity and leave the item for a clean
+			// retry, as on the anime page. No link is recorded yet.
+			if res.Created {
+				if err := d.Works.Delete(ctx, res.Work.ID); err != nil {
+					return err
+				}
+			} else if _, err := d.Works.RestoreMalID(ctx, res.Work.ID, *scraped.MalID, res.PreviousMalID); err != nil {
+				return err
+			}
 			return fmt.Errorf("MyAnimeList id for %s belongs to work %s, but the scrape matched work %s", sanitizedURL, plan.Foreign, res.Work.ID)
 		}
 		// external_id names another live work, recorded since the
@@ -162,15 +174,19 @@ func (s *mangaPageScraper) Handle(ctx context.Context, data progress.Data) error
 			d.Log.Info(ctx, "Work %s for %s was created by another scrape first; dropped the duplicate %s", plan.Foreign, sanitizedURL, res.Work.ID)
 		} else {
 			// A matched work is kept, but the write above may have given
-			// it this mal_id (unique): release it, so the external_id's
-			// work takes it on the next match instead of finding it held.
-			released, err := d.Works.ReleaseMalID(ctx, res.Work.ID, *scraped.MalID)
+			// it this mal_id (unique): put back the one it had, so the
+			// external_id's work takes it on the next match instead of
+			// finding it held.
+			restored, err := d.Works.RestoreMalID(ctx, res.Work.ID, *scraped.MalID, res.PreviousMalID)
 			if err != nil {
 				return err
 			}
 			cleared := ""
-			if released {
-				cleared = " (its mal_id cleared)"
+			if restored {
+				cleared = " (its previous mal_id restored)"
+			}
+			if res.MalIDHeldBy != "" {
+				firstHeldBy, firstMatched, firstBy = res.MalIDHeldBy, res.Work.ID, res.MatchedBy
 			}
 			d.Log.Info(ctx, "Work %s for %s is the MyAnimeList id's title (external_id); the scrape matched work %s by %s and moves to %s; %s may be a duplicate%s",
 				plan.Foreign, sanitizedURL, res.Work.ID, res.MatchedBy, plan.Foreign, res.Work.ID, cleared)
@@ -180,6 +196,12 @@ func (s *mangaPageScraper) Handle(ctx context.Context, data progress.Data) error
 	w := res.Work
 	d.Log.Debug(ctx, "Work %s for %s: %s", w.ID, sanitizedURL, res.MatchedBy)
 	// The work the loop left is reported once, there.
+	// Skipped when it is the work the scrape moved to (which holds the id
+	// rightly) or the one the final match reports below.
+	if firstHeldBy != "" && firstHeldBy != duplicate && firstHeldBy != w.ID && firstHeldBy != res.MalIDHeldBy {
+		d.Log.Info(ctx, "MAL id of %s is held by work %s; work %s (matched by %s) was updated without it before the scrape moved to %s; %s may be a duplicate",
+			sanitizedURL, firstHeldBy, firstMatched, firstBy, w.ID, firstHeldBy)
+	}
 	if res.MalIDHeldBy != "" && res.MalIDHeldBy != duplicate {
 		d.Log.Info(ctx, "MAL id of %s is held by work %s; work %s (matched by %s) updated without it; %s may be a duplicate",
 			sanitizedURL, res.MalIDHeldBy, w.ID, res.MatchedBy, res.MalIDHeldBy)

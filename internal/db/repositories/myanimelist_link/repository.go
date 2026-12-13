@@ -21,6 +21,12 @@ func NewMyanimelistLinkRepository(database *db.DB) Repository {
 	return &MyanimelistLinkRepository{db: database}
 }
 
+func (r *MyanimelistLinkRepository) Detach(ctx context.Context, id string) (int64, error) {
+	res := r.db.DB.WithContext(ctx).Exec(`UPDATE myanimelist_link SET record_id = NULL, anime_id = NULL, updated_at = CURRENT_TIMESTAMP
+		WHERE record_id = ? OR anime_id = ?`, id, id)
+	return res.RowsAffected, res.Error
+}
+
 func (r *MyanimelistLinkRepository) FindByLink(ctx context.Context, link string) (*MyanimelistLink, error) {
 	var l MyanimelistLink
 	err := r.db.DB.WithContext(ctx).Where("link = ?", link).Take(&l).Error

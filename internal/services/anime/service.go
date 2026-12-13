@@ -33,6 +33,9 @@ type MalUpsert struct {
 	// was new, unresolved, dangling or already here. Two live rows for one
 	// MAL id are a duplicate for deduplicate or an admin.
 	RepointedFrom string
+	// PreviousMalID is a matched row's mal_id before this write (nil when
+	// it had none, or the row is new), so a caller can put it back.
+	PreviousMalID *int
 }
 
 // Integrity is the validate command's report.
@@ -82,9 +85,12 @@ type AnimeServiceImpl interface {
 	Create(ctx context.Context, in *animerepo.Anime) (*animerepo.Anime, error)
 	// UpdateFields sets exactly cols (column name to value) on the anime.
 	UpdateFields(ctx context.Context, id string, cols map[string]any) error
-	// ReleaseMalID clears the anime's mal_id if it is malID, saying whether
-	// it did: a scrape that wrote it to the wrong row takes it back.
-	ReleaseMalID(ctx context.Context, id string, malID int) (bool, error)
+	// RestoreMalID puts back the mal_id an anime had before a scrape wrote
+	// malID to it (prev; nil for none), only while it is still malID.
+	RestoreMalID(ctx context.Context, id string, malID int, prev *int) (bool, error)
+	// DeleteCreated removes a row the scrape just created: links naming it
+	// are detached (kept as unresolved URLs), then the row is deleted.
+	DeleteCreated(ctx context.Context, id string) error
 	// WithGenresAfter pages through anime that have stored genres, by id:
 	// up to limit rows after afterID ("" for the first page). Only ID,
 	// TitleEn, TitleJp and Genres are filled in.

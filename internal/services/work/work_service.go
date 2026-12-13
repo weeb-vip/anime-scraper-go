@@ -51,6 +51,13 @@ func (s *WorkService) UpsertFromMyAnimeList(ctx context.Context, w *workrepo.Wor
 		return &WorkUpsert{Work: saved, Created: true, MatchedBy: MatchedByNone}, nil
 	}
 	res := &WorkUpsert{MatchedBy: by}
+	before, err := s.Works.FindByID(ctx, id)
+	if err != nil {
+		return nil, err
+	}
+	if before != nil {
+		res.PreviousMalID = before.MalID
+	}
 	if data.MalID != nil && *data.MalID != 0 && by != MatchedByMalID {
 		holder, err := s.Works.FindByMalID(ctx, *data.MalID)
 		if err != nil {
@@ -171,8 +178,8 @@ func (s *WorkService) Create(ctx context.Context, w *workrepo.Work) (*workrepo.W
 	return s.Works.Insert(ctx, w)
 }
 
-func (s *WorkService) ReleaseMalID(ctx context.Context, id string, malID int) (bool, error) {
-	return s.Works.ReleaseMalID(ctx, id, malID)
+func (s *WorkService) RestoreMalID(ctx context.Context, id string, malID int, prev *int) (bool, error) {
+	return s.Works.RestoreMalID(ctx, id, malID, prev)
 }
 
 func (s *WorkService) UpdateFields(ctx context.Context, id string, cols map[string]any) error {

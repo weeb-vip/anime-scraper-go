@@ -97,8 +97,17 @@ func (s *animePageScraper) Handle(ctx context.Context, data progress.Data) error
 			break
 		}
 		if attempt > 0 {
-			// Matched again and still not the external_id's title: leave
-			// the item for a clean retry rather than write to either.
+			// Matched again and still not the external_id's title: undo
+			// this write's identity (a created row goes, a matched one gets
+			// its mal_id back) and leave the item for a clean retry, so
+			// retries never pile up rows.
+			if res.Created {
+				if err := d.Anime.DeleteCreated(ctx, res.Anime.ID); err != nil {
+					return err
+				}
+			} else if _, err := d.Anime.RestoreMalID(ctx, res.Anime.ID, *scraped.MalID, res.PreviousMalID); err != nil {
+				return err
+			}
 			return fmt.Errorf("MyAnimeList id for %s belongs to anime %s, but the scrape matched anime %s", malURL, plan.Foreign, res.Anime.ID)
 		}
 		// external_id names another live title. The service matches by
@@ -115,15 +124,17 @@ func (s *animePageScraper) Handle(ctx context.Context, data progress.Data) error
 			d.Log.Info(ctx, "Anime %s for %s was created by another scrape first; dropped the duplicate %s", plan.Foreign, malURL, res.Anime.ID)
 		} else {
 			// A matched row is kept, but the write above gave it this MAL
-			// id: take that back, or mal_id lookups keep finding it. The
-			// MAL link moves to the external_id's title on the next match.
-			released, err := d.Anime.ReleaseMalID(ctx, res.Anime.ID, *scraped.MalID)
+			// id: put back the mal_id it had, or mal_id lookups keep
+			// finding it. The MAL link moves to the external_id's title on
+			// the next match. Its other non-merged columns from that write
+			// stay until its own page is scraped.
+			restored, err := d.Anime.RestoreMalID(ctx, res.Anime.ID, *scraped.MalID, res.PreviousMalID)
 			if err != nil {
 				return err
 			}
 			cleared := ""
-			if released {
-				cleared = " (its mal_id cleared)"
+			if restored {
+				cleared = " (its previous mal_id restored)"
 			}
 			d.Log.Info(ctx, "Anime %s for %s is the MyAnimeList id's title (external_id); the scrape matched anime %s by %s and moves to %s; %s may be a duplicate%s",
 				plan.Foreign, malURL, res.Anime.ID, res.MatchedBy, plan.Foreign, res.Anime.ID, cleared)
