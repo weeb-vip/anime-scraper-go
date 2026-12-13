@@ -103,7 +103,13 @@ anime-scraper taxonomy retag                             # re-derive media_tag f
   and the MAL mapping in `sources/myanimelist/catalog.go`.
 - MAL scrapes match rows by id (external_id, the MAL link, mal_id) before
   title; the title fallback only reaches rows with no mal_id, no external_id
-  and no link. Don't widen it: a wrong match merges two titles.
+  and no link. Don't widen it: a wrong match merges two titles. Check link
+  ids with `myanimelist_link.IsRowID`/`RowTarget` before comparing them with a
+  uuid column (legacy ids aren't uuids), record MAL links with
+  `UpsertByLink`/`RecordByLink` (the name+type fallback rewrites remakes'
+  links), and never write a `work.mal_id` another work holds (unique index).
+  States the scraper resolves itself (link repointed, mal_id held elsewhere)
+  are Info, not Warn.
 - Queued `progress.Data` keys (`url`, `id`, `type`, `seasonYear`, `title`,
   `characterName`, `malCharacterId`, `givenName`, `familyName`, ...) are part of
   the retry contract with scraper-api.

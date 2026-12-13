@@ -102,6 +102,7 @@ type apLinks struct {
 	links.LinkServiceImpl
 	mu       sync.Mutex
 	recorded []linkrepo.UpsertInput
+	byLink   int
 	resolved map[string]*linkrepo.Resolved
 	failOn   string
 }
@@ -114,6 +115,14 @@ func (l *apLinks) Record(_ context.Context, in linkrepo.UpsertInput) (*linkrepo.
 		return nil, errors.New("duplicate key value violates unique constraint")
 	}
 	return &linkrepo.MyanimelistLink{Link: in.Link, Name: in.Name, Type: in.Type}, nil
+}
+
+// RecordByLink is Record keyed on the URL; byLink says which was used.
+func (l *apLinks) RecordByLink(ctx context.Context, in linkrepo.UpsertInput) (*linkrepo.MyanimelistLink, error) {
+	l.mu.Lock()
+	l.byLink++
+	l.mu.Unlock()
+	return l.Record(ctx, in)
 }
 
 func (l *apLinks) Resolve(_ context.Context, link string) (*linkrepo.Resolved, error) {
@@ -211,6 +220,9 @@ func TestAnimePageScraper_SavesQueuesAndRecords(t *testing.T) {
 	wantLink := linkrepo.UpsertInput{Name: "Fullmetal Alchemist", Link: "https://myanimelist.net/manga/25/Fullmetal_Alchemist", Type: linkrepo.RecordManga}
 	if !reflect.DeepEqual(h.links.recorded, []linkrepo.UpsertInput{wantLink}) {
 		t.Errorf("links recorded = %+v, want %+v", h.links.recorded, wantLink)
+	}
+	if h.links.byLink != 1 {
+		t.Errorf("the unresolved link is recorded keyed on its URL only (no name fallback)")
 	}
 
 	if !reflect.DeepEqual(h.anime.seasons, []apSeason{{"anime-1", "SPRING_2009", anime_season.StatusUnknown}}) {

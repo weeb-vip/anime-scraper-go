@@ -4,11 +4,13 @@ import (
 	"context"
 	"errors"
 	"reflect"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/weeb-vip/anime-scraper-go/internal/catalog"
 	linkrepo "github.com/weeb-vip/anime-scraper-go/internal/db/repositories/myanimelist_link"
+	"github.com/weeb-vip/anime-scraper-go/internal/logger"
 	"github.com/weeb-vip/anime-scraper-go/internal/progress"
 	"github.com/weeb-vip/anime-scraper-go/internal/taxonomy"
 )
@@ -122,14 +124,19 @@ func TestAnimePageScraper_MergeFailureFailsTheItem(t *testing.T) {
 	}
 }
 
-func TestAnimePageScraper_LinkConflictWarns(t *testing.T) {
+func TestAnimePageScraper_RepointedLinkIsInfoNotWarn(t *testing.T) {
 	h := newAPHarness(t, map[string]string{fmabURL: "anime-5114-fmab.html"})
-	h.anime.result.Conflict = "link resolves elsewhere"
+	h.anime.result.RepointedFrom = "anime-old"
+	h.anime.result.MatchedBy = "external_id"
 	if err := NewAnimePageScraper(h.deps).Handle(h.ctx, progress.Data{"url": fmabURL}); err != nil {
 		t.Fatal(err)
 	}
-	if w := h.scope.Warnings(); len(w) != 1 {
-		t.Errorf("warnings = %q, want the conflict", w)
+	if w := h.scope.Warnings(); len(w) != 0 {
+		t.Errorf("warnings = %q: a state the scraper resolves itself is not partial", w)
+	}
+	want := "INFO [ScraperCommandModule] [item:anime:5114] Repointed MyAnimeList link " + fmabURL + " from anime anime-old to anime anime-1 (matched by external_id)"
+	if !strings.Contains(h.log.String(), want) {
+		t.Errorf("log lacks %q:\n%s", want, h.log.String())
 	}
 }
 
@@ -165,6 +172,29 @@ func TestMangaPageScraper_MergesThroughTheCatalog(t *testing.T) {
 	}
 	if len(h.anime.sourceWork) != 0 {
 		t.Errorf("source work written directly: %v", h.anime.sourceWork)
+	}
+	if !reflect.DeepEqual(h.works.ownLinks, []string{hellsingURL}) {
+		t.Errorf("own link recorded through RecordLink (URL-keyed): %q", h.works.ownLinks)
+	}
+}
+
+func TestMangaPageScraper_MalIDHeldElsewhereIsInfo(t *testing.T) {
+	h := newMangaHarness(t, map[string]string{hellsingURL: "manga-267-hellsing.html"})
+	h.works.heldBy = "work-old"
+	if err := NewMangaPageScraper(h.deps).Handle(context.Background(), progress.Data{"url": hellsingURL}); err != nil {
+		t.Fatal(err)
+	}
+	if w := h.log.at(logger.LevelWarn); len(w) != 0 {
+		t.Errorf("unexpected warnings: %q", w)
+	}
+	found := false
+	for _, m := range h.log.at(logger.LevelInfo) {
+		if strings.Contains(m, "held by work work-old") {
+			found = true
+		}
+	}
+	if !found {
+		t.Error("the mal_id holder is logged")
 	}
 }
 

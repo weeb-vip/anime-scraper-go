@@ -296,7 +296,7 @@ func TestUpsertFromMyAnimeListMatchesByID(t *testing.T) {
 		}
 	})
 
-	t.Run("external_id and link disagree: external_id wins, link left", func(t *testing.T) {
+	t.Run("external_id and link disagree: external_id wins, link follows, converges", func(t *testing.T) {
 		x := insert(&anime.Anime{TitleEn: ptr("X")})
 		y := insert(&anime.Anime{TitleEn: ptr("Y")})
 		_, err := ids.Insert(ctx(), &external_id.ExternalID{MediaKind: "anime", Source: "myanimelist", SourceID: "9", MediaID: x})
@@ -305,10 +305,48 @@ func TestUpsertFromMyAnimeListMatchesByID(t *testing.T) {
 		require.NoError(t, err)
 		res := scrape("https://myanimelist.net/anime/9/Y", "Y", nil)
 		assert.Equal(t, x, res.Anime.ID)
-		assert.NotEmpty(t, res.Conflict)
+		assert.Equal(t, y, res.RepointedFrom, "names the other row")
 		r, err := linkSvc.Resolve(ctx(), "https://myanimelist.net/anime/9/Y")
 		require.NoError(t, err)
-		assert.Equal(t, y, r.RecordID)
+		assert.Equal(t, x, r.RecordID, "repointed")
+
+		again := scrape("https://myanimelist.net/anime/9/Y", "Y", nil)
+		assert.Equal(t, x, again.Anime.ID)
+		assert.Empty(t, again.RepointedFrom, "nothing left to resolve")
+	})
+
+	t.Run("legacy link ids that are not uuids", func(t *testing.T) {
+		row := insert(&anime.Anime{TitleEn: ptr("Legacy ids")})
+		// record_id from an old scheme, anime_id the real row: anime_id is
+		// used, as the old code did.
+		require.NoError(t, database.DB.Exec(`INSERT INTO myanimelist_link (type, name, link, anime_id, record_id)
+			VALUES ('anime', 'Legacy ids', 'https://myanimelist.net/anime/600/Legacy', ?, '12345')`, row).Error)
+		res := scrape("https://myanimelist.net/anime/600/Legacy", "Legacy ids", nil)
+		assert.Equal(t, row, res.Anime.ID)
+		assert.Equal(t, animeservice.MatchedByLink, res.MatchedBy)
+
+		// Neither is a uuid: no row, and no failure.
+		require.NoError(t, database.DB.Exec(`INSERT INTO myanimelist_link (type, name, link, anime_id, record_id)
+			VALUES ('anime', 'Junk ids', 'https://myanimelist.net/anime/601', 'junk', 'abc')`).Error)
+		res = scrape("https://myanimelist.net/anime/601/Junk", "Junk ids brand new", nil)
+		assert.True(t, res.Created)
+		res = scrape("https://myanimelist.net/anime/601", "Junk ids brand new", nil)
+		assert.False(t, res.Created, "the slugless link is recorded by URL and now resolves")
+	})
+
+	t.Run("never rewrites another title's link that shares the name", func(t *testing.T) {
+		old := insert(&anime.Anime{TitleEn: ptr("Fruits Basket"), MalID: ptr(120)})
+		_, err := linkSvc.Record(ctx(), linkrepo.UpsertInput{Name: "Fruits Basket", Link: "https://myanimelist.net/anime/120/Fruits_Basket", Type: linkrepo.RecordAnime, AnimeID: old})
+		require.NoError(t, err)
+		res := scrape("https://myanimelist.net/anime/38680/Fruits_Basket_1st_Season", "Fruits Basket", nil)
+		assert.NotEqual(t, old, res.Anime.ID)
+		r, err := linkSvc.Resolve(ctx(), "https://myanimelist.net/anime/120/Fruits_Basket")
+		require.NoError(t, err)
+		require.NotNil(t, r, "the 2001 link is still there")
+		assert.Equal(t, old, r.RecordID)
+		r, err = linkSvc.Resolve(ctx(), "https://myanimelist.net/anime/38680/Fruits_Basket_1st_Season")
+		require.NoError(t, err)
+		assert.Equal(t, res.Anime.ID, r.RecordID)
 	})
 
 	t.Run("a link naming a deleted row re-inserts it", func(t *testing.T) {
@@ -377,6 +415,95 @@ func TestWorkUpsertFromMyAnimeListMatchesByID(t *testing.T) {
 	assert.True(t, res.Created, "works are never matched by title")
 	assert.Equal(t, "Berserk (AniList)", *res.Work.TitleEn)
 	assert.Equal(t, int64(4), rawInt(t, `SELECT count(*) FROM work`))
+
+	// work.mal_id is unique. AniList created a work (no mal_id) and recorded
+	// MAL's id for it, while an older MAL-scraped work still holds that
+	// mal_id: the matched work is updated without mal_id, every run, and
+	// the holder keeps it.
+	holder := insert(&work.Work{TitleEn: ptr("Monster (MAL)"), MalID: ptr(1)})
+	fresh := insert(&work.Work{TitleEn: ptr("Monster (AniList)")})
+	_, err = ids.Insert(ctx(), &external_id.ExternalID{MediaKind: "work", Source: "myanimelist", SourceID: "1", MediaID: fresh, MatchedBy: "crossref"})
+	require.NoError(t, err)
+	for i := 0; i < 2; i++ {
+		res = scrape(1, "https://myanimelist.net/manga/1/Monster", "Monster", nil)
+		assert.Equal(t, fresh, res.Work.ID)
+		assert.Equal(t, holder, res.MalIDHeldBy)
+		assert.Nil(t, res.Work.MalID)
+		assert.Equal(t, 3, *res.Work.Ranking)
+	}
+	h, err := repo.FindByMalID(ctx(), 1)
+	require.NoError(t, err)
+	assert.Equal(t, holder, h.ID)
+
+	// A manga link whose record_id is not a uuid names no work.
+	require.NoError(t, database.DB.Exec(`INSERT INTO myanimelist_link (type, name, link, record_id)
+		VALUES ('manga', 'Junk', 'https://myanimelist.net/manga/9/Junk', 'abc')`).Error)
+	res = scrape(9, "https://myanimelist.net/manga/9/Junk", "Junk", nil)
+	assert.True(t, res.Created)
+	require.NoError(t, svc.RecordLink(ctx(), "Junk", "https://myanimelist.net/manga/9/Junk", res.Work.ID))
+	r, err := linkSvc.Resolve(ctx(), "https://myanimelist.net/manga/9/Junk")
+	require.NoError(t, err)
+	assert.Equal(t, res.Work.ID, r.RecordID)
+}
+
+// The manga handler end to end with the mal_id held by another work: the
+// item succeeds (no unique-index failure) on every run.
+func TestMALMangaScrapeWithMalIDHeldElsewhere(t *testing.T) {
+	resetCatalog(t)
+	url := "https://myanimelist.net/manga/267/Hellsing"
+	h := newMALHarness(t, map[string]string{url: "manga-267-hellsing.html"})
+	holder, err := h.works.Create(ctx(), &work.Work{TitleEn: ptr("Hellsing (old MAL row)"), MalID: ptr(267)})
+	require.NoError(t, err)
+	fresh, err := h.works.Create(ctx(), &work.Work{TitleEn: ptr("Hellsing (AniList)")})
+	require.NoError(t, err)
+	_, err = h.data.LinkExternalID(ctx(), &external_id.ExternalID{MediaKind: "work", Source: "myanimelist", SourceID: "267", MediaID: fresh.ID, MatchedBy: "crossref"})
+	require.NoError(t, err)
+
+	for i := 0; i < 2; i++ {
+		c := progress.WithScope(context.Background(), h.scope)
+		require.NoError(t, myanimelist.NewMangaPageScraper(h.deps).Handle(c, progress.Data{"url": url}))
+	}
+	assert.Empty(t, h.scope.Warnings())
+	assert.Contains(t, h.logs.String(), "held by work "+holder.ID)
+	got, err := h.works.FindByID(ctx(), fresh.ID)
+	require.NoError(t, err)
+	assert.NotNil(t, got.Chapters, "the matched work is updated")
+	assert.Equal(t, int64(1), rawInt(t, `SELECT count(*) FROM work WHERE mal_id = 267`))
+	r, err := h.links.Resolve(ctx(), url)
+	require.NoError(t, err)
+	assert.Equal(t, fresh.ID, r.RecordID)
+}
+
+// external_id naming a deleted title is moved to the live one, so MAL's
+// source_record attaches to it.
+func TestMALScrapeRepointsOrphanedExternalID(t *testing.T) {
+	resetCatalog(t)
+	h := newMALHarness(t, map[string]string{fmabMalURL: "anime-5114-fmab.html"})
+	gone := uuid.NewString()
+	_, err := h.data.LinkExternalID(ctx(), &external_id.ExternalID{MediaKind: "anime", Source: "myanimelist", SourceID: "5114", MediaID: gone, MatchedBy: "crossref"})
+	require.NoError(t, err)
+	live, err := h.anime.Create(ctx(), &anime.Anime{TitleEn: ptr("Someone else's")})
+	require.NoError(t, err)
+	_, err = h.data.LinkExternalID(ctx(), &external_id.ExternalID{MediaKind: "anime", Source: "myanimelist", SourceID: "1", MediaID: live.ID})
+	require.NoError(t, err)
+
+	h.scrapeAnime(t, fmabMalURL)
+	var id string
+	require.NoError(t, database.DB.Raw(`SELECT id::text FROM anime WHERE mal_id = 5114`).Row().Scan(&id))
+	e, err := h.data.FindExternalID(ctx(), "anime", "myanimelist", "5114")
+	require.NoError(t, err)
+	assert.Equal(t, id, e.MediaID, "moved off the deleted title")
+	assert.Equal(t, external_id.MatchedSource, e.MatchedBy)
+	recs, err := h.data.SourceRecordsForMedia(ctx(), "anime", id)
+	require.NoError(t, err)
+	require.Len(t, recs, 1)
+	assert.Equal(t, "myanimelist", recs[0].Source)
+
+	// A row naming a live title is never moved.
+	repo := external_id.NewExternalIDRepository(database)
+	moved, err := repo.RepointOrphaned(ctx(), &external_id.ExternalID{MediaKind: "anime", Source: "myanimelist", SourceID: "1", MediaID: id})
+	require.NoError(t, err)
+	assert.False(t, moved)
 }
 
 // The manga page goes through the same merge: a work AniList owns the

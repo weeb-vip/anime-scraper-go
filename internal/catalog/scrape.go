@@ -96,20 +96,29 @@ func (s *ScrapeMerge) SetField(ctx context.Context, kind taxonomy.MediaKind, med
 
 func (s *ScrapeMerge) link(ctx context.Context, mediaID string, rec *Record) error {
 	ref := rec.Ref
-	inserted, err := s.Data.LinkExternalID(ctx, &external_id.ExternalID{
+	row := &external_id.ExternalID{
 		MediaKind: string(ref.Kind), Source: ref.Source, SourceID: ref.SourceID,
 		MediaID: mediaID, URL: nonEmpty(rec.URL), MatchedBy: external_id.MatchedSource,
-	})
+	}
+	inserted, err := s.Data.LinkExternalID(ctx, row)
 	if err != nil || inserted {
 		return err
 	}
 	e, err := s.Data.FindExternalID(ctx, string(ref.Kind), ref.Source, ref.SourceID)
+	if err != nil || e == nil || e.MediaID == mediaID {
+		return err
+	}
+	// The scraper matches by external_id first, so a row naming another
+	// title names one that no longer exists (deduplicate deleted it): move
+	// it here, so the source's record attaches to the live title. A row
+	// naming a live title is never repointed.
+	moved, err := s.Data.RepointOrphanedExternalID(ctx, row)
 	if err != nil {
 		return err
 	}
-	if e != nil && e.MediaID != mediaID {
-		// The scraper matched by external_id first, so this is a row that no
-		// longer exists (deduplicated): left as it is, as the matcher does.
+	if moved {
+		s.Log.Info(ctx, "Repointed %s from deleted %s %s to %s", refString(ref), ref.Kind, e.MediaID, mediaID)
+	} else {
 		s.Log.Info(ctx, "%s is %s %s in external_id, not %s; left as it is", refString(ref), ref.Kind, e.MediaID, mediaID)
 	}
 	return nil

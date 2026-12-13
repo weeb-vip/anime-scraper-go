@@ -28,9 +28,11 @@ type MalUpsert struct {
 	// re-inserted because a link still named it).
 	Created   bool
 	MatchedBy string
-	// Conflict is set when the MAL link resolves to a different existing
-	// row than the one matched; the link is left alone.
-	Conflict string
+	// RepointedFrom is the other live row the MAL link named before it was
+	// pointed at this one (external_id matched this one); "" when the link
+	// was new, unresolved, dangling or already here. Two live rows for one
+	// MAL id are a duplicate for deduplicate or an admin.
+	RepointedFrom string
 }
 
 // Integrity is the validate command's report.
@@ -42,10 +44,8 @@ type Integrity struct {
 
 // AnimeServiceImpl is what the scrape handlers and commands use.
 type AnimeServiceImpl interface {
-	// UpsertWithMyAnimeListLink writes an anime scraped from malURL. The MAL
-	// id comes from the URL. If the link already points at an anime, that row
-	// is updated; otherwise the anime is upserted and the link created or
-	// pointed at it. malURL is required.
+	// UpsertWithMyAnimeListLink is UpsertFromMyAnimeList writing every column
+	// (nothing skipped), returning just the row. malURL is required.
 	UpsertWithMyAnimeListLink(ctx context.Context, in *animerepo.Anime, malURL, name string) (*animerepo.Anime, error)
 	// UpsertFromMyAnimeList is the MAL scrape's write: it matches the row by
 	// id (external_id, the MAL link, mal_id) before it ever matches by title,

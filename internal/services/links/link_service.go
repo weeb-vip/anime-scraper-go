@@ -18,6 +18,10 @@ func (s *LinkService) Record(ctx context.Context, in linkrepo.UpsertInput) (*lin
 	return s.Links.Upsert(ctx, in)
 }
 
+func (s *LinkService) RecordByLink(ctx context.Context, in linkrepo.UpsertInput) (*linkrepo.MyanimelistLink, error) {
+	return s.Links.UpsertByLink(ctx, in)
+}
+
 func (s *LinkService) Resolve(ctx context.Context, link string) (*linkrepo.Resolved, error) {
 	return s.Links.ResolveByLink(ctx, link)
 }

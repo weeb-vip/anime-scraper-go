@@ -115,6 +115,13 @@ the owner of the row:
   exists does the old title match run, and then only against rows nothing
   identifies (no `mal_id`, no `external_id`, no anime link): rows the Node
   scraper wrote before it kept MAL ids. Works were never matched by title.
+  Link ids that are not uuids (legacy rows) name no row. When `external_id`
+  and the link name different live rows, `external_id` wins and the link is
+  repointed (logged at Info with the other row's id: a likely duplicate).
+  The page's own link is recorded keyed on its URL only, never by name.
+  `work.mal_id` is unique: when the work matched by `external_id` or link is
+  not the one holding the MAL id, the scrape updates it without `mal_id` and
+  logs the holder at Info, rather than failing on the index.
 - **Merged columns follow precedence.** The columns in
   `internal/catalog/precedence.go` (titles, synopsis, dates, status,
   episodes/duration, chapters/volumes, image, the anime's source work) are not
@@ -128,8 +135,8 @@ the owner of the row:
 - **MAL's record is kept** in `source_record` (`myanimelist`, the MAL id), so
   MAL goes stale like any source and an AniList sync still knows MAL's values
   for columns MAL does not own. The external_id row for the MAL id is
-  recorded on every scrape (`matched_by = source`; an existing row is never
-  repointed).
+  recorded on every scrape (`matched_by = source`). An existing row is only
+  repointed when the title it names has been deleted.
 
 `-s anidb` is accepted for compatibility but does nothing; the Node scraper's
 AniDB path never stored anything either.

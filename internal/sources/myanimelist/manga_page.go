@@ -128,6 +128,10 @@ func (s *mangaPageScraper) Handle(ctx context.Context, data progress.Data) error
 	}
 	w := res.Work
 	d.Log.Debug(ctx, "Work %s for %s: %s", w.ID, sanitizedURL, res.MatchedBy)
+	if res.MalIDHeldBy != "" {
+		d.Log.Info(ctx, "MAL id of %s is held by work %s; work %s (matched by %s) updated without it; %s may be a duplicate",
+			sanitizedURL, res.MalIDHeldBy, w.ID, res.MatchedBy, res.MalIDHeldBy)
+	}
 	if len(merged) > 0 {
 		rec, vals := workCatalog(sanitizedURL, scraped)
 		if _, err := d.Catalog.Merge(ctx, w.ID, rec, vals, res.Created); err != nil {
@@ -142,12 +146,9 @@ func (s *mangaPageScraper) Handle(ctx context.Context, data progress.Data) error
 
 	// Record the URL against the work, so an anime page naming this manga
 	// resolves to it.
-	if _, err := d.Links.Record(ctx, linkrepo.UpsertInput{
-		Name:     name,
-		Link:     sanitizedURL,
-		Type:     linkrepo.RecordManga,
-		RecordID: w.ID,
-	}); err != nil {
+	// Keyed on the URL alone: a name match would rewrite another title's
+	// link (remakes share names).
+	if err := d.Works.RecordLink(ctx, name, sanitizedURL, w.ID); err != nil {
 		return err
 	}
 

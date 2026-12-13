@@ -18,6 +18,9 @@ type CatalogDataServiceImpl interface {
 	// LinkExternalID inserts the row unless that source id is already
 	// matched; it never repoints one. It reports whether it inserted.
 	LinkExternalID(ctx context.Context, e *external_id.ExternalID) (bool, error)
+	// RepointOrphanedExternalID moves the row to e.MediaID only when the
+	// title it names no longer exists; it reports whether it moved it.
+	RepointOrphanedExternalID(ctx context.Context, e *external_id.ExternalID) (bool, error)
 
 	SourceRecord(ctx context.Context, kind, source, sourceID string) (*source_record.SourceRecord, error)
 	SaveSourceRecord(ctx context.Context, r *source_record.SourceRecord) error
@@ -52,6 +55,10 @@ func (s *CatalogDataService) ExternalIDs(ctx context.Context, kind, mediaID stri
 
 func (s *CatalogDataService) LinkExternalID(ctx context.Context, e *external_id.ExternalID) (bool, error) {
 	return s.IDRepo.Insert(ctx, e)
+}
+
+func (s *CatalogDataService) RepointOrphanedExternalID(ctx context.Context, e *external_id.ExternalID) (bool, error) {
+	return s.IDRepo.RepointOrphaned(ctx, e)
 }
 
 func (s *CatalogDataService) SourceRecord(ctx context.Context, kind, source, sourceID string) (*source_record.SourceRecord, error) {

@@ -10,6 +10,9 @@ import (
 
 type LinkServiceImpl interface {
 	Record(ctx context.Context, in linkrepo.UpsertInput) (*linkrepo.MyanimelistLink, error)
+	// RecordByLink is Record matched on the URL alone, never on name+type
+	// (which rewrites another title's link when two share a name).
+	RecordByLink(ctx context.Context, in linkrepo.UpsertInput) (*linkrepo.MyanimelistLink, error)
 	Resolve(ctx context.Context, link string) (*linkrepo.Resolved, error)
 	// ResolveMalID is what the recorded anime or manga link for a MAL id
 	// resolves to, or nil.

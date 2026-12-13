@@ -92,6 +92,9 @@ type mangaFakeWorks struct {
 	work.WorkServiceImpl
 	upserted []*workrepo.Work
 	skipped  [][]string
+	links    *mangaFakeLinks
+	ownLinks []string
+	heldBy   string
 	linked   [][4]string
 	linkErr  error
 }
@@ -109,7 +112,15 @@ func (w *mangaFakeWorks) UpsertFromMyAnimeList(ctx context.Context, in *workrepo
 	if err != nil {
 		return nil, err
 	}
-	return &work.WorkUpsert{Work: saved, MatchedBy: work.MatchedByMalID}, nil
+	return &work.WorkUpsert{Work: saved, MatchedBy: work.MatchedByMalID, MalIDHeldBy: w.heldBy}, nil
+}
+
+// RecordLink is the work's own MAL link, recorded through links so the
+// tests see every link in one place.
+func (w *mangaFakeWorks) RecordLink(ctx context.Context, name, malURL, workID string) error {
+	w.ownLinks = append(w.ownLinks, malURL)
+	_, err := w.links.Record(ctx, linkrepo.UpsertInput{Name: name, Link: malURL, Type: linkrepo.RecordManga, RecordID: workID})
+	return err
 }
 
 func (w *mangaFakeWorks) LinkCharacter(_ context.Context, workID, characterID, characterName, role string) error {
@@ -213,6 +224,7 @@ func newMangaHarness(t *testing.T, pages map[string]string) *mangaHarness {
 		anime:   &mangaFakeAnime{sources: map[string]string{}},
 		records: &mangaFakeRecords{},
 	}
+	h.works.links = h.links
 	for url, fixture := range pages {
 		h.loader.pages[url] = &fetch.Page{URL: url, Doc: mangaTestDoc(t, fixture)}
 	}

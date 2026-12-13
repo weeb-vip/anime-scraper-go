@@ -79,6 +79,9 @@ func (m *ServiceMedia) FindByMalID(ctx context.Context, kind taxonomy.MediaKind,
 }
 
 func (m *ServiceMedia) exists(ctx context.Context, kind taxonomy.MediaKind, id string) (bool, error) {
+	if !linkrepo.IsRowID(id) {
+		return false, nil
+	}
 	if kind == taxonomy.MediaWork {
 		w, err := m.Works.FindByID(ctx, id)
 		return w != nil, err

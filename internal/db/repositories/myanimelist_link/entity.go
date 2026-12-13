@@ -4,6 +4,8 @@ package myanimelist_link
 import (
 	"context"
 	"time"
+
+	"github.com/google/uuid"
 )
 
 // RecordType is what a link points at.
@@ -49,6 +51,27 @@ func (l *MyanimelistLink) Target() string {
 	return ""
 }
 
+// RowTarget is the anime or work row the link names, for looking that row
+// up: record_id when it is a uuid, else anime_id when that is, else "".
+// Legacy links can hold ids that are not uuids (which Postgres refuses to
+// compare with a uuid column); those name no row.
+func (l *MyanimelistLink) RowTarget() string {
+	if l == nil {
+		return ""
+	}
+	for _, id := range []*string{l.RecordID, l.AnimeID} {
+		if id != nil && IsRowID(*id) {
+			return *id
+		}
+	}
+	return ""
+}
+
+// IsRowID says id can name an anime or work row (a uuid).
+func IsRowID(id string) bool {
+	return len(id) == 36 && uuid.Validate(id) == nil
+}
+
 // Resolved is what a link resolves to.
 type Resolved struct {
 	Type     RecordType
@@ -66,6 +89,10 @@ type UpsertInput struct {
 
 // Repository is myanimelist_link's data access.
 type Repository interface {
+	// UpsertByLink is Upsert matched on the link alone: no name+type
+	// fallback, so another title's link with the same name (a remake) is
+	// never rewritten.
+	UpsertByLink(ctx context.Context, in UpsertInput) (*MyanimelistLink, error)
 	FindByLink(ctx context.Context, link string) (*MyanimelistLink, error)
 	// ResolveByLink returns what a MAL URL resolves to, or nil when it has
 	// never been seen or does not resolve yet. Not an error.
@@ -73,7 +100,7 @@ type Repository interface {
 	FindAllByType(ctx context.Context, t RecordType) ([]MyanimelistLink, error)
 	// ResolveByMalID is what the anime or manga link with that MAL id
 	// (https://myanimelist.net/<anime|manga>/<id>, with or without the title
-	// slug) resolves to, or nil.
+	// slug) resolves to (its RowTarget), or nil.
 	ResolveByMalID(ctx context.Context, t RecordType, malID int) (*Resolved, error)
 	// FindNewAnime is anime links created in the last `days` days (min 1).
 	FindNewAnime(ctx context.Context, days int) ([]MyanimelistLink, error)

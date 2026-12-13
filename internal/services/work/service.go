@@ -20,6 +20,9 @@ type WorkUpsert struct {
 	Work      *workrepo.Work
 	Created   bool
 	MatchedBy string
+	// MalIDHeldBy is another work that already holds the MAL id (unique);
+	// the matched work was updated without it.
+	MalIDHeldBy string
 }
 
 type WorkServiceImpl interface {
@@ -28,6 +31,9 @@ type WorkServiceImpl interface {
 	// (external_id, the manga link, mal_id), with skipOnUpdate columns left
 	// out of a write to an existing work.
 	UpsertFromMyAnimeList(ctx context.Context, w *workrepo.Work, malURL string, skipOnUpdate []string) (*WorkUpsert, error)
+	// RecordLink points the MAL manga link at workID, matched on the URL
+	// alone.
+	RecordLink(ctx context.Context, name, malURL, workID string) error
 	FindByMalID(ctx context.Context, malID int) (*workrepo.Work, error)
 	FindByID(ctx context.Context, id string) (*workrepo.Work, error)
 	// Create inserts a new work with a fresh id (no mal_id matching: the

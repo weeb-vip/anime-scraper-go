@@ -70,8 +70,11 @@ func (s *animePageScraper) Handle(ctx context.Context, data progress.Data) error
 		return err
 	}
 	saved := res.Anime
-	if res.Conflict != "" {
-		d.Log.Warn(ctx, "MyAnimeList link conflict: %s", res.Conflict)
+	if res.RepointedFrom != "" {
+		// Resolved here, so not a warning: external_id (the catalog's match)
+		// wins and the link follows it. The other row is likely a duplicate.
+		d.Log.Info(ctx, "Repointed MyAnimeList link %s from anime %s to anime %s (matched by %s); %s may be a duplicate",
+			malURL, res.RepointedFrom, saved.ID, res.MatchedBy, res.RepointedFrom)
 	}
 	d.Log.Debug(ctx, "Anime %s for %s: %s", saved.ID, malURL, res.MatchedBy)
 
@@ -151,7 +154,7 @@ func (s *animePageScraper) linkSourceWork(ctx context.Context, doc *goquery.Docu
 		return nil
 	}
 
-	if _, err := s.d.Links.Record(ctx, linkrepo.UpsertInput{Name: picked.Title, Link: link, Type: linkrepo.RecordManga}); err != nil {
+	if _, err := s.d.Links.RecordByLink(ctx, linkrepo.UpsertInput{Name: picked.Title, Link: link, Type: linkrepo.RecordManga}); err != nil {
 		return err
 	}
 	s.d.Log.Debug(ctx, "Recorded unresolved source work %s for anime %s", link, animeID)

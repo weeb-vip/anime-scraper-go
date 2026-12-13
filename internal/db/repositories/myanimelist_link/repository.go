@@ -59,11 +59,18 @@ func (r *MyanimelistLinkRepository) ResolveByMalID(ctx context.Context, t Record
 	err := r.db.DB.WithContext(ctx).
 		Where("type = ? AND (link = ? OR link LIKE ?)", string(t), base, base+"/%").
 		Where("COALESCE(NULLIF(record_id, ''), anime_id, '') <> ''").
-		Order("id").Limit(1).Find(&rows).Error
-	if err != nil || len(rows) == 0 {
+		Order("id").Find(&rows).Error
+	if err != nil {
 		return nil, err
 	}
-	return &Resolved{Type: rows[0].Type, RecordID: rows[0].Target()}, nil
+	// The first link naming a row id that can exist: a legacy id that is
+	// not a uuid is skipped rather than failing the lookup downstream.
+	for i := range rows {
+		if id := rows[i].RowTarget(); id != "" {
+			return &Resolved{Type: rows[i].Type, RecordID: id}, nil
+		}
+	}
+	return nil, nil
 }
 
 // FindNewAnime is getAllNewAnime: anime links whose created_at is between
@@ -118,6 +125,17 @@ func (r *MyanimelistLinkRepository) AnimeLinksForYear(ctx context.Context, year 
 // name+type. A field missing from the body matched nothing in Node (`= NULL`),
 // so a lookup on it is skipped here.
 func (r *MyanimelistLinkRepository) Upsert(ctx context.Context, in UpsertInput) (*MyanimelistLink, error) {
+	return r.upsert(ctx, in, true)
+}
+
+func (r *MyanimelistLinkRepository) UpsertByLink(ctx context.Context, in UpsertInput) (*MyanimelistLink, error) {
+	if in.Link == "" {
+		return nil, fmt.Errorf("myanimelist_link: UpsertByLink needs a link")
+	}
+	return r.upsert(ctx, in, false)
+}
+
+func (r *MyanimelistLinkRepository) upsert(ctx context.Context, in UpsertInput, byName bool) (*MyanimelistLink, error) {
 	clean := map[string]any{}
 	for col, v := range map[string]string{
 		"type": string(in.Type), "name": in.Name, "link": in.Link,
@@ -142,7 +160,7 @@ func (r *MyanimelistLinkRepository) Upsert(ctx context.Context, in UpsertInput) 
 			hit = !missing
 		}
 	}
-	if !hit && in.Name != "" && in.Type != "" {
+	if !hit && byName && in.Name != "" && in.Type != "" {
 		err := tx.Where("name = ? AND type = ?", in.Name, string(in.Type)).Take(&found).Error
 		if missing, err := rowsql.NotFound(err); err != nil {
 			return nil, err

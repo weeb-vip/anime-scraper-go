@@ -137,13 +137,27 @@ func TestScrapeMergeNewRowRecordsProvenanceOnly(t *testing.T) {
 	assert.Equal(t, "myanimelist", d.provSource(taxonomy.MediaAnime, "a1", "episodes"))
 }
 
-func TestScrapeMergeLeavesARepointedExternalID(t *testing.T) {
+func TestScrapeMergeExternalIDRepointOnlyFromDeletedTitles(t *testing.T) {
 	sm, d, m := newScrapeMerge()
 	m.rows["a2"] = Values{}
-	d.ids[key("anime", "myanimelist", "5")] = external_id.ExternalID{MediaKind: "anime", Source: "myanimelist", SourceID: "5", MediaID: "gone"}
+	// Names a live title: never repointed.
+	d.ids[key("anime", "myanimelist", "5")] = external_id.ExternalID{MediaKind: "anime", Source: "myanimelist", SourceID: "5", MediaID: "alive"}
 	_, err := sm.Merge(context.Background(), "a2", malAnimeRecord("5"), Values{FieldTitleEn: "x"}, true)
 	require.NoError(t, err)
-	assert.Equal(t, "gone", d.ids[key("anime", "myanimelist", "5")].MediaID, "never repointed")
+	assert.Equal(t, "alive", d.ids[key("anime", "myanimelist", "5")].MediaID)
+
+	// Names a deleted title: moved to the live one, so MAL's record
+	// attaches to it.
+	d.ids[key("anime", "myanimelist", "6")] = external_id.ExternalID{MediaKind: "anime", Source: "myanimelist", SourceID: "6", MediaID: "gone"}
+	d.deleted["gone"] = true
+	_, err = sm.Merge(context.Background(), "a2", malAnimeRecord("6"), Values{FieldTitleEn: "x"}, true)
+	require.NoError(t, err)
+	e := d.ids[key("anime", "myanimelist", "6")]
+	assert.Equal(t, "a2", e.MediaID)
+	assert.Equal(t, external_id.MatchedSource, e.MatchedBy)
+	recs, err := d.SourceRecordsForMedia(context.Background(), "anime", "a2")
+	require.NoError(t, err)
+	assert.Len(t, recs, 1, "MAL's record now belongs to a2")
 }
 
 func TestScrapeMergeSetFieldOnlyThatField(t *testing.T) {
