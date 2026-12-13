@@ -189,6 +189,9 @@ func (d *fakeData) SourceRecordsForMedia(ctx context.Context, kind, mediaID stri
 	ids, _ := d.ExternalIDs(ctx, kind, mediaID)
 	var out []source_record.SourceRecord
 	for _, e := range ids {
+		if e.RetiredAt != nil {
+			continue // a retired id's record feeds no merge
+		}
 		if r, ok := d.records[key(kind, e.Source, e.SourceID)]; ok {
 			out = append(out, r)
 		}

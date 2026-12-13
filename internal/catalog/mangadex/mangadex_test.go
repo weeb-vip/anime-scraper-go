@@ -92,6 +92,8 @@ func TestParseLinks(t *testing.T) {
 	assert.Equal(t, Links{MAL: 2, OldMU: "33"}, ParseLinks(json.RawMessage(`{"mal":"2","mu":"33"}`)))
 	assert.Equal(t, Links{OldMU: "153598"}, ParseLinks(json.RawMessage(`{"mu":"153598"}`)))
 	assert.Equal(t, Links{MangaUpdates: "2302946863"}, ParseLinks(json.RawMessage(`{"mu":"1234567"}`)))
+	// Eight or more digits are the decimal id, not a slug.
+	assert.Equal(t, Links{MangaUpdates: "55099564912"}, ParseLinks(json.RawMessage(`{"mu":"55099564912"}`)))
 	// Each link on its own: a null (or a number) does not drop the others.
 	assert.Equal(t, Links{MAL: 13, MangaUpdates: "55099564912"}, ParseLinks(json.RawMessage(`{"mal":"13","mu":"pb8uwds","raw":null}`)))
 	assert.Equal(t, Links{MangaUpdates: "55099564912"}, ParseLinks(json.RawMessage(`{"mal":13,"mu":"pb8uwds"}`)))

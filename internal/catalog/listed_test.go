@@ -152,33 +152,30 @@ func TestListedSyncRetiresOnlyOnTheSecondGone(t *testing.T) {
 	assert.Equal(t, []string{"1"}, ids, "a retired id is not synced")
 }
 
-// Every request answers "gone": the first run only counts; the second
-// retires four and stops before the fifth, which keeps its row.
-func TestListedSyncBreakerTripsBeforeTheFifthRetirement(t *testing.T) {
+// An outage that answers "gone" for everything: each run stops at the
+// fifth gone answer in a row, before marking it, so across two runs every
+// id is marked at most once and nothing is retired.
+func TestListedSyncOutageRetiresNothing(t *testing.T) {
 	ids := []string{"1", "2", "3", "4", "5", "6", "7", "8"}
 	s, src, d := newListed(t, quietLog(), ids...)
 	for _, id := range ids {
 		src.fail[id] = fmt.Errorf("mangaupdates: series %s: %w", id, ErrGone)
 	}
 	opts := SyncOptions{Query: DiscoverQuery{Kind: taxonomy.MediaWork}}
-	_, err := s.Run(context.Background(), opts)
-	require.NoError(t, err, "first answers are only counted")
-	_, err = s.Run(context.Background(), opts)
-	require.ErrorIs(t, err, ErrStopRun)
-
-	var retired []string
-	for _, id := range ids {
-		if d.ids[key("work", "mangaupdates", id)].RetiredAt != nil {
-			retired = append(retired, id)
-		}
+	for run := 0; run < 2; run++ {
+		_, err := s.Run(context.Background(), opts)
+		require.ErrorIs(t, err, ErrStopRun, "run %d", run+1)
 	}
-	assert.Equal(t, []string{"1", "2", "3", "4"}, retired, "the fifth is not retired")
-	assert.Nil(t, d.ids[key("work", "mangaupdates", "5")].RetiredAt)
+	for _, id := range ids {
+		e := d.ids[key("work", "mangaupdates", id)]
+		assert.Nil(t, e.RetiredAt, id)
+		assert.LessOrEqual(t, e.GoneCount, 1, id)
+	}
 }
 
-// Retirements are also capped at a tenth of the tries (from 20 tries on),
-// even when they are not in a row; the one that would pass it is kept.
-func TestListedSyncBreakerCapsRetirementsAtATenth(t *testing.T) {
+// Gone answers are also capped at a tenth of the tries (from 20 on), even
+// when they are not in a row: the one past it stops the run unmarked.
+func TestListedSyncBreakerCapsGoneAnswersAtATenth(t *testing.T) {
 	var ids []string
 	for i := 0; i < 40; i++ {
 		ids = append(ids, fmt.Sprintf("%02d", i))
@@ -187,43 +184,51 @@ func TestListedSyncBreakerCapsRetirementsAtATenth(t *testing.T) {
 	for i := 0; i < 40; i += 4 { // every fourth: never five in a row
 		src.fail[ids[i]] = ErrGone
 	}
-	opts := SyncOptions{Query: DiscoverQuery{Kind: taxonomy.MediaWork}}
-	_, err := s.Run(context.Background(), opts)
-	require.NoError(t, err)
-	_, err = s.Run(context.Background(), opts)
+	_, err := s.Run(context.Background(), SyncOptions{Query: DiscoverQuery{Kind: taxonomy.MediaWork}})
 	require.ErrorIs(t, err, ErrStopRun)
-	n := 0
+	assert.Equal(t, 1, d.ids[key("work", "mangaupdates", "16")].GoneCount)
+	assert.Equal(t, 0, d.ids[key("work", "mangaupdates", "20")].GoneCount, "the sixth gone answer in 21 tries stops the run before it is marked")
 	for _, e := range d.ids {
-		if e.RetiredAt != nil {
-			n++
-		}
+		assert.Nil(t, e.RetiredAt)
 	}
-	assert.Equal(t, 5, n, "the sixth would pass a tenth of 21 tries")
 }
 
 // A series MangaUpdates merged into another answers as that id: the
-// crosswalk row moves to it (Info) and the answer is synced; when a row for
-// the new id exists already, the try fails and nothing moves.
+// crosswalk row moves to it (Info) and the answer is synced. When the new
+// id has a row already, the old row is retired as its duplicate; when the
+// old id has no row (--ids), there is nothing to move. None is a failure.
 func TestListedSyncMovesAMergedSeries(t *testing.T) {
 	var logs bytes.Buffer
 	s, src, d := newListed(t, logger.New(logger.LevelInfo, &logs), "1", "3")
-	src.fail["1"] = &MovedError{From: Ref{Kind: taxonomy.MediaWork, Source: taxonomy.SourceMangaUpdate, SourceID: "1"}, Fetched: Fetched{Record: muRecord("9")}}
+	mergedInto := func(from, to string) error {
+		return &MovedError{From: Ref{Kind: taxonomy.MediaWork, Source: taxonomy.SourceMangaUpdate, SourceID: from}, Fetched: Fetched{Record: muRecord(to)}}
+	}
+	src.fail["1"] = mergedInto("1", "9")
 	sum, err := s.Run(context.Background(), SyncOptions{Query: DiscoverQuery{Kind: taxonomy.MediaWork}})
 	require.NoError(t, err)
 	assert.Equal(t, 0, sum.Failed)
-	assert.Equal(t, 2, sum.Matched)
 	_, old := d.ids[key("work", "mangaupdates", "1")]
 	assert.False(t, old)
 	assert.Equal(t, "w0", d.ids[key("work", "mangaupdates", "9")].MediaID)
-	assert.Contains(t, logs.String(), "INFO [ScraperCommandModule] Moved mangaupdates:work:1 to mangaupdates:work:9")
+	assert.Contains(t, logs.String(), "INFO [ScraperCommandModule] Moved mangaupdates:work:1 to mangaupdates:work:9 on work w0")
 
-	// "3" merged into "9" too, but "9" has its row: not moved, a failure.
-	src.fail["3"] = &MovedError{From: Ref{Kind: taxonomy.MediaWork, Source: taxonomy.SourceMangaUpdate, SourceID: "3"}, Fetched: Fetched{Record: muRecord("9")}}
+	// "3" merged into "9" too, and "9" has its row: "3" is retired.
 	delete(src.fail, "1")
+	src.fail["3"] = mergedInto("3", "9")
 	sum, err = s.Run(context.Background(), SyncOptions{Query: DiscoverQuery{Kind: taxonomy.MediaWork}, IDs: []string{"3"}})
 	require.NoError(t, err)
-	assert.Equal(t, 1, sum.Failed)
-	assert.Equal(t, "w1", d.ids[key("work", "mangaupdates", "3")].MediaID)
+	assert.Equal(t, 0, sum.Failed)
+	assert.NotNil(t, d.ids[key("work", "mangaupdates", "3")].RetiredAt)
+	assert.Equal(t, "w1", d.ids[key("work", "mangaupdates", "3")].MediaID, "kept as a marker")
+	assert.Contains(t, logs.String(), "INFO [ScraperCommandModule] Retired mangaupdates:work:3 on work w1: the source merged it into mangaupdates:work:9, which has a row already")
+
+	// --ids names "7", which we never linked: nothing to move.
+	src.fail["7"] = mergedInto("7", "9")
+	sum, err = s.Run(context.Background(), SyncOptions{Query: DiscoverQuery{Kind: taxonomy.MediaWork}, IDs: []string{"7"}})
+	require.NoError(t, err)
+	assert.Equal(t, 0, sum.Failed)
+	assert.Contains(t, logs.String(), "mangaupdates:work:7 answers as mangaupdates:work:9 (merged); no row of ours to move")
+	assert.NotContains(t, logs.String(), "WARN")
 }
 
 // A source that reads a record but cannot map it fails that record alone.

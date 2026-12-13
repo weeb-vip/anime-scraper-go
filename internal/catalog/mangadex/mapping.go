@@ -130,10 +130,20 @@ func ParseLinks(raw json.RawMessage) Links {
 		// hold the retired numeric ids (all digits, up to six): those name
 		// no series any more and are refused, not decoded as slugs (a
 		// seven-character slug can be all digits too, and is read as one).
-		if isOldNumericID(mu) {
+		// Eight or more digits are the decimal id itself: the largest
+		// seven-character slug, 36^7-1, has eleven decimal digits, but no
+		// slug is longer than seven characters.
+		switch {
+		case isOldNumericID(mu):
 			out.OldMU = mu
-		} else if id, err := mangaupdates.ParseSlug(mu); err == nil {
-			out.MangaUpdates = id
+		case len(mu) >= 8 && allDigits(mu):
+			if n, err := strconv.ParseInt(mu, 10, 64); err == nil && n > 0 {
+				out.MangaUpdates = strconv.FormatInt(n, 10)
+			}
+		default:
+			if id, err := mangaupdates.ParseSlug(mu); err == nil {
+				out.MangaUpdates = id
+			}
 		}
 	}
 	return out
@@ -242,9 +252,10 @@ func sortedKeys(m map[string]string) []string {
 }
 
 func isOldNumericID(s string) bool {
-	if len(s) == 0 || len(s) > 6 {
-		return false
-	}
+	return len(s) > 0 && len(s) <= 6 && allDigits(s)
+}
+
+func allDigits(s string) bool {
 	for _, r := range s {
 		if r < '0' || r > '9' {
 			return false

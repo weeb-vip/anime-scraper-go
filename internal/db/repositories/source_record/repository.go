@@ -45,7 +45,7 @@ func (r *SourceRecordRepository) ForMedia(ctx context.Context, kind, mediaID str
 	var out []SourceRecord
 	err := r.db.DB.WithContext(ctx).Raw(`SELECT `+selectCols+` FROM "source_record" sr
 		JOIN "external_id" e ON e."media_kind" = sr."media_kind" AND e."source" = sr."source" AND e."source_id" = sr."source_id"
-		WHERE e."media_kind" = ? AND e."media_id" = ?
+		WHERE e."media_kind" = ? AND e."media_id" = ? AND e."retired_at" IS NULL
 		ORDER BY sr."source", sr."source_id"`, kind, mediaID).Scan(&out).Error
 	return out, err
 }

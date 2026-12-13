@@ -193,13 +193,20 @@ exits non-zero). A series MangaUpdates answers 404 for with an empty body
 content) is not dropped at once: the answer is counted (`gone_count`) and
 only a second one in a row retires the row; a successful fetch in between
 resets the count. Retiring is soft (`retired_at`): the row stays as a
-marker, so `sync mangadex` never links that id again. A 404 with any body
+marker, so `sync mangadex` never links that id again, and its stored
+record no longer feeds the work's merge. A 404 with any body
 (an HTML error page from another host or a CDN, a JSON error) is a failed
-try. The run stops instead of retiring a fifth series in a row, or of
-taking retirements past a tenth of at least 20 tries: a source that
-suddenly says everything is gone is more likely broken. A series
-MangaUpdates merged into another answers as that one: the crosswalk row
-moves to the new id (Info), unless a row for that id exists already. `--ids` takes series ids (`55099564912`), URL slugs
+try. Every "gone" answer, the first ones too, counts toward a breaker
+checked before anything is marked: the fifth in a row, or one that takes
+them past a tenth of at least 20 tries, stops the run unmarked. A source
+that suddenly says everything is gone is more likely broken, and an
+outage answering 404 for everything marks a few ids once and retires none.
+A series MangaUpdates merged into another answers as that one: the
+crosswalk row moves to the new id (Info); when the new id has a row
+already (live or retired), the old row is retired as its duplicate
+(Info); with no row for the old id (`--ids` naming one never linked)
+there is nothing to move. The answer is synced as the new id either way.
+`--ids` takes series ids (`55099564912`), URL slugs
 (`pb8uwds`) or series URLs; MangaUpdates' old numeric ids are retired and
 refused. There is no `--updated-since`: the API has no "changed since"
 listing for series. `--per-minute` defaults to 30 (at most 60).
@@ -217,7 +224,9 @@ How the crosswalk works, and what each source contributes:
   value that is not a string is skipped). The `mu` value is the website's
   base36 slug (`pb8uwds`), decoded to the decimal series id the API takes.
   Old entries still hold retired numeric ids (all digits, up to six): those
-  are refused (Debug), never decoded as slugs, and give no crosswalk. MangaDex's `al` link is not
+  are refused (Debug), never decoded as slugs, and give no crosswalk. A
+  value of eight or more digits is taken as the decimal series id itself
+  (a slug is at most seven characters). MangaDex's `al` link is not
   used: AniList ids come from AniList's own `idMal`.
 - A crossref into a third source (not MAL) that matches nothing yet is linked
   to the title the record matched (`external_id.matched_by = 'crossref'`);

@@ -119,6 +119,12 @@ func TestSourceRecordRepository(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, forMedia, 1)
 	assert.Equal(t, "h2", forMedia[0].Hash)
+
+	// A retired id's record feeds no merge: it drops out of ForMedia.
+	require.NoError(t, ids.Retire(ctx(), "anime", "anilist", "1"))
+	forMedia, err = repo.ForMedia(ctx(), "anime", mediaID)
+	require.NoError(t, err)
+	assert.Empty(t, forMedia, "retired")
 }
 
 func TestFieldProvenanceRepository(t *testing.T) {
