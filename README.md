@@ -11,7 +11,7 @@ triggers can run either implementation.
 
 On top of the port it adds:
 
-- **A tag taxonomy.** Tags from MyAnimeList, AniList and MangaDex are
+- **A tag taxonomy.** Tags from MyAnimeList, AniList, MangaDex and MangaUpdates are
   normalised to one canonical tag list through aliases. The starting list is
   [`internal/taxonomy/seed/tags.yaml`](internal/taxonomy/seed/tags.yaml), loaded
   insert-only at the start of every run. Source terms with no alias go to an
@@ -20,6 +20,13 @@ On top of the port it adds:
   matches them to existing rows by external id (never by title) and merges
   them field by field. Which source wins each field is defined in one place,
   [`internal/catalog/precedence.go`](internal/catalog/precedence.go).
+- **MangaUpdates sync, through a MangaDex crosswalk.** MangaUpdates series
+  carry no MAL or AniList ids, so `sync mangadex` first matches MangaDex manga
+  to our works by their MAL link and records each one's MangaUpdates link as
+  the work's `mangaupdates` external id. `sync mangaupdates` then fetches
+  those series; MangaUpdates is first for a work's publication status,
+  volumes and chapters. Neither source ever creates a work or matches by
+  title.
 
 ## Quick start
 
@@ -104,6 +111,41 @@ separated AniList ids) or `--updated-since` (`7d`, `12h`, or a date such as
 `2026-12-01`), plus `--kind anime|manga`, `--limit N`, `--dry-run` and
 `--per-minute` (default 25, at most 60).
 
+| Command | What it does | Example |
+| --- | --- | --- |
+| `sync mangadex` | Match MangaDex manga to our works by MAL id; record their MangaUpdates ids and MangaDex tags | `anime-scraper sync mangadex --updated-since 2018-01-01` |
+| `sync mangaupdates` | Fetch the crosswalked MangaUpdates series and merge status, volumes, chapters and genres | `anime-scraper sync mangaupdates --limit 500` |
+
+`sync mangadex` takes exactly one of `--ids` (MangaDex manga UUIDs) or
+`--updated-since` (a window or a date; `2018-01-01` walks all of MangaDex,
+about a thousand requests of 100 manga), plus `--limit`, `--dry-run` and
+`--per-minute` (default 60, at most 120). Manga whose MAL id is not one of
+ours are skipped, not created.
+
+`sync mangaupdates` with no `--ids` syncs every work that has a
+`mangaupdates` external id, least recently fetched first (`--limit N` takes
+the N stalest). `--ids` takes series ids (`55099564912`), URL slugs
+(`pb8uwds`) or series URLs; MangaUpdates' old numeric ids are retired and
+refused. There is no `--updated-since`: the API has no "changed since"
+listing for series. `--per-minute` defaults to 30 (at most 60).
+
+How the crosswalk works, and what each source contributes:
+
+- MangaDex `attributes.links` gives `mal` and `mu`. The `mu` value is a base36
+  slug (`pb8uwds`) for new ids, decoded to the decimal series id the API
+  takes; an old numeric id (up to 6 digits) is dropped, since MangaUpdates
+  answers 404/410 for those and nothing maps them. MangaDex's `al` link is not
+  used: AniList ids come from AniList's own `idMal`.
+- A crossref into a third source (not MAL) that matches nothing yet is linked
+  to the title the record matched (`external_id.matched_by = 'crossref'`);
+  existing rows are never repointed and disagreements are logged as
+  conflicts.
+- MangaUpdates' status line ("27 Volumes (Complete)") gives the status and the
+  volume count (chapters only when the line counts chapters). Its
+  `latest_chapter` follows scanlation releases across editions and is not
+  used. Genres become source tags (`genre:<name>`); its user-voted categories
+  are not mapped.
+
 `-s anidb` is accepted for compatibility but does nothing; the Node scraper's
 AniDB path never stored anything either.
 
@@ -119,6 +161,8 @@ flowchart LR
   scraper --> services
   scraper --> progress --> nats[(NATS JetStream)]
   catalog --> anilist[catalog/anilist] --> api[AniList GraphQL]
+  catalog --> mangadex[catalog/mangadex] --> mdapi[MangaDex API]
+  catalog --> mangaupdates[catalog/mangaupdates] --> muapi[MangaUpdates API]
   catalog --> services
   services --> repos[db/repositories] --> pg[(Postgres)]
   taxsvc --> repos
@@ -136,7 +180,7 @@ flowchart LR
 | `internal/services/` | Anime, work (manga), links, scrape record, deduplicate, catalog data and taxonomy services. Only services use repositories |
 | `internal/db/repositories/` | One package per table: entity, repository interface, gorm implementation |
 | `internal/taxonomy/` | The tag contract and key formats; `seed/tags.yaml` and the source term lists it was built from |
-| `internal/catalog/` | Multi-source catalog: `Source` contract, source records, matcher, field-precedence merger, `Syncer`; `anilist/` is the AniList client |
+| `internal/catalog/` | Multi-source catalog: `Source` contract, source records, matcher, field-precedence merger, `Syncer`; `anilist/` is the AniList client; `mangadex/` and `mangaupdates/` the crosswalk and MangaUpdates sources over `httpapi/` (shared REST client with back-off) |
 | `db/migrations/` | The schema, as idempotent golang-migrate migrations embedded in the binary |
 
 The migrations reproduce the schema the Node scraper's TypeORM migrations
@@ -163,6 +207,17 @@ The scraper is meant to be gentle with the sites it reads:
   degraded limit of 30, and capped at 60 against the normal 90), lowers its
   rate when `X-RateLimit-Limit` says the budget is smaller, honours
   `Retry-After` on 429, and stops the run on the sixth refusal in a row.
+- MangaUpdates publishes no numeric limit; its terms ask for "reasonable
+  spacing between requests" and caching, and that MangaUpdates is credited.
+  The client defaults to 30 requests a minute, one at a time, and
+  `source_record` is the cache: series are only refetched when a sync asks.
+- MangaDex guarantees about 5 requests a second per IP, bans IPs that keep
+  going through 429s, requires a real User-Agent, and its Acceptable Usage
+  Policy requires crediting MangaDex and forbids ads or paid services on
+  sites using its API. The client defaults to one request a second.
+- Both send a plain `User-Agent` naming this project, pause every caller on
+  429/403 (honouring `Retry-After` / `X-RateLimit-Retry-After`), retry 5xx
+  with a doubling wait, and stop the run after five failures in a row.
 
 ## Deployment
 

@@ -35,6 +35,8 @@ anime-scraper deduplicate
 anime-scraper validate
 anime-scraper migrate up|down                            # new: golang-migrate
 anime-scraper sync anilist --season WINTER_2027 [--kind anime|manga] [--ids 5114,21] [--updated-since 7d] [--limit N] [--dry-run]
+anime-scraper sync mangadex --updated-since 7d [--ids <uuid>,...] [--limit N] [--dry-run]   # crosswalk: MAL id -> MangaUpdates id
+anime-scraper sync mangaupdates [--ids pb8uwds,55099564912] [--limit N] [--dry-run]       # crosswalked works, stalest first
 anime-scraper taxonomy load                              # insert missing tags/aliases from tags.yaml
 anime-scraper taxonomy retag                             # re-derive media_tag for every title
 ```
@@ -63,7 +65,14 @@ anime-scraper taxonomy retag                             # re-derive media_tag f
   AniList's idMal; never by title), merger (field precedence in
   `precedence.go` — the one place to change who wins a field), `Syncer`.
   `anilist/` is the AniList GraphQL client (rate limited, see client.go) and
-  mapping, with recorded responses in `testdata/`.
+  mapping, with recorded responses in `testdata/`. `httpapi/` is the shared
+  REST client (budget, 429/403 pause, 5xx retry, ErrStopRun) used by
+  `mangadex/` and `mangaupdates/`. Both are match-only (`catalog.MatchOnly`):
+  a record matching none of our titles is skipped, never created.
+  MangaUpdates series carry no MAL/AniList ids; `sync mangadex` matches
+  MangaDex manga by their MAL link and links their `mu` link as the work's
+  `mangaupdates` external_id (base36 slug decoded to the decimal id; old
+  numeric ids are retired), and `sync mangaupdates` syncs those rows.
 - `internal/progress/` — per-item events to NATS JetStream
   (`scrape.runs.<run>.items`). The JSON is a contract with scraper-api's
   `scrape_progress` — change both together.
@@ -92,6 +101,11 @@ anime-scraper taxonomy retag                             # re-derive media_tag f
   Both fetchers must turn error statuses into `fetch.StatusError`: an error
   page read as an empty one loops the whole queue against MAL.
 - Page loads are capped at `FETCH_RPS` per host (default 1/s) across workers.
+- Catalog API clients send the plain `httpapi.UserAgent`, keep their
+  conservative defaults (AniList 25/min, MangaUpdates 30/min, MangaDex
+  60/min) and stop after repeated refusals. MangaDex bans IPs that keep going
+  through 429s. Terms: credit MangaUpdates and MangaDex; MangaDex forbids ads
+  or paid services on sites using its API. Record test fixtures sparingly.
 - Keep log levels as they are: Warn vs Info/Debug changes an item's outcome.
 - Queued `progress.Data` keys (`url`, `id`, `type`, `seasonYear`, `title`,
   `characterName`, `malCharacterId`, `givenName`, `familyName`, ...) are part of
