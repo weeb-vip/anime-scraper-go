@@ -3,9 +3,11 @@ package anime
 import (
 	"context"
 	"errors"
+	"fmt"
 	"regexp"
 	"strconv"
 
+	"github.com/weeb-vip/anime-scraper-go/internal/db"
 	animerepo "github.com/weeb-vip/anime-scraper-go/internal/db/repositories/anime"
 	"github.com/weeb-vip/anime-scraper-go/internal/db/repositories/anime_character"
 	"github.com/weeb-vip/anime-scraper-go/internal/db/repositories/anime_character_anime_link"
@@ -29,6 +31,9 @@ type AnimeService struct {
 	// ExternalIDs is the catalog's external_id, read to match a MAL scrape
 	// by id. Nil skips that step.
 	ExternalIDs external_id.Repository
+	// Tx runs multi-table writes (DeleteCreated) in one transaction. Nil
+	// runs them on Anime and Links without one.
+	Tx Tx
 }
 
 func NewAnimeService(
@@ -41,6 +46,7 @@ func NewAnimeService(
 	links linkrepo.Repository,
 	characterAnimeLink anime_character_anime_link.Repository,
 	externalIDs external_id.Repository,
+	tx Tx,
 ) AnimeServiceImpl {
 	return &AnimeService{
 		Anime:              animeRepo,
@@ -52,6 +58,7 @@ func NewAnimeService(
 		Links:              links,
 		CharacterAnimeLink: characterAnimeLink,
 		ExternalIDs:        externalIDs,
+		Tx:                 tx,
 	}
 }
 
@@ -121,6 +128,11 @@ func (s *AnimeService) UpsertFromMyAnimeList(ctx context.Context, in *animerepo.
 		if errors.Is(err, animerepo.ErrIDTaken) {
 			if m.row, err = s.Anime.FindByID(ctx, m.id); err != nil {
 				return nil, err
+			}
+			if m.row == nil {
+				// Taken and gone again: fail the item (the crawler retries
+				// it) rather than write a row nobody can say who made.
+				return nil, fmt.Errorf("anime %s was revived and deleted again while the scrape of %s revived it", m.id, malURL)
 			}
 			m.created = false
 		} else if err != nil {
@@ -410,12 +422,31 @@ func (s *AnimeService) RestoreMalID(ctx context.Context, id string, malID int, p
 	return s.Anime.RestoreMalID(ctx, id, malID, prev)
 }
 
-// DeleteCreated detaches the links naming the row, then deletes it.
+// DeleteCreated detaches the links naming the row, then deletes it, in
+// one transaction when the service has one (Tx).
 func (s *AnimeService) DeleteCreated(ctx context.Context, id string) error {
-	if _, err := s.Links.Detach(ctx, id); err != nil {
-		return err
+	run := func(a animerepo.Repository, l linkrepo.Repository) error {
+		if _, err := l.Detach(ctx, id); err != nil {
+			return err
+		}
+		return a.Delete(ctx, id)
 	}
-	return s.Anime.Delete(ctx, id)
+	if s.Tx == nil {
+		return run(s.Anime, s.Links)
+	}
+	return s.Tx(ctx, run)
+}
+
+// Tx runs fn with the anime and link repositories on one transaction.
+type Tx func(ctx context.Context, fn func(anime animerepo.Repository, links linkrepo.Repository) error) error
+
+// TxOn is the Tx over database.
+func TxOn(database *db.DB) Tx {
+	return func(ctx context.Context, fn func(animerepo.Repository, linkrepo.Repository) error) error {
+		return database.Transaction(ctx, func(tx *db.DB) error {
+			return fn(animerepo.NewAnimeRepository(tx), linkrepo.NewMyanimelistLinkRepository(tx))
+		})
+	}
 }
 
 func (s *AnimeService) UpdateFields(ctx context.Context, id string, cols map[string]any) error {

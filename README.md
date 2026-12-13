@@ -163,12 +163,16 @@ the owner of the row:
   fails and is retried: a created row is deleted (links naming it are
   detached, each column only where it names that row, and kept as
   unresolved URLs; a row revived under a deleted id a link still names is
-  deleted and its links left alone), and a matched row gets its `mal_id`
-  back. A `work.mal_id` another work has taken meanwhile is never
+  deleted and its links left alone), a matched row gets its `mal_id`
+  back, and a MAL link that write moved off another live row is put back
+  on it. A `work.mal_id` another work has taken meanwhile is never
   restored: the work is left with none and the reason (the holder) is
   logged at Info. A row counts as created only when this scrape inserted
   it: a work with the MAL id, or an anime revived under a link's deleted
-  id, that another worker inserted first is a match and is never deleted. Merged
+  id, that another worker inserted first is a match and is never deleted.
+  A `url_slug` collision (two inserts picking the same free slug) is not
+  that: the insert is retried once, and a second collision fails the item
+  for the crawler to retry. Merged
   strings are trimmed, as MAL's stored record reads back, so a MAL-owned
   column does not flip between scrape and sync.
 

@@ -1146,7 +1146,7 @@ func TestWorkRestoreMalIDRetriesAVanishedHolder(t *testing.T) {
 		require.NoError(t, database.DB.Exec(fmt.Sprintf(`CREATE OR REPLACE FUNCTION test_fail_9999() RETURNS trigger AS $$
 			BEGIN
 				IF NEW.mal_id = 9999 AND nextval('test_fail_seq') <= %d THEN
-					RAISE EXCEPTION 'taken' USING ERRCODE = 'unique_violation';
+					RAISE EXCEPTION 'taken' USING ERRCODE = 'unique_violation', CONSTRAINT = 'IDX_work_mal_id';
 				END IF;
 				RETURN NEW;
 			END $$ LANGUAGE plpgsql`, c.failures)).Error)
@@ -1276,4 +1276,116 @@ func TestMALScrapeNeverDeletesARowRevivedMeanwhile(t *testing.T) {
 	assert.Equal(t, int64(1), rawInt(t, `SELECT count(*) FROM anime WHERE id = ?`, dead), "the revived row is never deleted")
 	assert.Nil(t, rawString(t, `SELECT mal_id::text FROM anime WHERE id = ?`, dead), "and keeps no MAL id")
 	assert.Equal(t, int64(5114), rawInt(t, `SELECT mal_id FROM anime WHERE id = ?`, a.ID))
+}
+
+// slugClash makes the next failures inserts into table take url_slug
+// "taken-slug" (another row's), as two concurrent inserts picking the same
+// free slug would. A sequence counts them: it is not rolled back with the
+// failed statement.
+func slugClash(t *testing.T, table string, failures int) {
+	t.Helper()
+	exec := func(sql string) { require.NoError(t, database.DB.Exec(sql).Error) }
+	exec(`DROP SEQUENCE IF EXISTS test_slug_seq`)
+	exec(`CREATE SEQUENCE test_slug_seq`)
+	exec(fmt.Sprintf(`CREATE OR REPLACE FUNCTION test_slug_clash() RETURNS trigger AS $$
+		BEGIN
+			IF nextval('test_slug_seq') <= %d THEN
+				NEW.url_slug := 'taken-slug';
+			END IF;
+			RETURN NEW;
+		END $$ LANGUAGE plpgsql`, failures))
+	// Named to fire after the table's own url_slug trigger.
+	exec(`CREATE TRIGGER zz_test_slug_clash BEFORE INSERT ON "` + table + `" FOR EACH ROW EXECUTE FUNCTION test_slug_clash()`)
+	t.Cleanup(func() {
+		database.DB.Exec(`DROP FUNCTION IF EXISTS test_slug_clash() CASCADE`)
+		database.DB.Exec(`DROP SEQUENCE IF EXISTS test_slug_seq`)
+	})
+}
+
+// A url_slug collision is not the row existing: the insert is retried once
+// (the slug trigger then picks another), and a second collision fails the
+// scrape. Never reported as a match the scrape did not make, never
+// written through Upsert.
+func TestMALScrapeURLSlugCollision(t *testing.T) {
+	for _, failures := range []int{1, 2} {
+		// Anime: reviving a deleted id the link names.
+		reset(t)
+		svc := newAnimeService()
+		dead := uuid.NewString()
+		require.NoError(t, database.DB.Exec(`INSERT INTO anime (id, title_en, url_slug) VALUES (?, 'Holder', 'taken-slug')`, uuid.NewString()).Error)
+		require.NoError(t, database.DB.Exec(`INSERT INTO myanimelist_link (type, name, link, anime_id, record_id) VALUES ('anime', 'Slug', 'https://myanimelist.net/anime/801/Slug', ?, ?)`, dead, dead).Error)
+		slugClash(t, "anime", failures)
+		res, err := svc.UpsertFromMyAnimeList(ctx(), &anime.Anime{TitleEn: ptr("Slug")}, "https://myanimelist.net/anime/801/Slug", "Slug", []string{"title_en"})
+		require.NoError(t, database.DB.Exec(`DROP FUNCTION test_slug_clash() CASCADE`).Error)
+		if failures == 1 {
+			require.NoError(t, err)
+			assert.True(t, res.Created, "this scrape inserted it")
+			assert.True(t, res.Revived)
+			assert.Equal(t, dead, res.Anime.ID)
+		} else {
+			require.Error(t, err)
+			assert.Equal(t, int64(0), rawInt(t, `SELECT count(*) FROM anime WHERE id = ?`, dead))
+		}
+
+		// Work: nothing matched, a new work.
+		reset(t)
+		works := newWorkService()
+		require.NoError(t, database.DB.Exec(`INSERT INTO work (id, title_en, url_slug) VALUES (?, 'Holder', 'taken-slug')`, uuid.NewString()).Error)
+		slugClash(t, "work", failures)
+		wres, err := works.UpsertFromMyAnimeList(ctx(), &work.Work{MalID: ptr(802), TitleEn: ptr("Slug")}, "https://myanimelist.net/manga/802/Slug", []string{"title_en"})
+		require.NoError(t, database.DB.Exec(`DROP FUNCTION test_slug_clash() CASCADE`).Error)
+		if failures == 1 {
+			require.NoError(t, err)
+			assert.True(t, wres.Created, "this scrape inserted it")
+			assert.Equal(t, int64(802), rawInt(t, `SELECT mal_id FROM work WHERE id = ?`, wres.Work.ID))
+		} else {
+			require.Error(t, err)
+			assert.Equal(t, int64(0), rawInt(t, `SELECT count(*) FROM work WHERE mal_id = 802`))
+		}
+	}
+}
+
+// DeleteCreated is one transaction: when the delete fails, the links it
+// detached are put back.
+func TestDeleteCreatedIsOneTransaction(t *testing.T) {
+	reset(t)
+	svc := newAnimeService()
+	a, err := anime.NewAnimeRepository(database).Insert(ctx(), &anime.Anime{TitleEn: ptr("Undeletable")})
+	require.NoError(t, err)
+	require.NoError(t, database.DB.Exec(`INSERT INTO myanimelist_link (type, name, link, anime_id, record_id) VALUES ('anime', 'U', 'https://myanimelist.net/anime/803/U', ?, ?)`, a.ID, a.ID).Error)
+	require.NoError(t, database.DB.Exec(`CREATE OR REPLACE FUNCTION test_no_delete() RETURNS trigger AS $$
+		BEGIN RAISE EXCEPTION 'no delete'; END $$ LANGUAGE plpgsql`).Error)
+	t.Cleanup(func() { database.DB.Exec(`DROP FUNCTION IF EXISTS test_no_delete() CASCADE`) })
+	require.NoError(t, database.DB.Exec(`CREATE TRIGGER test_no_delete BEFORE DELETE ON anime FOR EACH ROW EXECUTE FUNCTION test_no_delete()`).Error)
+
+	require.Error(t, svc.DeleteCreated(ctx(), a.ID))
+	assert.Equal(t, a.ID, *rawString(t, `SELECT record_id FROM myanimelist_link WHERE link = 'https://myanimelist.net/anime/803/U'`))
+	assert.Equal(t, a.ID, *rawString(t, `SELECT anime_id FROM myanimelist_link WHERE link = 'https://myanimelist.net/anime/803/U'`))
+}
+
+// The second match (to C, by an external_id recorded meanwhile) still
+// disagrees: the link it moved off B goes back to B, and C gets its
+// mal_id back.
+func TestMALScrapeStillForeignPutsTheLinkBack(t *testing.T) {
+	resetCatalog(t)
+	h := newMALHarness(t, map[string]string{fmabMalURL: "anime-5114-fmab.html"})
+	repo := anime.NewAnimeRepository(database)
+	b, err := repo.Insert(ctx(), &anime.Anime{TitleEn: ptr("FMA:B (link)")})
+	require.NoError(t, err)
+	c, err := repo.Insert(ctx(), &anime.Anime{TitleEn: ptr("FMA:B (other)")})
+	require.NoError(t, err)
+	_, err = h.links.Record(ctx(), linkrepo.UpsertInput{Name: "FMA:B", Link: fmabMalURL, Type: linkrepo.RecordAnime, AnimeID: b.ID})
+	require.NoError(t, err)
+	h.deps.Catalog = &foreignCatalog{CatalogMerge: h.deps.Catalog, owner: uuid.NewString(), first: func() {
+		_, err := h.data.LinkExternalID(ctx(), &external_id.ExternalID{MediaKind: "anime", Source: "myanimelist", SourceID: "5114", MediaID: c.ID, MatchedBy: external_id.MatchedSource})
+		require.NoError(t, err)
+	}}
+	require.Error(t, myanimelist.NewAnimePageScraper(h.deps).Handle(context.Background(), progress.Data{"url": fmabMalURL}))
+
+	r, err := h.links.Resolve(ctx(), fmabMalURL)
+	require.NoError(t, err)
+	assert.Equal(t, b.ID, r.RecordID, "the link is back on B")
+	assert.Equal(t, b.ID, *rawString(t, `SELECT anime_id FROM myanimelist_link WHERE link = ?`, fmabMalURL))
+	assert.Nil(t, rawString(t, `SELECT mal_id::text FROM anime WHERE id = ?`, c.ID))
+	assert.Nil(t, rawString(t, `SELECT mal_id::text FROM anime WHERE id = ?`, b.ID))
 }

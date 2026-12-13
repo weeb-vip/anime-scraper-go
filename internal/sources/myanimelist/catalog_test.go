@@ -437,8 +437,19 @@ func TestAnimePageScraper_ForeignMatchMovesToTheExternalIDTitle(t *testing.T) {
 		if !created {
 			h2.anime.result.PreviousMalID = ptrTo(9999)
 		}
+		// The second write moved the link off a live row.
+		h2.anime.result.RepointedFrom = "anime-prev"
 		if err := NewAnimePageScraper(h2.deps).Handle(h2.ctx, progress.Data{"url": fmabURL}); err == nil {
 			t.Fatal("want an error")
+		}
+		var back []string
+		for _, in := range h2.links.recorded {
+			if in.Link == fmabURL {
+				back = append(back, in.AnimeID)
+			}
+		}
+		if !reflect.DeepEqual(back, []string{"anime-prev"}) || h2.links.byLink != len(h2.links.recorded) {
+			t.Errorf("%+v link put back to %q (by URL: %d of %d)", c, back, h2.links.byLink, len(h2.links.recorded))
 		}
 		if len(h2.queue.items) != 0 || len(h2.anime.upserts) != 2 {
 			t.Errorf("created=%v queued %v after %d upserts", created, h2.queue.items, len(h2.anime.upserts))

@@ -118,6 +118,12 @@ func (s *animePageScraper) Handle(ctx context.Context, data progress.Data) error
 			} else if _, err := d.Anime.RestoreMalID(ctx, res.Anime.ID, *scraped.MalID, res.PreviousMalID); err != nil {
 				return err
 			}
+			// This write moved the MAL link off a live row: put it back.
+			if res.RepointedFrom != "" {
+				if _, err := d.Links.RecordByLink(ctx, linkrepo.UpsertInput{Name: name, Link: malURL, Type: linkrepo.RecordAnime, AnimeID: res.RepointedFrom}); err != nil {
+					return err
+				}
+			}
 			return fmt.Errorf("MyAnimeList id for %s belongs to anime %s, but the scrape matched anime %s", malURL, plan.Foreign, res.Anime.ID)
 		}
 		// external_id names another live title. The service matches by

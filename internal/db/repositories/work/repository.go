@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 
 	"github.com/google/uuid"
 	"github.com/weeb-vip/anime-scraper-go/internal/db"
@@ -116,9 +117,10 @@ func (r *WorkRepository) Insert(ctx context.Context, in *Work) (*Work, error) {
 		}
 	}
 	var out Work
-	if err := rowsql.Insert(ctx, r.db.DB, table, clean, &out); err != nil {
-		if rowsql.IsUniqueViolation(err) {
-			// The id is fresh, so the unique key hit is mal_id.
+	if err := rowsql.InsertNewSlug(ctx, r.db.DB, table, clean, &out); err != nil {
+		// Only the mal_id index means another work holds it: a slug
+		// collision (after its retry) or anything else is the error.
+		if c, ok := rowsql.UniqueConstraint(err); ok && isMalIDIndex(c) {
 			return nil, fmt.Errorf("%w: %w", ErrMalIDTaken, err)
 		}
 		return nil, err
@@ -137,7 +139,8 @@ func (r *WorkRepository) RestoreMalID(ctx context.Context, id string, malID int,
 		return err
 	}
 	if prev == nil {
-		return out, set(nil)
+		err := set(nil)
+		return out, err
 	}
 	holder, err := r.FindByMalID(ctx, *prev)
 	if err != nil {
@@ -148,10 +151,11 @@ func (r *WorkRepository) RestoreMalID(ctx context.Context, id string, malID int,
 	for try := 0; holder == nil || holder.ID == id; try++ {
 		if try == 2 {
 			out.Reason = fmt.Sprintf("its previous mal_id %d was taken twice while restoring it (unique violation, no holder found)", *prev)
-			return out, set(nil)
+			err := set(nil)
+			return out, err
 		}
 		err := set(*prev)
-		if !rowsql.IsUniqueViolation(err) {
+		if c, ok := rowsql.UniqueConstraint(err); !ok || !isMalIDIndex(c) {
 			return out, err
 		}
 		if holder, err = r.FindByMalID(ctx, *prev); err != nil {
@@ -160,7 +164,14 @@ func (r *WorkRepository) RestoreMalID(ctx context.Context, id string, malID int,
 	}
 	out.HeldBy = holder.ID
 	out.Reason = fmt.Sprintf("its previous mal_id %d is held by work %s", *prev, holder.ID)
-	return out, set(nil)
+	err = set(nil)
+	return out, err
+}
+
+// isMalIDIndex says a unique constraint is work.mal_id's
+// ("IDX_work_mal_id").
+func isMalIDIndex(constraint string) bool {
+	return strings.Contains(constraint, "mal_id")
 }
 
 // ErrMalIDTaken is Insert's error when another work holds the mal_id.

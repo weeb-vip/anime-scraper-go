@@ -43,7 +43,7 @@ func (r *AnimeRepository) Insert(ctx context.Context, in *Anime) (*Anime, error)
 	clean := types.Columns(in, types.Truthy, "created_at", "updated_at")
 	clean["id"] = uuid.NewString()
 	var out Anime
-	if err := rowsql.Insert(ctx, r.db.DB, table, clean, &out); err != nil {
+	if err := rowsql.InsertNewSlug(ctx, r.db.DB, table, clean, &out); err != nil {
 		return nil, err
 	}
 	return &out, nil
@@ -68,8 +68,10 @@ func (r *AnimeRepository) InsertAt(ctx context.Context, in *Anime) (*Anime, erro
 	clean := types.Columns(in, types.Truthy, "created_at", "updated_at")
 	clean["id"] = in.ID
 	var out Anime
-	if err := rowsql.Insert(ctx, r.db.DB, table, clean, &out); err != nil {
-		if rowsql.IsUniqueViolation(err) {
+	if err := rowsql.InsertNewSlug(ctx, r.db.DB, table, clean, &out); err != nil {
+		// Only the primary key means the row exists: a slug collision
+		// (after its retry) or anything else is the item's error.
+		if c, ok := rowsql.UniqueConstraint(err); ok && rowsql.IsPrimaryKey(c) {
 			return nil, fmt.Errorf("%w: %w", ErrIDTaken, err)
 		}
 		return nil, err
