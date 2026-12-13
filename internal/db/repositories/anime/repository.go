@@ -2,6 +2,8 @@ package anime
 
 import (
 	"context"
+	"errors"
+	"fmt"
 
 	"github.com/google/uuid"
 	"github.com/weeb-vip/anime-scraper-go/internal/db"
@@ -41,11 +43,32 @@ func (r *AnimeRepository) Insert(ctx context.Context, in *Anime) (*Anime, error)
 	clean := types.Columns(in, types.Truthy, "created_at", "updated_at")
 	clean["id"] = uuid.NewString()
 	var out Anime
-	if err := rowsql.Insert(ctx, r.db.DB, table, clean, &out); err != nil {
+	if err := rowsql.InsertNewSlug(ctx, r.db.DB, table, clean, &out); err != nil {
 		return nil, err
 	}
 	return &out, nil
 }
+
+func (r *AnimeRepository) InsertAt(ctx context.Context, in *Anime) (*Anime, error) {
+	if in.ID == "" {
+		return nil, errors.New("anime: InsertAt needs an id")
+	}
+	clean := types.Columns(in, types.Truthy, "created_at", "updated_at")
+	clean["id"] = in.ID
+	var out Anime
+	if err := rowsql.InsertNewSlug(ctx, r.db.DB, table, clean, &out); err != nil {
+		// Only the primary key means the row exists: a slug collision
+		// (after its retry) or anything else is the item's error.
+		if c, ok := rowsql.UniqueConstraint(err); ok && rowsql.IsPrimaryKey(c) {
+			return nil, fmt.Errorf("%w: %w", ErrIDTaken, err)
+		}
+		return nil, err
+	}
+	return &out, nil
+}
+
+// ErrIDTaken is InsertAt's error when a row with that id exists.
+var ErrIDTaken = errors.New("anime: id already exists")
 
 func (r *AnimeRepository) UpdateColumns(ctx context.Context, id string, cols map[string]any) error {
 	if len(cols) == 0 {
@@ -53,6 +76,18 @@ func (r *AnimeRepository) UpdateColumns(ctx context.Context, id string, cols map
 	}
 	_, err := rowsql.Update(ctx, r.db.DB, table, cols, true, nil, "id = ?", id)
 	return err
+}
+
+func (r *AnimeRepository) Update(ctx context.Context, in *Anime, skip ...string) (*Anime, error) {
+	clean := types.Columns(in, types.Truthy, "id", "created_at", "updated_at")
+	for _, col := range skip {
+		delete(clean, col)
+	}
+	var out Anime
+	if err := rowsql.UpdateExisting(ctx, r.db.DB, table, clean, &out, in.ID); err != nil {
+		return nil, err
+	}
+	return &out, nil
 }
 
 // Upsert ports AnimeRepository.upsert. Every falsy field is dropped first

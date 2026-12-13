@@ -14,8 +14,8 @@ type LinkServiceImpl interface {
 	// (which rewrites another title's link when two share a name).
 	RecordByLink(ctx context.Context, in linkrepo.UpsertInput) (*linkrepo.MyanimelistLink, error)
 	Resolve(ctx context.Context, link string) (*linkrepo.Resolved, error)
-	// MalIDTargets is the rows the recorded anime or manga links for a MAL
-	// id name, oldest link first; take the first that exists.
+	// MalIDTargets is the rows the recorded anime, manga or staff links for
+	// a MAL id name, oldest link first; take the first that exists.
 	MalIDTargets(ctx context.Context, t linkrepo.RecordType, malID int) ([]linkrepo.Resolved, error)
 	// LiveMalIDTarget is linkrepo.FirstLive: the oldest link for the MAL id
 	// whose row exists, or "".

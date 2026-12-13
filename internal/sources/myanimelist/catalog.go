@@ -153,9 +153,15 @@ func mergedColumns(d *Deps, kind taxonomy.MediaKind) []string {
 	return d.Catalog.MergedColumns(kind)
 }
 
+// putStr trims, as catalog.RecordValues does reading the stored record
+// back: otherwise a value with stray whitespace would differ from MAL's own
+// record and the column would flip on every scrape and sync.
 func putStr(v catalog.Values, f catalog.Field, s *string) {
-	if s != nil && *s != "" {
-		v[f] = *s
+	if s == nil {
+		return
+	}
+	if t := strings.TrimSpace(*s); t != "" {
+		v[f] = t
 	}
 }
 
@@ -171,9 +177,13 @@ func putDate(v catalog.Values, f catalog.Field, t *time.Time) {
 	}
 }
 
+// putImage trims the URL, as putStr does and for the same reason.
 func putImage(v catalog.Values, u *string) {
-	if u != nil && *u != "" {
-		v[catalog.FieldImage] = catalog.Image{URL: *u, Width: catalog.NominalImageWidth(taxonomy.SourceMyAnimeList)}
+	if u == nil {
+		return
+	}
+	if t := strings.TrimSpace(*u); t != "" {
+		v[catalog.FieldImage] = catalog.Image{URL: t, Width: catalog.NominalImageWidth(taxonomy.SourceMyAnimeList)}
 	}
 }
 

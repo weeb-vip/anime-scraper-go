@@ -79,6 +79,7 @@ func newApp(ctx context.Context) (*app, error) {
 		linkRepo,
 		anime_character_anime_link.NewAnimeCharacterAnimeLinkRepository(database),
 		externalIDs,
+		anime.TxOn(database),
 	)
 	workService := work.NewWorkService(
 		workrepo.NewWorkRepository(database),

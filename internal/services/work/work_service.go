@@ -2,12 +2,16 @@ package work
 
 import (
 	"context"
+	"errors"
+	"fmt"
+	"slices"
 	"strconv"
 
 	"github.com/weeb-vip/anime-scraper-go/internal/db/repositories/external_id"
 	linkrepo "github.com/weeb-vip/anime-scraper-go/internal/db/repositories/myanimelist_link"
 	workrepo "github.com/weeb-vip/anime-scraper-go/internal/db/repositories/work"
 	"github.com/weeb-vip/anime-scraper-go/internal/db/repositories/work_character_link"
+	"github.com/weeb-vip/anime-scraper-go/internal/db/types"
 )
 
 type WorkService struct {
@@ -27,7 +31,10 @@ func NewWorkService(works workrepo.Repository, characterLinks work_character_lin
 // uses: external_id for the MAL id, the recorded manga link (the URL as
 // given, then any link for the same MAL id), then mal_id. Works were never
 // matched by title, and are not now. skipOnUpdate columns are not written to
-// an existing work; a new one gets every column.
+// an existing work; a new one gets every column, except mal_id when
+// skipOnUpdate lists it (the caller claims it with ClaimMalID once the
+// catalog confirms the work is the MAL id's title). A new work is only
+// ever inserted: Created means this call made it.
 //
 // work.mal_id is unique. When the work matched (by external_id or link) is
 // not the one already holding the MAL id -- AniList created a work without
@@ -37,21 +44,37 @@ func NewWorkService(works workrepo.Repository, characterLinks work_character_lin
 func (s *WorkService) UpsertFromMyAnimeList(ctx context.Context, w *workrepo.Work, malURL string, skipOnUpdate []string) (*WorkUpsert, error) {
 	data := *w
 	data.ID = ""
+	deferMalID := slices.Contains(skipOnUpdate, "mal_id")
 	id, by, err := s.matchMyAnimeList(ctx, data.MalID, malURL)
 	if err != nil {
 		return nil, err
 	}
 	if id == "" {
-		// Upsert, not Insert: it cleans the list columns the way the scrape
-		// always has. Nothing has this mal_id, so it inserts.
-		saved, err := s.Works.Upsert(ctx, &data)
-		if err != nil {
+		// Insert only: Created must mean this call made the work (the
+		// caller may delete it). Lists are cleaned as Upsert cleans them.
+		ins := data
+		ins.Authors = cleanList(ins.Authors)
+		ins.TitleSynonyms = cleanList(ins.TitleSynonyms)
+		if deferMalID {
+			ins.MalID = nil
+		}
+		saved, err := s.Works.Insert(ctx, &ins)
+		if err == nil {
+			return &WorkUpsert{Work: saved, Created: true, MatchedBy: MatchedByNone}, nil
+		}
+		if !errors.Is(err, workrepo.ErrMalIDTaken) {
 			return nil, err
 		}
-		return &WorkUpsert{Work: saved, Created: true, MatchedBy: MatchedByNone}, nil
+		// Another worker inserted a work with this mal_id since the
+		// match: that work is the match, updated like any other.
+		holder, ferr := s.Works.FindByMalID(ctx, *data.MalID)
+		if ferr != nil || holder == nil {
+			return nil, errors.Join(err, ferr)
+		}
+		id, by = holder.ID, MatchedByMalID
 	}
 	res := &WorkUpsert{MatchedBy: by}
-	if data.MalID != nil && *data.MalID != 0 && by != MatchedByMalID {
+	if !deferMalID && data.MalID != nil && *data.MalID != 0 && by != MatchedByMalID {
 		holder, err := s.Works.FindByMalID(ctx, *data.MalID)
 		if err != nil {
 			return nil, err
@@ -61,9 +84,11 @@ func (s *WorkService) UpsertFromMyAnimeList(ctx context.Context, w *workrepo.Wor
 			res.MalIDHeldBy = holder.ID
 		}
 	}
+	// Update only: a matched work deleted since the match is not
+	// re-inserted (rowsql.ErrRowGone); the item's retry matches again.
 	data.ID = id
-	if res.Work, err = s.Works.Upsert(ctx, &data, skipOnUpdate...); err != nil {
-		return nil, err
+	if res.Work, err = s.Works.Update(ctx, &data, skipOnUpdate...); err != nil {
+		return nil, fmt.Errorf("work %s matched for %s: %w", id, malURL, err)
 	}
 	return res, nil
 }
@@ -136,6 +161,21 @@ func (s *WorkService) matchMyAnimeList(ctx context.Context, malID *int, malURL s
 		return found.ID, MatchedByMalID, nil
 	}
 	return "", "", nil
+}
+
+func cleanList(l types.JSONList) types.JSONList {
+	if l == nil {
+		return nil
+	}
+	return types.JSONList(types.CleanScrapedList(l))
+}
+
+func (s *WorkService) Delete(ctx context.Context, id string) error {
+	return s.Works.Delete(ctx, id)
+}
+
+func (s *WorkService) ClaimMalID(ctx context.Context, id string, malID int) (string, error) {
+	return s.Works.ClaimMalID(ctx, id, malID)
 }
 
 func (s *WorkService) Upsert(ctx context.Context, w *workrepo.Work) (*workrepo.Work, error) {
