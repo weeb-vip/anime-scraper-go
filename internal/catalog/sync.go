@@ -59,7 +59,8 @@ func (s *Syncer) Run(ctx context.Context, opts SyncOptions) (Summary, error) {
 		return nil
 	}
 
-	err := s.walk(ctx, opts, handle)
+	full := func() bool { return opts.Query.Limit > 0 && sum.Seen >= opts.Query.Limit }
+	err := s.walk(ctx, opts, handle, full)
 	if errors.Is(err, errLimit) {
 		err = nil
 	}
@@ -68,7 +69,7 @@ func (s *Syncer) Run(ctx context.Context, opts SyncOptions) (Summary, error) {
 
 var errLimit = errors.New("limit reached")
 
-func (s *Syncer) walk(ctx context.Context, opts SyncOptions, handle func(Fetched) error) error {
+func (s *Syncer) walk(ctx context.Context, opts SyncOptions, handle func(Fetched) error, full func() bool) error {
 	kind := opts.Query.Kind
 	if len(opts.IDs) > 0 {
 		ids := opts.IDs
@@ -83,6 +84,9 @@ func (s *Syncer) walk(ctx context.Context, opts SyncOptions, handle func(Fetched
 			}
 		} else {
 			for _, id := range ids {
+				if ctx.Err() != nil {
+					return ctx.Err()
+				}
 				f, err := s.fetch(ctx, Ref{Kind: kind, Source: s.Source.Name(), SourceID: id})
 				if err != nil {
 					if errors.Is(err, ErrStopRun) || ctx.Err() != nil {
@@ -117,6 +121,9 @@ func (s *Syncer) walk(ctx context.Context, opts SyncOptions, handle func(Fetched
 		return err
 	}
 	for _, ref := range refs {
+		if full() {
+			return nil
+		}
 		f, err := s.fetch(ctx, ref)
 		if err != nil {
 			if errors.Is(err, ErrStopRun) || ctx.Err() != nil {
