@@ -2,6 +2,7 @@ package myanimelist
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"slices"
 
@@ -31,7 +32,7 @@ func NewAnimePageScraper(deps *Deps) crawler.Handler {
 	return &animePageScraper{d: deps}
 }
 
-func (s *animePageScraper) Handle(ctx context.Context, data progress.Data) error {
+func (s *animePageScraper) Handle(ctx context.Context, data progress.Data) (err error) {
 	d := s.d
 	url := data.URL()
 	seasonYear := data.String("seasonYear")
@@ -79,6 +80,21 @@ func (s *animePageScraper) Handle(ctx context.Context, data progress.Data) error
 	}
 	saved := res.Anime
 	d.Log.Debug(ctx, "Anime %s for %s: %s", saved.ID, malURL, res.MatchedBy)
+	// A row this scrape created has no mal_id until the merge confirms it:
+	// until then any failure (the merge's error, a timeout) drops it, so
+	// the retry starts clean. Its link keeps naming the id, which the
+	// retry revives.
+	drop := ""
+	if len(merged) > 0 && res.Created {
+		drop = saved.ID
+	}
+	defer func() {
+		if err != nil && drop != "" {
+			if derr := d.Anime.DeleteCreated(context.WithoutCancel(ctx), drop, ""); derr != nil {
+				err = errors.Join(err, derr)
+			}
+		}
+	}()
 
 	source := ""
 	if parsed.Source != nil {
@@ -99,6 +115,7 @@ func (s *animePageScraper) Handle(ctx context.Context, data progress.Data) error
 			// left as it is, and the item fails so its retry matches that
 			// title by external_id.
 			if res.Created {
+				drop = ""
 				if err := d.Anime.DeleteCreated(ctx, saved.ID, plan.Foreign); err != nil {
 					return err
 				}
@@ -110,6 +127,7 @@ func (s *animePageScraper) Handle(ctx context.Context, data progress.Data) error
 				return err
 			}
 		}
+		drop = ""
 	}
 	if res.RepointedFrom != "" {
 		// Resolved here, so not a warning: external_id (the catalog's match)

@@ -158,6 +158,13 @@ the owner of the row:
   and stay on a matched row until its own page is scraped. A row counts as
   created only when this scrape inserted it; a `url_slug` collision (two
   inserts picking the same free slug) is retried once, then fails the item.
+  Until the merge confirms a row this scrape created and it has its
+  `mal_id`, any failure (the merge's error, a timeout) deletes it, so no
+  row is left that nothing finds; a new work whose MAL id another work
+  took meanwhile is deleted too and the item fails (the retry matches the
+  holder). A matched row is updated, never re-inserted: one deleted
+  between the match and the write fails the item, and the retry matches
+  again.
   Merged strings are trimmed, as MAL's stored record reads back, so a
   MAL-owned column does not flip between scrape and sync.
 

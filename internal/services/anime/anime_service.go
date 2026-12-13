@@ -32,7 +32,7 @@ type AnimeService struct {
 	// ExternalIDs is the catalog's external_id, read to match a MAL scrape
 	// by id. Nil skips that step.
 	ExternalIDs external_id.Repository
-	// Tx runs DeleteCreated in one transaction. Nil runs it without one.
+	// Tx runs DeleteCreated in one transaction; DeleteCreated fails without.
 	Tx Tx
 }
 
@@ -132,13 +132,6 @@ func (s *AnimeService) UpsertFromMyAnimeList(ctx context.Context, in *animerepo.
 		insert.ID = m.id
 		saved, err = s.Anime.InsertAt(ctx, &insert)
 		if errors.Is(err, animerepo.ErrIDTaken) {
-			alive, aerr := s.exists(ctx, m.id)
-			if aerr != nil {
-				return nil, aerr
-			}
-			if !alive {
-				return nil, fmt.Errorf("anime %s for %s was revived and deleted again meanwhile", m.id, malURL)
-			}
 			m.created, err = false, nil
 		}
 	}
@@ -146,8 +139,12 @@ func (s *AnimeService) UpsertFromMyAnimeList(ctx context.Context, in *animerepo.
 	case m.created:
 		// inserted above
 	case m.id != "":
+		// Update only: a matched row deleted since the match is not
+		// re-inserted (rowsql.ErrRowGone); the item's retry matches again.
 		data.ID = m.id
-		saved, err = s.Anime.Upsert(ctx, &data, skipOnUpdate...)
+		if saved, err = s.Anime.Update(ctx, &data, skipOnUpdate...); err != nil {
+			err = fmt.Errorf("anime %s matched for %s: %w", m.id, malURL, err)
+		}
 	default:
 		saved, err = s.Anime.Insert(ctx, &insert)
 	}
@@ -389,20 +386,22 @@ func (s *AnimeService) Create(ctx context.Context, in *animerepo.Anime) (*animer
 	return s.Anime.Insert(ctx, in)
 }
 
-// DeleteCreated removes a row this scrape just created and points the MAL
-// links naming it at owner instead, in one transaction when the service
-// has one (Tx).
+// DeleteCreated removes a row this scrape just created and, with an owner,
+// points the MAL links naming it at owner instead, in one transaction (Tx
+// is required). Without an owner the links keep naming the deleted id, so
+// the retry revives it.
 func (s *AnimeService) DeleteCreated(ctx context.Context, id, owner string) error {
-	run := func(a animerepo.Repository, l linkrepo.Repository) error {
-		if _, err := l.Repoint(ctx, id, owner); err != nil {
-			return err
+	if s.Tx == nil {
+		return errors.New("anime: DeleteCreated needs Tx")
+	}
+	return s.Tx(ctx, func(a animerepo.Repository, l linkrepo.Repository) error {
+		if owner != "" {
+			if _, err := l.Repoint(ctx, id, owner); err != nil {
+				return err
+			}
 		}
 		return a.Delete(ctx, id)
-	}
-	if s.Tx == nil {
-		return run(s.Anime, s.Links)
-	}
-	return s.Tx(ctx, run)
+	})
 }
 
 // Tx runs fn with the anime and link repositories on one transaction.

@@ -3,6 +3,7 @@ package work
 import (
 	"context"
 	"errors"
+	"fmt"
 	"slices"
 	"strconv"
 
@@ -83,9 +84,11 @@ func (s *WorkService) UpsertFromMyAnimeList(ctx context.Context, w *workrepo.Wor
 			res.MalIDHeldBy = holder.ID
 		}
 	}
+	// Update only: a matched work deleted since the match is not
+	// re-inserted (rowsql.ErrRowGone); the item's retry matches again.
 	data.ID = id
-	if res.Work, err = s.Works.Upsert(ctx, &data, skipOnUpdate...); err != nil {
-		return nil, err
+	if res.Work, err = s.Works.Update(ctx, &data, skipOnUpdate...); err != nil {
+		return nil, fmt.Errorf("work %s matched for %s: %w", id, malURL, err)
 	}
 	return res, nil
 }

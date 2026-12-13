@@ -70,6 +70,10 @@ type Repository interface {
 	Insert(ctx context.Context, in *Work) (*Work, error)
 	// UpdateColumns sets exactly cols on the row (and moves updated_at).
 	UpdateColumns(ctx context.Context, id string, cols map[string]any) error
+	// Update writes the work's non-nil fields to the row in.ID, except skip
+	// columns, as Upsert updates one; never inserts: a row that no longer
+	// exists is rowsql.ErrRowGone.
+	Update(ctx context.Context, in *Work, skip ...string) (*Work, error)
 	// ClaimMalID gives the work mal_id unless another work holds it
 	// (unique): then heldBy names that work and nothing is written, also
 	// when it is taken in a race (a unique violation on the index).

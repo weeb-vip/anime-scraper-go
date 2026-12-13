@@ -396,6 +396,61 @@ func TestMangaPageScraper_ForeignMalIDFailsTheItem(t *testing.T) {
 	}
 }
 
+// Any failure before the merge confirms a row this scrape created drops it:
+// nothing finds a row with no mal_id (and a work with no link) again.
+func TestPageScrapers_FailureDropsTheCreatedRow(t *testing.T) {
+	for _, created := range []bool{true, false} {
+		h := newAPHarness(t, map[string]string{fmabURL: "anime-5114-fmab.html"})
+		h.deps.Catalog = &fakeCatalog{mergeErr: errors.New("db down")}
+		h.anime.result.Created = created
+		if err := NewAnimePageScraper(h.deps).Handle(h.ctx, progress.Data{"url": fmabURL}); err == nil {
+			t.Fatal("want the merge error")
+		}
+		want := map[bool][]string{true: {"anime-1->"}, false: nil}[created]
+		if !reflect.DeepEqual(h.anime.dropped, want) {
+			t.Errorf("anime created=%v dropped %q, want %q", created, h.anime.dropped, want)
+		}
+
+		m := newMangaHarness(t, map[string]string{hellsingURL: "manga-267-hellsing.html"})
+		m.deps.Catalog = &fakeCatalog{mergeErr: errors.New("db down")}
+		m.works.created = created
+		if err := NewMangaPageScraper(m.deps).Handle(context.Background(), progress.Data{"url": hellsingURL}); err == nil {
+			t.Fatal("want the merge error")
+		}
+		want = map[bool][]string{true: {"work-1"}, false: nil}[created]
+		if !reflect.DeepEqual(m.works.deleted, want) {
+			t.Errorf("work created=%v deleted %q, want %q", created, m.works.deleted, want)
+		}
+	}
+	// Past the merge and the MAL id, a created row is kept on a later error.
+	m := newMangaHarness(t, map[string]string{hellsingURL: "manga-267-hellsing.html"})
+	m.deps.Catalog = &fakeCatalog{}
+	m.works.created = true
+	m.works.links.recordErr = func(linkrepo.UpsertInput) error { return errors.New("link down") }
+	if err := NewMangaPageScraper(m.deps).Handle(context.Background(), progress.Data{"url": hellsingURL}); err == nil {
+		t.Fatal("want the link error")
+	}
+	if len(m.works.deleted) != 0 {
+		t.Errorf("deleted a confirmed work: %q", m.works.deleted)
+	}
+}
+
+// A work this scrape created finds its MAL id taken by another work when it
+// claims it: dropped, and the item fails (the retry matches the holder).
+func TestMangaPageScraper_ClaimHeldDropsACreatedWork(t *testing.T) {
+	h := newMangaHarness(t, map[string]string{hellsingURL: "manga-267-hellsing.html"})
+	h.deps.Catalog = &fakeCatalog{}
+	h.works.created = true
+	h.works.claimHeldBy = "work-old"
+	err := NewMangaPageScraper(h.deps).Handle(context.Background(), progress.Data{"url": hellsingURL})
+	if err == nil || !strings.Contains(err.Error(), "MAL work 267 is held by work work-old; dropped the work work-1") {
+		t.Fatalf("err = %v", err)
+	}
+	if !reflect.DeepEqual(h.works.deleted, []string{"work-1"}) || len(h.works.ownLinks) != 0 {
+		t.Errorf("deleted %q, links %q", h.works.deleted, h.works.ownLinks)
+	}
+}
+
 // The MAL id is held by another work when the scrape claims it: Info.
 func TestMangaPageScraper_ClaimHeldIsInfo(t *testing.T) {
 	h := newMangaHarness(t, map[string]string{hellsingURL: "manga-267-hellsing.html"})

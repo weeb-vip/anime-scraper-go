@@ -108,6 +108,24 @@ func (r *WorkRepository) Upsert(ctx context.Context, in *Work, skipOnUpdate ...s
 	return &out, nil
 }
 
+func (r *WorkRepository) Update(ctx context.Context, in *Work, skip ...string) (*Work, error) {
+	clean := types.Columns(in, types.Defined, "id", "created_at", "updated_at")
+	if in.Authors != nil {
+		clean["authors"] = types.JSONList(types.CleanScrapedList(in.Authors))
+	}
+	if in.TitleSynonyms != nil {
+		clean["title_synonyms"] = types.JSONList(types.CleanScrapedList(in.TitleSynonyms))
+	}
+	for _, col := range skip {
+		delete(clean, col)
+	}
+	var out Work
+	if err := rowsql.UpdateExisting(ctx, r.db.DB, table, clean, &out, in.ID); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
 func (r *WorkRepository) Insert(ctx context.Context, in *Work) (*Work, error) {
 	clean := types.Columns(in, types.Defined, "created_at", "updated_at")
 	clean["id"] = uuid.NewString()

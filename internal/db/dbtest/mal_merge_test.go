@@ -5,6 +5,7 @@ package dbtest
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -24,6 +25,7 @@ import (
 	linkrepo "github.com/weeb-vip/anime-scraper-go/internal/db/repositories/myanimelist_link"
 	"github.com/weeb-vip/anime-scraper-go/internal/db/repositories/work"
 	"github.com/weeb-vip/anime-scraper-go/internal/db/repositories/work_character_link"
+	"github.com/weeb-vip/anime-scraper-go/internal/db/rowsql"
 	"github.com/weeb-vip/anime-scraper-go/internal/fetch"
 	"github.com/weeb-vip/anime-scraper-go/internal/logger"
 	"github.com/weeb-vip/anime-scraper-go/internal/progress"
@@ -1165,6 +1167,123 @@ func TestDeleteCreatedIsOneTransaction(t *testing.T) {
 	require.NoError(t, database.DB.Exec(`CREATE TRIGGER test_no_delete BEFORE DELETE ON anime FOR EACH ROW EXECUTE FUNCTION test_no_delete()`).Error)
 
 	require.Error(t, svc.DeleteCreated(ctx(), a.ID, uuid.NewString()))
+	// Without Tx it refuses rather than delete non-atomically.
+	noTx := newAnimeService().(*animeservice.AnimeService)
+	noTx.Tx = nil
+	require.ErrorContains(t, noTx.DeleteCreated(ctx(), a.ID, ""), "needs Tx")
 	assert.Equal(t, a.ID, *rawString(t, `SELECT record_id FROM myanimelist_link WHERE link = 'https://myanimelist.net/anime/803/U'`))
 	assert.Equal(t, a.ID, *rawString(t, `SELECT anime_id FROM myanimelist_link WHERE link = 'https://myanimelist.net/anime/803/U'`))
+}
+
+// failingCatalog fails the next Merge: a database error or a timeout after
+// the scrape's write.
+type failingCatalog struct {
+	myanimelist.CatalogMerge
+	failed bool
+}
+
+func (f *failingCatalog) Merge(ctx context.Context, mediaID string, rec *catalog.Record, vals catalog.Values, isNew bool) (*catalog.Plan, error) {
+	if !f.failed {
+		f.failed = true
+		return nil, errors.New("merge failed")
+	}
+	return f.CatalogMerge.Merge(ctx, mediaID, rec, vals, isNew)
+}
+
+// A row the scrape created is dropped when the merge fails: it has no
+// mal_id (a work no link either), so nothing would find it. The retry
+// creates exactly one.
+func TestMALScrapeMergeErrorLeavesNoCreatedRow(t *testing.T) {
+	const hellsing = "https://myanimelist.net/manga/267/Hellsing"
+	resetCatalog(t)
+	h := newMALHarness(t, map[string]string{fmabMalURL: "anime-5114-fmab.html", hellsing: "manga-267-hellsing.html"})
+	h.deps.Catalog = &failingCatalog{CatalogMerge: h.deps.Catalog}
+	require.ErrorContains(t, h.scrapeAnimeErr(fmabMalURL), "merge failed")
+	assert.Equal(t, int64(0), rawInt(t, `SELECT count(*) FROM anime`))
+	h.scrapeAnime(t, fmabMalURL)
+	assert.Equal(t, int64(1), rawInt(t, `SELECT count(*) FROM anime`))
+	assert.Equal(t, int64(1), rawInt(t, `SELECT count(*) FROM anime WHERE mal_id = 5114`))
+
+	h.deps.Catalog = &failingCatalog{CatalogMerge: h.deps.Catalog.(*failingCatalog).CatalogMerge}
+	require.ErrorContains(t, h.scrapeMangaErr(hellsing), "merge failed")
+	assert.Equal(t, int64(0), rawInt(t, `SELECT count(*) FROM work`))
+	h.scrapeManga(t, hellsing)
+	assert.Equal(t, int64(1), rawInt(t, `SELECT count(*) FROM work`))
+	assert.Equal(t, int64(1), rawInt(t, `SELECT count(*) FROM work WHERE mal_id = 267`))
+}
+
+// Another work takes the MAL id between this scrape's insert and its claim:
+// the scrape's new work is dropped and the item fails; the retry matches
+// the holder by mal_id.
+func TestMALMangaScrapeCreatedWorkLosesTheClaim(t *testing.T) {
+	const hellsing = "https://myanimelist.net/manga/267/Hellsing"
+	resetCatalog(t)
+	h := newMALHarness(t, map[string]string{hellsing: "manga-267-hellsing.html"})
+	var rival string
+	merge := h.deps.Catalog
+	h.deps.Catalog = &racingCatalog{CatalogMerge: merge, before: func() {
+		w, err := work.NewWorkRepository(database).Insert(ctx(), &work.Work{MalID: ptr(267), TitleEn: ptr("Hellsing (other)")})
+		require.NoError(t, err)
+		rival = w.ID
+	}}
+	err := h.scrapeMangaErr(hellsing)
+	require.ErrorContains(t, err, "MAL work 267 is held by work "+rival)
+	assert.Equal(t, int64(1), rawInt(t, `SELECT count(*) FROM work`), "only the holder is left")
+
+	h.deps.Catalog = merge
+	h.scrapeManga(t, hellsing)
+	assert.Equal(t, int64(1), rawInt(t, `SELECT count(*) FROM work`))
+	r, err := h.links.Resolve(ctx(), hellsing)
+	require.NoError(t, err)
+	assert.Equal(t, rival, r.RecordID)
+}
+
+// deletesFirst deletes the matched row just before the scrape writes it:
+// another process removing it between the match and the write.
+type deletesFirstAnime struct{ anime.Repository }
+
+func (r *deletesFirstAnime) Update(ctx context.Context, in *anime.Anime, skip ...string) (*anime.Anime, error) {
+	_ = r.Repository.Delete(ctx, in.ID)
+	return r.Repository.Update(ctx, in, skip...)
+}
+
+func (r *deletesFirstAnime) Upsert(ctx context.Context, in *anime.Anime, skip ...string) (*anime.Anime, error) {
+	_ = r.Repository.Delete(ctx, in.ID)
+	return r.Repository.Upsert(ctx, in, skip...)
+}
+
+type deletesFirstWork struct{ work.Repository }
+
+func (r *deletesFirstWork) Update(ctx context.Context, in *work.Work, skip ...string) (*work.Work, error) {
+	_ = r.Repository.Delete(ctx, in.ID)
+	return r.Repository.Update(ctx, in, skip...)
+}
+
+func (r *deletesFirstWork) Upsert(ctx context.Context, in *work.Work, skip ...string) (*work.Work, error) {
+	_ = r.Repository.Delete(ctx, in.ID)
+	return r.Repository.Upsert(ctx, in, skip...)
+}
+
+// A matched row deleted between the match and the write is never
+// re-inserted (with the MAL id, reported as not created): the item fails
+// and its retry matches again.
+func TestMALScrapeMatchedRowDeletedMeanwhile(t *testing.T) {
+	reset(t)
+	a, err := anime.NewAnimeRepository(database).Insert(ctx(), &anime.Anime{MalID: ptr(901), TitleEn: ptr("Gone")})
+	require.NoError(t, err)
+	svc := newAnimeService().(*animeservice.AnimeService)
+	svc.Anime = &deletesFirstAnime{Repository: svc.Anime}
+	_, err = svc.UpsertFromMyAnimeList(ctx(), &anime.Anime{TitleEn: ptr("Gone")}, "https://myanimelist.net/anime/901/Gone", "Gone", nil)
+	require.ErrorIs(t, err, rowsql.ErrRowGone)
+	assert.ErrorContains(t, err, a.ID)
+	assert.Equal(t, int64(0), rawInt(t, `SELECT count(*) FROM anime`))
+
+	w, err := work.NewWorkRepository(database).Insert(ctx(), &work.Work{MalID: ptr(902), TitleEn: ptr("Gone")})
+	require.NoError(t, err)
+	works := newWorkService().(*workservice.WorkService)
+	works.Works = &deletesFirstWork{Repository: works.Works}
+	_, err = works.UpsertFromMyAnimeList(ctx(), &work.Work{MalID: ptr(902), TitleEn: ptr("Gone")}, "https://myanimelist.net/manga/902/Gone", nil)
+	require.ErrorIs(t, err, rowsql.ErrRowGone)
+	assert.ErrorContains(t, err, w.ID)
+	assert.Equal(t, int64(0), rawInt(t, `SELECT count(*) FROM work`))
 }

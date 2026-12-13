@@ -78,6 +78,18 @@ func (r *AnimeRepository) UpdateColumns(ctx context.Context, id string, cols map
 	return err
 }
 
+func (r *AnimeRepository) Update(ctx context.Context, in *Anime, skip ...string) (*Anime, error) {
+	clean := types.Columns(in, types.Truthy, "id", "created_at", "updated_at")
+	for _, col := range skip {
+		delete(clean, col)
+	}
+	var out Anime
+	if err := rowsql.UpdateExisting(ctx, r.db.DB, table, clean, &out, in.ID); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
 // Upsert ports AnimeRepository.upsert. Every falsy field is dropped first
 // (`!body[key]`). The row to update is the one with in.ID when it is given --
 // and when no row has that id, a new row is inserted with it. Otherwise it is

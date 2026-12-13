@@ -84,8 +84,8 @@ type AnimeServiceImpl interface {
 	// UpdateFields sets exactly cols (column name to value) on the anime.
 	UpdateFields(ctx context.Context, id string, cols map[string]any) error
 	// DeleteCreated removes a row the scrape just created (nothing else
-	// refers to it) and points the MAL links naming it at owner, the
-	// title the MAL id belongs to.
+	// refers to it) and, when owner is set, points the MAL links naming it
+	// at owner, the title the MAL id belongs to. One transaction.
 	DeleteCreated(ctx context.Context, id, owner string) error
 	// WithGenresAfter pages through anime that have stored genres, by id:
 	// up to limit rows after afterID ("" for the first page). Only ID,

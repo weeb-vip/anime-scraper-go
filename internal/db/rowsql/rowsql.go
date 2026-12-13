@@ -140,6 +140,20 @@ func InsertNewSlug(ctx context.Context, db *gorm.DB, table string, cols map[stri
 	return err
 }
 
+// ErrRowGone is an update-only write's error when the row no longer exists
+// (deleted since the caller matched it).
+var ErrRowGone = errors.New("row no longer exists")
+
+// UpdateExisting updates the row where id = ? and fails with ErrRowGone when
+// there is none: it never inserts. out receives the row after.
+func UpdateExisting(ctx context.Context, db *gorm.DB, table string, cols map[string]any, out any, id string) error {
+	n, err := Update(ctx, db, table, cols, true, out, "id = ?", id)
+	if err == nil && n == 0 {
+		err = fmt.Errorf("%s %s: %w", table, id, ErrRowGone)
+	}
+	return err
+}
+
 // NotFound turns gorm's not-found into (false, nil).
 func NotFound(err error) (bool, error) {
 	if errors.Is(err, gorm.ErrRecordNotFound) {
