@@ -9,11 +9,13 @@ import (
 
 	"github.com/PuerkitoBio/goquery"
 
+	"github.com/weeb-vip/anime-scraper-go/internal/catalog"
 	"github.com/weeb-vip/anime-scraper-go/internal/crawler"
 	linkrepo "github.com/weeb-vip/anime-scraper-go/internal/db/repositories/myanimelist_link"
 	workrepo "github.com/weeb-vip/anime-scraper-go/internal/db/repositories/work"
 	"github.com/weeb-vip/anime-scraper-go/internal/fetch"
 	"github.com/weeb-vip/anime-scraper-go/internal/progress"
+	"github.com/weeb-vip/anime-scraper-go/internal/services/work"
 	"github.com/weeb-vip/anime-scraper-go/internal/sources/myanimelist/parse"
 	"github.com/weeb-vip/anime-scraper-go/internal/taxonomy"
 )
@@ -122,21 +124,48 @@ func (s *mangaPageScraper) Handle(ctx context.Context, data progress.Data) error
 	if scraped.MalID != nil {
 		merged = mergedColumns(d, taxonomy.MediaWork)
 	}
-	res, err := d.Works.UpsertFromMyAnimeList(ctx, scraped, sanitizedURL, merged)
-	if err != nil {
-		return err
+	var rec *catalog.Record
+	var vals catalog.Values
+	if len(merged) > 0 {
+		rec, vals = workCatalog(sanitizedURL, scraped)
+	}
+	var res *work.WorkUpsert
+	for attempt := 0; ; attempt++ {
+		var err error
+		if res, err = d.Works.UpsertFromMyAnimeList(ctx, scraped, sanitizedURL, merged); err != nil {
+			return err
+		}
+		if rec == nil {
+			break
+		}
+		plan, err := d.Catalog.Merge(ctx, res.Work.ID, rec, vals, res.Created)
+		if err != nil {
+			return err
+		}
+		if plan.Foreign == "" {
+			break
+		}
+		if attempt > 0 {
+			return fmt.Errorf("MyAnimeList id for %s belongs to work %s, but the scrape matched work %s", sanitizedURL, plan.Foreign, res.Work.ID)
+		}
+		// external_id names another live work: match again (by
+		// external_id now) so the link, authors, tags and adaptations go to
+		// it, as on the anime page.
+		if res.Created {
+			if err := d.Works.Delete(ctx, res.Work.ID); err != nil {
+				return err
+			}
+			d.Log.Info(ctx, "Work %s for %s was created by another scrape first; dropped the duplicate %s", plan.Foreign, sanitizedURL, res.Work.ID)
+		} else {
+			d.Log.Info(ctx, "Work %s for %s is the MyAnimeList id's title (external_id); the scrape matched work %s by %s and moves to %s; %s may be a duplicate",
+				plan.Foreign, sanitizedURL, res.Work.ID, res.MatchedBy, plan.Foreign, res.Work.ID)
+		}
 	}
 	w := res.Work
 	d.Log.Debug(ctx, "Work %s for %s: %s", w.ID, sanitizedURL, res.MatchedBy)
 	if res.MalIDHeldBy != "" {
 		d.Log.Info(ctx, "MAL id of %s is held by work %s; work %s (matched by %s) updated without it; %s may be a duplicate",
 			sanitizedURL, res.MalIDHeldBy, w.ID, res.MatchedBy, res.MalIDHeldBy)
-	}
-	if len(merged) > 0 {
-		rec, vals := workCatalog(sanitizedURL, scraped)
-		if _, err := d.Catalog.Merge(ctx, w.ID, rec, vals, res.Created); err != nil {
-			return err
-		}
 	}
 
 	name := mangaString(titleEn)

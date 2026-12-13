@@ -342,6 +342,16 @@ func TestUpsertFromMyAnimeListMatchesByID(t *testing.T) {
 		require.NoError(t, err)
 		assert.Equal(t, empty, r.RecordID)
 
+		// record_id right but anime_id stale (another row): anime_id is
+		// rewritten too.
+		right := insert(&anime.Anime{TitleEn: ptr("Stale anime id")})
+		stale := insert(&anime.Anime{TitleEn: ptr("Stale anime id (old)")})
+		require.NoError(t, database.DB.Exec(`INSERT INTO myanimelist_link (type, name, link, anime_id, record_id)
+			VALUES ('anime', 'Stale anime id', 'https://myanimelist.net/anime/603/Stale', ?, ?)`, stale, right).Error)
+		res = scrape("https://myanimelist.net/anime/603/Stale", "Stale anime id", nil)
+		assert.Equal(t, right, res.Anime.ID)
+		assert.Equal(t, right, *rawString(t, `SELECT anime_id FROM myanimelist_link WHERE link = 'https://myanimelist.net/anime/603/Stale'`))
+
 		// Neither is a uuid: no row, and no failure.
 		require.NoError(t, database.DB.Exec(`INSERT INTO myanimelist_link (type, name, link, anime_id, record_id)
 			VALUES ('anime', 'Junk ids', 'https://myanimelist.net/anime/601', 'junk', 'abc')`).Error)
@@ -589,12 +599,24 @@ func TestUpsertByLink(t *testing.T) {
 	assert.Equal(t, original, prev, "reports what it named before")
 	assert.Equal(t, int64(2), rawInt(t, `SELECT count(*) FROM myanimelist_link`))
 
-	// Staff links have no MAL-id fallback and no name fallback.
-	_, _, err = repo.UpsertByLink(ctx(), linkrepo.UpsertInput{Name: "Takahashi", Link: "https://myanimelist.net/people/1/Takahashi", Type: linkrepo.RecordStaff})
+	// Staff links have no name fallback: two people sharing a name keep
+	// two links.
+	first, _, err := repo.UpsertByLink(ctx(), linkrepo.UpsertInput{Name: "Takahashi", Link: "https://myanimelist.net/people/1/Takahashi", Type: linkrepo.RecordStaff})
 	require.NoError(t, err)
 	_, _, err = repo.UpsertByLink(ctx(), linkrepo.UpsertInput{Name: "Takahashi", Link: "https://myanimelist.net/people/2/Takahashi", Type: linkrepo.RecordStaff})
 	require.NoError(t, err)
 	assert.Equal(t, int64(2), rawInt(t, `SELECT count(*) FROM myanimelist_link WHERE type = 'staff'`))
+	// A person's name slug changing moves their link (same people id).
+	renamed, _, err := repo.UpsertByLink(ctx(), linkrepo.UpsertInput{Name: "Rumiko Takahashi", Link: "https://myanimelist.net/people/1/Rumiko_Takahashi", Type: linkrepo.RecordStaff})
+	require.NoError(t, err)
+	assert.Equal(t, first.ID, renamed.ID)
+	assert.Equal(t, "https://myanimelist.net/people/1/Rumiko_Takahashi", renamed.Link)
+	assert.Equal(t, int64(2), rawInt(t, `SELECT count(*) FROM myanimelist_link WHERE type = 'staff'`))
+	// Another record type under the same number is not that person.
+	_, _, err = repo.UpsertByLink(ctx(), linkrepo.UpsertInput{Name: "Rumiko Takahashi", Link: "https://myanimelist.net/people/1/Rumiko_Takahashi_2", Type: linkrepo.RecordCharacter})
+	require.NoError(t, err)
+	assert.Equal(t, int64(2), rawInt(t, `SELECT count(*) FROM myanimelist_link WHERE type = 'staff'`))
+	assert.Equal(t, int64(1), rawInt(t, `SELECT count(*) FROM myanimelist_link WHERE type = 'character'`))
 }
 
 // A slug-variant link naming a deleted row comes first, a later one names
@@ -827,4 +849,32 @@ func TestMALIDResolvesAlikeForScrapeAndSync(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, older.ID, synced)
 	assert.Equal(t, older.ID, res.Anime.ID)
+}
+
+// The scrape matched B by its link while external_id names A (recorded by a
+// sync between the scrape's match and its merge): the scrape moves to A, so
+// A gets MAL's columns and provenance and the link, and B is left alone.
+func TestMALScrapeForeignMatchConvergesOnExternalIDTitle(t *testing.T) {
+	resetCatalog(t)
+	h := newMALHarness(t, map[string]string{fmabMalURL: "anime-5114-fmab.html"})
+	repo := anime.NewAnimeRepository(database)
+	b, err := repo.Insert(ctx(), &anime.Anime{TitleEn: ptr("FMA:B (link)")})
+	require.NoError(t, err)
+	a, err := repo.Insert(ctx(), &anime.Anime{TitleEn: ptr("FMA:B (sync)")})
+	require.NoError(t, err)
+	_, err = h.links.Record(ctx(), linkrepo.UpsertInput{Name: "FMA:B", Link: fmabMalURL, Type: linkrepo.RecordAnime, AnimeID: b.ID})
+	require.NoError(t, err)
+	h.deps.Catalog = &racingCatalog{CatalogMerge: h.deps.Catalog, before: func() {
+		_, err := h.data.LinkExternalID(ctx(), &external_id.ExternalID{MediaKind: "anime", Source: "myanimelist", SourceID: "5114", MediaID: a.ID, MatchedBy: external_id.MatchedSource})
+		require.NoError(t, err)
+	}}
+	h.scrapeAnime(t, fmabMalURL)
+
+	assert.Equal(t, int64(2), rawInt(t, `SELECT count(*) FROM anime`), "a matched row is never deleted")
+	assert.Equal(t, "myanimelist", provenance(t, h.data, "anime", a.ID)["synopsis"])
+	assert.Empty(t, provenance(t, h.data, "anime", b.ID))
+	r, err := h.links.Resolve(ctx(), fmabMalURL)
+	require.NoError(t, err)
+	assert.Equal(t, a.ID, r.RecordID)
+	assert.Contains(t, h.logs.String(), b.ID+" may be a duplicate")
 }

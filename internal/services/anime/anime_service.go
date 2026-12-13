@@ -126,10 +126,11 @@ func (s *AnimeService) UpsertFromMyAnimeList(ctx context.Context, in *animerepo.
 	}
 	res := &MalUpsert{Anime: saved, Created: m.created || m.id == "", MatchedBy: m.by}
 
-	if m.linkRecordID == saved.ID {
-		// Already resolves here, record_id and all. A legacy link whose
-		// record_id is empty or not a uuid (RowTarget fell back to
-		// anime_id) is rewritten below, so ResolveByLink answers it too.
+	if m.linkRecordID == saved.ID && (m.linkAnimeID == "" || m.linkAnimeID == saved.ID) {
+		// Already resolves here, record_id and anime_id both. A legacy
+		// link whose record_id is empty or not a uuid (RowTarget fell back
+		// to anime_id), or whose anime_id names another row, is rewritten
+		// below, so every reader of the link agrees.
 		return res, nil
 	}
 	_, previous, err := s.Links.UpsertByLink(ctx, linkrepo.UpsertInput{
@@ -162,8 +163,8 @@ type malMatch struct {
 	// that is not a uuid); linkAlive says that row exists.
 	linkTarget string
 	linkAlive  bool
-	// linkRecordID is the exact link's record_id as stored.
-	linkRecordID string
+	// linkRecordID and linkAnimeID are the exact link's ids as stored.
+	linkRecordID, linkAnimeID string
 }
 
 func (s *AnimeService) matchMyAnimeList(ctx context.Context, malID int, malURL string, data *animerepo.Anime) (malMatch, error) {
@@ -192,6 +193,9 @@ func (s *AnimeService) matchMyAnimeList(ctx context.Context, malID int, malURL s
 	m.linkTarget = link.RowTarget()
 	if link != nil && link.RecordID != nil {
 		m.linkRecordID = *link.RecordID
+	}
+	if link != nil && link.AnimeID != nil {
+		m.linkAnimeID = *link.AnimeID
 	}
 	if m.linkTarget != "" {
 		if m.linkAlive, err = s.exists(ctx, m.linkTarget); err != nil {

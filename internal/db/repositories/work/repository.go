@@ -28,6 +28,10 @@ func (r *WorkRepository) findOne(ctx context.Context, where string, arg any) (*W
 	return &w, nil
 }
 
+func (r *WorkRepository) Delete(ctx context.Context, id string) error {
+	return r.db.DB.WithContext(ctx).Exec(`DELETE FROM "work" WHERE "id" = ?`, id).Error
+}
+
 func (r *WorkRepository) FindByID(ctx context.Context, id string) (*Work, error) {
 	return r.findOne(ctx, "id = ?", id)
 }

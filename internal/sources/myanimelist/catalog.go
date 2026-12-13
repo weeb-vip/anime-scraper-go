@@ -153,9 +153,15 @@ func mergedColumns(d *Deps, kind taxonomy.MediaKind) []string {
 	return d.Catalog.MergedColumns(kind)
 }
 
+// putStr trims, as catalog.RecordValues does reading the stored record
+// back: otherwise a value with stray whitespace would differ from MAL's own
+// record and the column would flip on every scrape and sync.
 func putStr(v catalog.Values, f catalog.Field, s *string) {
-	if s != nil && *s != "" {
-		v[f] = *s
+	if s == nil {
+		return
+	}
+	if t := strings.TrimSpace(*s); t != "" {
+		v[f] = t
 	}
 }
 

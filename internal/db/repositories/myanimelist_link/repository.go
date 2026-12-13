@@ -56,9 +56,14 @@ func (r *MyanimelistLinkRepository) FindAllByType(ctx context.Context, t RecordT
 }
 
 // malIDLinks is every link of type t for the MAL id, with or without the
-// title slug, oldest first.
+// title slug (or person's name), oldest first. Only anime, manga and staff
+// links are keyed on a MAL id.
 func (r *MyanimelistLinkRepository) malIDLinks(ctx context.Context, t RecordType, malID int) ([]MyanimelistLink, error) {
-	base := fmt.Sprintf("https://myanimelist.net/%s/%d", t, malID)
+	seg, ok := urlSegment[t]
+	if !ok {
+		return nil, nil
+	}
+	base := fmt.Sprintf("https://myanimelist.net/%s/%d", seg, malID)
 	var rows []MyanimelistLink
 	err := r.db.DB.WithContext(ctx).
 		Where("type = ? AND (link = ? OR link LIKE ?)", string(t), base, base+"/%").
@@ -209,11 +214,20 @@ func (r *MyanimelistLinkRepository) upsert(ctx context.Context, in UpsertInput, 
 	return &out, "", nil
 }
 
-var reMalTitleURL = regexp.MustCompile(`^https://myanimelist\.net/(anime|manga)/(\d+)(?:/|$)`)
+var reMalIDURL = regexp.MustCompile(`^https://myanimelist\.net/(anime|manga|people)/(\d+)(?:/|$)`)
 
-// malIDOf is the record type and MAL id of an anime or manga page URL.
+// urlSegment is the MAL URL path segment of the record types keyed on a
+// MAL id: anime and manga pages, and people (staff) pages.
+var urlSegment = map[RecordType]string{
+	RecordAnime: "anime",
+	RecordManga: "manga",
+	RecordStaff: "people",
+}
+
+// malIDOf is the record type and MAL id of an anime, manga or people page
+// URL.
 func malIDOf(link string) (RecordType, int, bool) {
-	m := reMalTitleURL.FindStringSubmatch(link)
+	m := reMalIDURL.FindStringSubmatch(link)
 	if m == nil {
 		return "", 0, false
 	}
@@ -221,5 +235,10 @@ func malIDOf(link string) (RecordType, int, bool) {
 	if err != nil {
 		return "", 0, false
 	}
-	return RecordType(m[1]), id, true
+	for t, seg := range urlSegment {
+		if seg == m[1] {
+			return t, id, true
+		}
+	}
+	return "", 0, false
 }

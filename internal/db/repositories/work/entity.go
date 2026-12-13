@@ -55,6 +55,9 @@ func (Work) TableName() string { return "work" }
 
 type Repository interface {
 	FindByID(ctx context.Context, id string) (*Work, error)
+	// Delete removes a work row (only the row: callers drop rows nothing
+	// refers to yet).
+	Delete(ctx context.Context, id string) error
 	FindByMalID(ctx context.Context, malID int) (*Work, error)
 	FindAllByType(ctx context.Context, t Type) ([]Work, error)
 	// Upsert is keyed on in.ID when that row exists, else on mal_id; nil

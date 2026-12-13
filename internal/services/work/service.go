@@ -37,6 +37,8 @@ type WorkServiceImpl interface {
 	RecordLink(ctx context.Context, name, malURL, workID string) (repointedFrom string, err error)
 	FindByMalID(ctx context.Context, malID int) (*workrepo.Work, error)
 	FindByID(ctx context.Context, id string) (*workrepo.Work, error)
+	// Delete removes a work this scrape just created and nothing refers to.
+	Delete(ctx context.Context, id string) error
 	// Create inserts a new work with a fresh id (no mal_id matching: the
 	// catalog merge has already looked).
 	Create(ctx context.Context, w *workrepo.Work) (*workrepo.Work, error)

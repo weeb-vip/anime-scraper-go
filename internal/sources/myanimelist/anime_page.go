@@ -2,9 +2,11 @@ package myanimelist
 
 import (
 	"context"
+	"fmt"
 
 	"github.com/PuerkitoBio/goquery"
 
+	"github.com/weeb-vip/anime-scraper-go/internal/catalog"
 	"github.com/weeb-vip/anime-scraper-go/internal/crawler"
 	animerepo "github.com/weeb-vip/anime-scraper-go/internal/db/repositories/anime"
 	"github.com/weeb-vip/anime-scraper-go/internal/db/repositories/anime_season"
@@ -12,6 +14,7 @@ import (
 	"github.com/weeb-vip/anime-scraper-go/internal/db/types"
 	"github.com/weeb-vip/anime-scraper-go/internal/fetch"
 	"github.com/weeb-vip/anime-scraper-go/internal/progress"
+	"github.com/weeb-vip/anime-scraper-go/internal/services/anime"
 	"github.com/weeb-vip/anime-scraper-go/internal/sources/myanimelist/parse"
 	"github.com/weeb-vip/anime-scraper-go/internal/taxonomy"
 )
@@ -65,48 +68,63 @@ func (s *animePageScraper) Handle(ctx context.Context, data progress.Data) error
 	if scraped.MalID != nil {
 		merged = mergedColumns(d, taxonomy.MediaAnime)
 	}
-	res, err := d.Anime.UpsertFromMyAnimeList(ctx, scraped, malURL, name, merged)
-	if err != nil {
-		return err
+	source := ""
+	if parsed.Source != nil {
+		source = *parsed.Source
+	}
+	var rec *catalog.Record
+	var vals catalog.Values
+	if len(merged) > 0 {
+		adaptedFrom := parse.PickSourceAdaptation(parse.ReadAdaptations(page.Doc), source)
+		rec, vals = animeCatalog(malURL, scraped, adaptedFrom)
+	}
+	var res *anime.MalUpsert
+	for attempt := 0; ; attempt++ {
+		if res, err = d.Anime.UpsertFromMyAnimeList(ctx, scraped, malURL, name, merged); err != nil {
+			return err
+		}
+		if rec == nil {
+			break
+		}
+		plan, err := d.Catalog.Merge(ctx, res.Anime.ID, rec, vals, res.Created)
+		if err != nil {
+			return err
+		}
+		if plan.Foreign == "" {
+			break
+		}
+		if attempt > 0 {
+			// Matched again and still not the external_id's title: leave
+			// the item for a clean retry rather than write to either.
+			return fmt.Errorf("MyAnimeList id for %s belongs to anime %s, but the scrape matched anime %s", malURL, plan.Foreign, res.Anime.ID)
+		}
+		// external_id names another live title (another worker got there
+		// between this scrape's match and its merge). Match again, which
+		// now finds that title by external_id, so every write below goes
+		// to it.
+		if res.Created {
+			// The row this scrape just inserted is a duplicate nothing else
+			// refers to yet.
+			if err := d.Anime.Delete(ctx, res.Anime.ID); err != nil {
+				return err
+			}
+			d.Log.Info(ctx, "Anime %s for %s was created by another scrape first; dropped the duplicate %s", plan.Foreign, malURL, res.Anime.ID)
+		} else {
+			d.Log.Info(ctx, "Anime %s for %s is the MyAnimeList id's title (external_id); the scrape matched anime %s by %s and moves to %s; %s may be a duplicate",
+				plan.Foreign, malURL, res.Anime.ID, res.MatchedBy, plan.Foreign, res.Anime.ID)
+		}
 	}
 	saved := res.Anime
 	if res.RepointedFrom != "" {
 		// Resolved here, so not a warning: external_id (the catalog's match)
 		// wins and the link follows it. The other row is likely a duplicate.
+		// Logged for the final match only: a row dropped above is no
+		// duplicate of anything.
 		d.Log.Info(ctx, "Repointed MyAnimeList link %s from anime %s to anime %s (matched by %s); %s may be a duplicate",
 			malURL, res.RepointedFrom, saved.ID, res.MatchedBy, res.RepointedFrom)
 	}
 	d.Log.Debug(ctx, "Anime %s for %s: %s", saved.ID, malURL, res.MatchedBy)
 
-	source := ""
-	if parsed.Source != nil {
-		source = *parsed.Source
-	}
-	if len(merged) > 0 {
-		adaptedFrom := parse.PickSourceAdaptation(parse.ReadAdaptations(page.Doc), source)
-		rec, vals := animeCatalog(malURL, scraped, adaptedFrom)
-		plan, err := d.Catalog.Merge(ctx, saved.ID, rec, vals, res.Created)
-		if err != nil {
-			return err
-		}
-		if plan.Foreign != "" && res.Created {
-			// Another worker scraping the same MAL id created its row and
-			// recorded the external_id first. The row this scrape just
-			// inserted is a duplicate nothing else refers to yet: drop it and
-			// write to the winner instead (matched by external_id now).
-			if err := d.Anime.Delete(ctx, saved.ID); err != nil {
-				return err
-			}
-			d.Log.Info(ctx, "Anime %s for %s was created by another scrape first; dropped the duplicate %s", plan.Foreign, malURL, saved.ID)
-			if res, err = d.Anime.UpsertFromMyAnimeList(ctx, scraped, malURL, name, merged); err != nil {
-				return err
-			}
-			saved = res.Anime
-			if _, err := d.Catalog.Merge(ctx, saved.ID, rec, vals, res.Created); err != nil {
-				return err
-			}
-		}
-	}
 	// The page's title, as the log lines always named it: the row's
 	// title_en can be another source's after the merge.
 	titleEn := scraped.TitleEn

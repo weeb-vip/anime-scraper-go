@@ -146,6 +146,10 @@ func (s *WorkService) FindByMalID(ctx context.Context, malID int) (*workrepo.Wor
 	return s.Works.FindByMalID(ctx, malID)
 }
 
+func (s *WorkService) Delete(ctx context.Context, id string) error {
+	return s.Works.Delete(ctx, id)
+}
+
 func (s *WorkService) FindByID(ctx context.Context, id string) (*workrepo.Work, error) {
 	return s.Works.FindByID(ctx, id)
 }
