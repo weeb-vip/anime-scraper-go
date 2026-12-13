@@ -60,11 +60,18 @@ func (s *Source) FetchPayload(ctx context.Context, ref catalog.Ref) (catalog.Fet
 	if ref.Kind != taxonomy.MediaWork {
 		return catalog.Fetched{}, fmt.Errorf("mangaupdates: only works, not %s", ref.Kind)
 	}
-	id, err := ParseID(ref.SourceID)
-	if err != nil {
-		return catalog.Fetched{}, err
+	// ref.SourceID is already the canonical decimal id (external_id rows,
+	// and --ids once ParseID read them). It is not parsed again: ParseID
+	// reads raw input, where a short number is a legacy id and seven digits
+	// a base36 slug, and a canonical id can have that many digits.
+	id := ref.SourceID
+	if n, err := strconv.ParseInt(id, 10, 64); err != nil || n <= 0 || strconv.FormatInt(n, 10) != id {
+		return catalog.Fetched{}, fmt.Errorf("mangaupdates: %q is not a decimal series id", id)
 	}
 	raw, err := s.Client.Get(ctx, "/series/"+id, nil)
+	if errors.Is(err, ErrNotFound) {
+		return catalog.Fetched{}, fmt.Errorf("mangaupdates: series %s: %w (%w)", id, catalog.ErrGone, err)
+	}
 	if err != nil {
 		return catalog.Fetched{}, err
 	}

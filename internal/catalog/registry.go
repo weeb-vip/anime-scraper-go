@@ -13,6 +13,10 @@ import (
 // source keeps refusing us). Any other error fails only the one title.
 var ErrStopRun = errors.New("source refuses requests; stopping the run")
 
+// ErrGone is a source saying an id no longer exists (a 404 for a series
+// it used to have). A match-only sync retires the id's external_id row.
+var ErrGone = errors.New("the source no longer has this id")
+
 // BatchFetcher is a Source that fetches many ids per request.
 type BatchFetcher interface {
 	// FetchBatch fetches ids of one kind; ids the source does not know are

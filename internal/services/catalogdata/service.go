@@ -18,10 +18,15 @@ type CatalogDataServiceImpl interface {
 	// LinkExternalID inserts the row unless that source id is already
 	// matched; it never repoints one. It reports whether it inserted.
 	LinkExternalID(ctx context.Context, e *external_id.ExternalID) (bool, error)
-	// SourceIDs is every id of source matched to one of our titles, stalest
-	// source_record first (limit 0: all). Sources without a listing of
+	// SourceIDs is every id of source matched to one of our titles, least
+	// recently tried first (limit 0: all). Sources without a listing of
 	// their own (MangaUpdates) sync these.
 	SourceIDs(ctx context.Context, kind, source string, limit int) ([]string, error)
+	// TouchExternalID records that a sync tried the id (checked_at).
+	TouchExternalID(ctx context.Context, kind, source, sourceID string) error
+	// RetireExternalID removes the row (the source says the id is gone, or
+	// a corrected crosswalk replaces it); it reports whether there was one.
+	RetireExternalID(ctx context.Context, kind, source, sourceID string) (bool, error)
 	// RepointOrphanedExternalID moves the row to e.MediaID only when the
 	// title it names no longer exists; it reports whether it moved it.
 	RepointOrphanedExternalID(ctx context.Context, e *external_id.ExternalID) (bool, error)
@@ -59,6 +64,14 @@ func (s *CatalogDataService) ExternalIDs(ctx context.Context, kind, mediaID stri
 
 func (s *CatalogDataService) LinkExternalID(ctx context.Context, e *external_id.ExternalID) (bool, error) {
 	return s.IDRepo.Insert(ctx, e)
+}
+
+func (s *CatalogDataService) TouchExternalID(ctx context.Context, kind, source, sourceID string) error {
+	return s.IDRepo.Touch(ctx, kind, source, sourceID)
+}
+
+func (s *CatalogDataService) RetireExternalID(ctx context.Context, kind, source, sourceID string) (bool, error) {
+	return s.IDRepo.Delete(ctx, kind, source, sourceID)
 }
 
 func (s *CatalogDataService) SourceIDs(ctx context.Context, kind, source string, limit int) ([]string, error) {

@@ -2,8 +2,10 @@ package catalog
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"strconv"
+	"strings"
 
 	"github.com/weeb-vip/anime-scraper-go/internal/db/repositories/external_id"
 	"github.com/weeb-vip/anime-scraper-go/internal/logger"
@@ -28,9 +30,14 @@ type Match struct {
 	Via *Ref
 	// Links are the external_id rows the match writes.
 	Links []external_id.ExternalID
-	// Conflicts are crossrefs already matched to a different title: left
-	// alone and reported.
+	// Conflicts are crossrefs already matched to a different title, or a
+	// third-source id when the title already has another one for that
+	// source: left alone and reported.
 	Conflicts []string
+	// Replaced are the title's rows for a third source that this record's
+	// own earlier answer named, now replaced by the id it names instead
+	// (MangaDex's MangaUpdates link was edited).
+	Replaced []external_id.ExternalID
 }
 
 // Created says the record had no match and a new row is (or would be) made.
@@ -169,8 +176,32 @@ func (m *Matcher) match(ctx context.Context, rec *Record, dryRun, create bool) (
 		case !out.Created() && h.ref.Source != taxonomy.SourceMyAnimeList:
 			// an id in a third source, not linked to anything yet, named by
 			// a record that matched one of ours (MangaDex's MangaUpdates
-			// link): the crosswalk
-			link = true
+			// link): the crosswalk. A title has one id per third source.
+			others, err := m.otherIDs(ctx, kind, out.MediaID, h.ref)
+			if err != nil {
+				return nil, err
+			}
+			if len(others) == 0 {
+				link = true
+				break
+			}
+			mine, err := m.namedBefore(ctx, rec.Ref, others)
+			if err != nil {
+				return nil, err
+			}
+			if mine {
+				// This record named the old id last time: its link was
+				// edited, so the new one replaces it.
+				out.Replaced = append(out.Replaced, others...)
+				link = true
+				break
+			}
+			var ids []string
+			for _, o := range others {
+				ids = append(ids, o.SourceID)
+			}
+			out.Conflicts = append(out.Conflicts, fmt.Sprintf("%s names %s, but %s %s already has %s %s",
+				refString(rec.Ref), refString(h.ref), kind, out.MediaID, h.ref.Source, strings.Join(ids, ", ")))
 		}
 		if link {
 			out.Links = append(out.Links, external_id.ExternalID{
@@ -182,6 +213,12 @@ func (m *Matcher) match(ctx context.Context, rec *Record, dryRun, create bool) (
 
 	if dryRun {
 		return out, nil
+	}
+	for _, r := range out.Replaced {
+		if _, err := m.Data.RetireExternalID(ctx, r.MediaKind, r.Source, r.SourceID); err != nil {
+			return nil, err
+		}
+		m.Log.Info(ctx, "Replaced %s %s on %s %s: %s now names another", r.Source, r.SourceID, kind, out.MediaID, refString(rec.Ref))
 	}
 	for i := range out.Links {
 		if _, err := m.Data.LinkExternalID(ctx, &out.Links[i]); err != nil {
@@ -252,4 +289,43 @@ func nonEmpty(s string) *string {
 		return nil
 	}
 	return &s
+}
+
+// otherIDs is the title's external_id rows for ref's source under another id.
+func (m *Matcher) otherIDs(ctx context.Context, kind taxonomy.MediaKind, mediaID string, ref Ref) ([]external_id.ExternalID, error) {
+	rows, err := m.Data.ExternalIDs(ctx, string(kind), mediaID)
+	if err != nil {
+		return nil, err
+	}
+	var out []external_id.ExternalID
+	for _, r := range rows {
+		if r.Source == ref.Source && r.SourceID != ref.SourceID {
+			out = append(out, r)
+		}
+	}
+	return out, nil
+}
+
+// namedBefore says the stored (previous) answer of the record's own source
+// id named every one of rows as a crossref: the same MangaDex manga
+// produced them. A missing or unreadable record names nothing.
+func (m *Matcher) namedBefore(ctx context.Context, own Ref, rows []external_id.ExternalID) (bool, error) {
+	sr, err := m.Data.SourceRecord(ctx, string(own.Kind), own.Source, own.SourceID)
+	if err != nil || sr == nil {
+		return false, err
+	}
+	var prev Record
+	if err := json.Unmarshal([]byte(sr.Record), &prev); err != nil {
+		return false, nil
+	}
+	named := map[string]bool{}
+	for _, cr := range prev.CrossRefs {
+		named[cr.Source+"/"+cr.SourceID] = true
+	}
+	for _, r := range rows {
+		if !named[r.Source+"/"+r.SourceID] {
+			return false, nil
+		}
+	}
+	return true, nil
 }

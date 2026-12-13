@@ -91,12 +91,24 @@ func TestMangaSyncFlags(t *testing.T) {
 	assert.Equal(t, []string{"55099564912", "19001585632", "19001585632"}, opts.IDs)
 	assert.Equal(t, 2, opts.Query.Limit)
 
+	// Slugs whose decimal ids are 7 digits and 5 digits: the canonical ids
+	// are handed on as they are (the source fetches them without parsing
+	// again, see mangaupdates.TestSourceFetchAndDiscover).
+	opts, err = mangaSyncFlags{ids: "qglj,abc"}.mangaUpdatesOptions()
+	require.NoError(t, err)
+	assert.Equal(t, []string{"1234567", "13368"}, opts.IDs)
+
 	_, err = mangaSyncFlags{ids: "33"}.mangaUpdatesOptions()
 	assert.ErrorContains(t, err, "legacy")
 	_, err = mangaSyncFlags{ids: " , "}.mangaUpdatesOptions()
 	assert.Error(t, err)
 	_, err = mangaSyncFlags{limit: -1}.mangaUpdatesOptions()
 	assert.Error(t, err)
+	_, err = mangaSyncFlags{maxRead: -1}.mangaUpdatesOptions()
+	assert.Error(t, err)
+	opts, err = mangaSyncFlags{limit: 3, maxRead: 500}.mangaUpdatesOptions()
+	require.NoError(t, err)
+	assert.Equal(t, 500, opts.MaxRead)
 }
 
 func TestMangaSyncCommandsRejectBadFlagsBeforeConnecting(t *testing.T) {

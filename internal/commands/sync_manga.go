@@ -24,7 +24,7 @@ import (
 
 type mangaSyncFlags struct {
 	ids, updatedSince, endpoint string
-	limit, perMinute            int
+	limit, maxRead, perMinute   int
 	dryRun                      bool
 }
 
@@ -108,7 +108,8 @@ there is no --updated-since; --limit takes the N least recently fetched.`,
 
 func (f *mangaSyncFlags) common(cmd *cobra.Command, def, max int, name string) {
 	fl := cmd.Flags()
-	fl.IntVar(&f.limit, "limit", 0, "sync at most this many titles (0: no cap)")
+	fl.IntVar(&f.limit, "limit", 0, "stop after this many of our titles (0: no cap); records that are not ours do not count")
+	fl.IntVar(&f.maxRead, "max-read", 0, "stop after reading this many records, ours or not (0: no cap)")
 	fl.BoolVar(&f.dryRun, "dry-run", false, "fetch and map, print what would change, write nothing")
 	fl.IntVar(&f.perMinute, "per-minute", def, fmt.Sprintf("%s requests a minute (at most %d)", name, max))
 	fl.StringVar(&f.endpoint, "endpoint", "", name+" API base URL (tests)")
@@ -116,9 +117,12 @@ func (f *mangaSyncFlags) common(cmd *cobra.Command, def, max int, name string) {
 }
 
 func (f mangaSyncFlags) base() (catalog.SyncOptions, error) {
-	opts := catalog.SyncOptions{Query: catalog.DiscoverQuery{Kind: taxonomy.MediaWork, Limit: f.limit}, DryRun: f.dryRun}
+	opts := catalog.SyncOptions{Query: catalog.DiscoverQuery{Kind: taxonomy.MediaWork, Limit: f.limit}, DryRun: f.dryRun, MaxRead: f.maxRead}
 	if f.limit < 0 {
 		return opts, errors.New("--limit must be 0 or more")
+	}
+	if f.maxRead < 0 {
+		return opts, errors.New("--max-read must be 0 or more")
 	}
 	return opts, nil
 }
@@ -198,7 +202,10 @@ func runSync(ctx context.Context, a *app, name string, kind progress.Kind, src c
 		what = "manga updated since " + opts.Query.UpdatedSince.UTC().Format(time.RFC3339)
 	}
 	if opts.Query.Limit > 0 {
-		what += fmt.Sprintf(" (at most %d)", opts.Query.Limit)
+		what += fmt.Sprintf(" (at most %d of ours)", opts.Query.Limit)
+	}
+	if opts.MaxRead > 0 {
+		what += fmt.Sprintf(" (reading at most %d)", opts.MaxRead)
 	}
 	a.log.Info(ctx, "Syncing %s from %s at up to %d requests a minute%s", what, name, client.PerMinute(), mode)
 	syncer := a.catalog.Syncer(src)

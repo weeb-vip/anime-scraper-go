@@ -25,6 +25,8 @@ type ExternalID struct {
 	URL       *string   `gorm:"column:url"`
 	MatchedBy string    `gorm:"column:matched_by"`
 	CreatedAt time.Time `gorm:"column:created_at"`
+	// CheckedAt is when a sync last tried this id (nil: never).
+	CheckedAt *time.Time `gorm:"column:checked_at"`
 }
 
 func (ExternalID) TableName() string { return "external_id" }
@@ -39,9 +41,13 @@ type Repository interface {
 	// an existing row is never repointed. It reports whether it inserted.
 	Insert(ctx context.Context, in *ExternalID) (bool, error)
 	// SourceIDs is every id of source matched to one of our titles of kind,
-	// the ones whose source_record is oldest (or missing) first; limit 0 is
-	// all of them.
+	// least recently tried (checked_at, never first) first; limit 0 is all
+	// of them.
 	SourceIDs(ctx context.Context, kind, source string, limit int) ([]string, error)
+	// Touch sets checked_at to now: a sync tried the id, whatever came of it.
+	Touch(ctx context.Context, kind, source, sourceID string) error
+	// Delete removes the row; it reports whether there was one.
+	Delete(ctx context.Context, kind, source, sourceID string) (bool, error)
 	// RepointOrphaned moves the (kind, source, source_id) row to in.MediaID
 	// only when the title it names no longer exists (deleted by
 	// deduplicate); a row naming a live title is left. It reports whether

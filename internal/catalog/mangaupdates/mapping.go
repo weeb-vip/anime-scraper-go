@@ -120,6 +120,14 @@ type Status struct {
 
 // "27 Volumes (Complete)", "1 Volume (Complete)", "150 Webtoon Chapters
 // (Ongoing)", "116 Volumes (Ongoing)", "(Ongoing)".
+var (
+	reIncomplete = regexp.MustCompile(`\bincomplete\b`)
+	reComplete   = regexp.MustCompile(`\b(?:complete|completed|finished)\b`)
+	reOngoing    = regexp.MustCompile(`\bongoing\b`)
+	reHiatus     = regexp.MustCompile(`\bhiatus\b`)
+	reCancelled  = regexp.MustCompile(`\b(?:cancel(?:l?ed)?|discontinued|axed)\b`)
+)
+
 var reStatusLine = regexp.MustCompile(`^\s*(?:(\d+)\s+([^(]*?))?\s*(?:\(([^)]*)\))?\s*$`)
 
 // ParseStatus reads the first line of a series' status text.
@@ -150,14 +158,17 @@ func ParseStatus(text string) Status {
 	}
 	word := strings.ToLower(m[3])
 	var st string
+	// Whole words only: "(Incomplete)" is not "complete", and says nothing
+	// sure about why it stopped, so it gives no status at all.
 	switch {
-	case strings.Contains(word, "complete"), strings.Contains(word, "finished"):
+	case reIncomplete.MatchString(word):
+	case reComplete.MatchString(word):
 		st = "FINISHED"
-	case strings.Contains(word, "ongoing"):
+	case reOngoing.MatchString(word):
 		st = "RELEASING"
-	case strings.Contains(word, "hiatus"):
+	case reHiatus.MatchString(word):
 		st = "HIATUS"
-	case strings.Contains(word, "cancel"), strings.Contains(word, "discontinu"), strings.Contains(word, "axed"):
+	case reCancelled.MatchString(word):
 		st = "CANCELLED"
 	}
 	if st != "" {

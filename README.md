@@ -176,13 +176,19 @@ the owner of the row:
 
 `sync mangadex` takes exactly one of `--ids` (MangaDex manga UUIDs) or
 `--updated-since` (a window or a date; `2018-01-01` walks all of MangaDex,
-about a thousand requests of 100 manga), plus `--limit`, `--dry-run` and
-`--per-minute` (default 60, at most 120). Manga whose MAL id is not one of
-ours are skipped, not created.
+about a thousand requests of 100 manga), plus `--limit`, `--max-read`,
+`--dry-run` and `--per-minute` (default 60, at most 120). Manga whose MAL id
+is not one of ours are skipped, not created. For both manga syncs `--limit N`
+stops after N titles that are ours (records that are not ours do not count),
+and `--max-read N` stops after reading N records, ours or not.
 
 `sync mangaupdates` with no `--ids` syncs every work that has a
-`mangaupdates` external id, least recently fetched first (`--limit N` takes
-the N stalest). `--ids` takes series ids (`55099564912`), URL slugs
+`mangaupdates` external id, least recently tried first (`--limit N` takes the
+N least recently tried). Every try is recorded in `external_id.checked_at`,
+whether the series was stored, unchanged or could not be fetched, so
+`--limit` walks on through the crosswalk run after run. A series
+MangaUpdates answers 404 for is retired: its `external_id` row is removed
+(logged at Info with the work and series ids). `--ids` takes series ids (`55099564912`), URL slugs
 (`pb8uwds`) or series URLs; MangaUpdates' old numeric ids are retired and
 refused. There is no `--updated-since`: the API has no "changed since"
 listing for series. `--per-minute` defaults to 30 (at most 60).
@@ -197,8 +203,13 @@ How the crosswalk works, and what each source contributes:
 - A crossref into a third source (not MAL) that matches nothing yet is linked
   to the title the record matched (`external_id.matched_by = 'crossref'`);
   existing rows are never repointed and disagreements are logged as
-  conflicts.
-- MangaUpdates' status line ("27 Volumes (Complete)") gives the status and the
+  conflicts. A work has at most one id per third source: when the MangaDex
+  manga that gave a work its MangaUpdates id now names another (its link
+  was edited), the new id replaces the old (Info); when a different MangaDex
+  manga names a different id for that work, it is a conflict (Warn) and the
+  work keeps its id.
+- MangaUpdates' status line ("27 Volumes (Complete)") gives the status
+  (whole words: "Incomplete" gives no status rather than a guess) and the
   volume count (chapters only when the line counts chapters). Its
   `latest_chapter` follows scanlation releases across editions and is not
   used. Genres become source tags (`genre:<name>`); its user-voted categories

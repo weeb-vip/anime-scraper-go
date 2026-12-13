@@ -18,6 +18,10 @@ type SyncOptions struct {
 	IDs []string
 	// DryRun fetches and maps but writes nothing; the plan is logged.
 	DryRun bool
+	// MaxRead caps the records read (0: no cap). For a match-only source
+	// Query.Limit counts titles that are ours, so a walk through a catalog
+	// that is mostly not ours can be bounded with this.
+	MaxRead int
 }
 
 // Summary counts a run's titles.
@@ -61,8 +65,21 @@ type TitleProgress interface {
 // says to (ErrStopRun) or ctx ends; a title that fails is logged and counted.
 func (s *Syncer) Run(ctx context.Context, opts SyncOptions) (Summary, error) {
 	var sum Summary
+	matchOnly := s.matchOnly()
+	// ours is the titles that count against Query.Limit: every title, or
+	// for a match-only source the ones that are ours (not skipped).
+	ours := func() int {
+		if matchOnly {
+			return sum.Seen - sum.Unmatched
+		}
+		return sum.Seen
+	}
+	full := func() bool {
+		return (opts.Query.Limit > 0 && ours() >= opts.Query.Limit) ||
+			(opts.MaxRead > 0 && sum.Seen >= opts.MaxRead)
+	}
 	handle := func(f Fetched) error {
-		if opts.Query.Limit > 0 && sum.Seen >= opts.Query.Limit {
+		if full() {
 			return errLimit
 		}
 		sum.Seen++
@@ -82,6 +99,11 @@ func (s *Syncer) Run(ctx context.Context, opts SyncOptions) (Summary, error) {
 		if !started && err == nil {
 			return nil
 		}
+		if matchOnly && !opts.DryRun {
+			// Tried, whatever came of it: the least recently tried ids are
+			// synced first (MangaUpdates), so this one moves to the back.
+			s.touch(ctx, f.Record.Ref)
+		}
 		begin() // a title that failed before it was known not to be ours
 		if err != nil && ctx.Err() != nil {
 			done(ctx.Err())
@@ -95,8 +117,13 @@ func (s *Syncer) Run(ctx context.Context, opts SyncOptions) (Summary, error) {
 		return nil
 	}
 
-	full := func() bool { return opts.Query.Limit > 0 && sum.Seen >= opts.Query.Limit }
-	err := s.walk(ctx, opts, handle, full)
+	walkOpts := opts
+	if matchOnly && s.recordDiscoverer() {
+		// The walk reads until full() says enough titles were ours; the
+		// source's own cap would count records read instead.
+		walkOpts.Query.Limit = 0
+	}
+	err := s.walk(ctx, walkOpts, handle, full)
 	if errors.Is(err, errLimit) {
 		err = nil
 	}
@@ -109,7 +136,7 @@ func (s *Syncer) walk(ctx context.Context, opts SyncOptions, handle func(Fetched
 	kind := opts.Query.Kind
 	if len(opts.IDs) > 0 {
 		ids := opts.IDs
-		if opts.Query.Limit > 0 && len(ids) > opts.Query.Limit {
+		if opts.Query.Limit > 0 && len(ids) > opts.Query.Limit && !s.matchOnly() {
 			ids = ids[:opts.Query.Limit]
 		}
 		var fetched []Fetched
@@ -123,12 +150,13 @@ func (s *Syncer) walk(ctx context.Context, opts SyncOptions, handle func(Fetched
 				if ctx.Err() != nil {
 					return ctx.Err()
 				}
-				f, err := s.fetch(ctx, Ref{Kind: kind, Source: s.Source.Name(), SourceID: id})
+				ref := Ref{Kind: kind, Source: s.Source.Name(), SourceID: id}
+				f, err := s.fetch(ctx, ref)
 				if err != nil {
 					if errors.Is(err, ErrStopRun) || ctx.Err() != nil {
 						return err
 					}
-					s.Log.Warn(ctx, "Could not fetch %s %s %s: %s", s.Source.Name(), kind, id, err)
+					s.fetchFailed(ctx, ref, err, opts.DryRun)
 					continue
 				}
 				fetched = append(fetched, f)
@@ -165,7 +193,7 @@ func (s *Syncer) walk(ctx context.Context, opts SyncOptions, handle func(Fetched
 			if errors.Is(err, ErrStopRun) || ctx.Err() != nil {
 				return err
 			}
-			s.Log.Warn(ctx, "Could not fetch %s: %s", refString(ref), err)
+			s.fetchFailed(ctx, ref, err, opts.DryRun)
 			continue
 		}
 		if err := handle(f); err != nil {
@@ -173,6 +201,49 @@ func (s *Syncer) walk(ctx context.Context, opts SyncOptions, handle func(Fetched
 		}
 	}
 	return nil
+}
+
+// fetchFailed handles an id the source could not give us. A match-only
+// source's id is one of ours (its external_id row is what listed it): when
+// the source says the id is gone the row is retired, otherwise the attempt
+// is recorded so the id moves to the back of the queue instead of being
+// tried first on every run.
+func (s *Syncer) fetchFailed(ctx context.Context, ref Ref, err error, dryRun bool) {
+	if !s.matchOnly() || dryRun {
+		s.Log.Warn(ctx, "Could not fetch %s: %s", refString(ref), err)
+		return
+	}
+	if errors.Is(err, ErrGone) {
+		row, ferr := s.Store.Data.FindExternalID(ctx, string(ref.Kind), ref.Source, ref.SourceID)
+		if ferr != nil {
+			s.Log.Warn(ctx, "Could not fetch %s: %s; and could not look up its row: %s", refString(ref), err, ferr)
+			return
+		}
+		if row == nil {
+			s.Log.Info(ctx, "%s no longer exists at the source (no row to retire)", refString(ref))
+			return
+		}
+		if _, derr := s.Store.Data.RetireExternalID(ctx, string(ref.Kind), ref.Source, ref.SourceID); derr != nil {
+			s.Log.Warn(ctx, "Could not retire %s (gone at the source): %s", refString(ref), derr)
+			return
+		}
+		s.Log.Info(ctx, "Retired %s from %s %s: the source no longer has it", refString(ref), ref.Kind, row.MediaID)
+		return
+	}
+	s.Log.Warn(ctx, "Could not fetch %s: %s", refString(ref), err)
+	s.touch(ctx, ref)
+}
+
+// touch records that the sync tried ref (external_id.checked_at).
+func (s *Syncer) touch(ctx context.Context, ref Ref) {
+	if err := s.Store.Data.TouchExternalID(ctx, string(ref.Kind), ref.Source, ref.SourceID); err != nil {
+		s.Log.Warn(ctx, "Could not record the attempt at %s: %s", refString(ref), err)
+	}
+}
+
+func (s *Syncer) recordDiscoverer() bool {
+	_, ok := s.Source.(RecordDiscoverer)
+	return ok
 }
 
 func (s *Syncer) fetch(ctx context.Context, ref Ref) (Fetched, error) {

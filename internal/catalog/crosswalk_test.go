@@ -1,6 +1,7 @@
 package catalog
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"testing"
@@ -8,6 +9,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"github.com/weeb-vip/anime-scraper-go/internal/db/repositories/external_id"
+	"github.com/weeb-vip/anime-scraper-go/internal/logger"
 	"github.com/weeb-vip/anime-scraper-go/internal/taxonomy"
 )
 
@@ -189,4 +191,84 @@ func TestSyncMatchOnlyReportsFailures(t *testing.T) {
 	assert.Equal(t, 1, sum.Failed)
 	assert.Equal(t, []string{"1"}, p.begun)
 	require.Error(t, p.ended["1"])
+}
+
+// --limit counts titles that are ours for a match-only source: records
+// that are not ours are read past. --max-read caps the records read.
+func TestSyncMatchOnlyLimitCountsOurs(t *testing.T) {
+	src := &matchOnlySource{fakeSource{records: map[string]*Record{
+		"1": mangaDexRecord("1", "999", ""),
+		"2": mangaDexRecord("2", "998", ""),
+		"3": mangaDexRecord("3", "13", ""),
+	}}}
+	s, _, m := newSyncer(src, quietLog())
+	m.malIDs[13] = "w1"
+	m.rows["w1"] = Values{}
+
+	sum, err := s.Run(context.Background(), SyncOptions{Query: DiscoverQuery{Kind: taxonomy.MediaWork, Limit: 1}})
+	require.NoError(t, err)
+	assert.Equal(t, Summary{Seen: 3, Matched: 1, Unmatched: 2}, sum, "read on to the one that is ours")
+
+	s2, _, m2 := newSyncer(&matchOnlySource{fakeSource{records: src.records}}, quietLog())
+	m2.malIDs[13] = "w1"
+	m2.rows["w1"] = Values{}
+	sum, err = s2.Run(context.Background(), SyncOptions{Query: DiscoverQuery{Kind: taxonomy.MediaWork, Limit: 1}, MaxRead: 2})
+	require.NoError(t, err)
+	assert.Equal(t, Summary{Seen: 2, Unmatched: 2}, sum, "the read cap stops it first")
+
+	// The same through --ids: not trimmed to the limit before reading.
+	s3, _, m3 := newSyncer(&matchOnlySource{fakeSource{records: src.records}}, quietLog())
+	m3.malIDs[13] = "w1"
+	m3.rows["w1"] = Values{}
+	sum, err = s3.Run(context.Background(), SyncOptions{Query: DiscoverQuery{Kind: taxonomy.MediaWork, Limit: 1}, IDs: []string{"1", "2", "3"}})
+	require.NoError(t, err)
+	assert.Equal(t, 1, sum.Matched)
+}
+
+// A work has one MangaUpdates id. When the MangaDex manga that gave it
+// edits its link, the new id replaces the old; when another MangaDex manga
+// names a different id for the same work, that is a conflict (Warn) and
+// the work keeps its id.
+func TestCrosswalkOneThirdSourceIDPerWork(t *testing.T) {
+	muIDs := func(d *fakeData) []string {
+		ids, err := d.SourceIDs(context.Background(), "work", "mangaupdates", 0)
+		require.NoError(t, err)
+		return ids
+	}
+
+	t.Run("the same manga edited its link", func(t *testing.T) {
+		src := &matchOnlySource{fakeSource{records: map[string]*Record{"1": mangaDexRecord("1", "13", "11111111111")}}}
+		var logs bytes.Buffer
+		s, d, m := newSyncer(src, logger.New(logger.LevelInfo, &logs))
+		m.malIDs[13] = "w1"
+		m.rows["w1"] = Values{}
+		_, err := s.Run(context.Background(), SyncOptions{Query: DiscoverQuery{Kind: taxonomy.MediaWork}})
+		require.NoError(t, err)
+		require.Equal(t, []string{"11111111111"}, muIDs(d))
+
+		src.records["1"] = mangaDexRecord("1", "13", "22222222222")
+		sum, err := s.Run(context.Background(), SyncOptions{Query: DiscoverQuery{Kind: taxonomy.MediaWork}})
+		require.NoError(t, err)
+		assert.Equal(t, 0, sum.Failed)
+		assert.Equal(t, []string{"22222222222"}, muIDs(d))
+		assert.Contains(t, logs.String(), "INFO [ScraperCommandModule] Replaced mangaupdates 11111111111 on work w1")
+		assert.NotContains(t, logs.String(), "WARN")
+	})
+
+	t.Run("another manga names a different id", func(t *testing.T) {
+		src := &matchOnlySource{fakeSource{records: map[string]*Record{"1": mangaDexRecord("1", "13", "11111111111")}}}
+		var logs bytes.Buffer
+		s, d, m := newSyncer(src, logger.New(logger.LevelInfo, &logs))
+		m.malIDs[13] = "w1"
+		m.rows["w1"] = Values{}
+		_, err := s.Run(context.Background(), SyncOptions{Query: DiscoverQuery{Kind: taxonomy.MediaWork}})
+		require.NoError(t, err)
+
+		// A second MangaDex entry for the same work (MAL 13 too).
+		src.records = map[string]*Record{"2": mangaDexRecord("2", "13", "22222222222")}
+		_, err = s.Run(context.Background(), SyncOptions{Query: DiscoverQuery{Kind: taxonomy.MediaWork}})
+		require.NoError(t, err)
+		assert.Equal(t, []string{"11111111111"}, muIDs(d), "the work keeps its id")
+		assert.Contains(t, logs.String(), "WARN [ScraperCommandModule] Crossref conflict, left as it is: mangadex:work:2 names mangaupdates:work:22222222222, but work w1 already has mangaupdates 11111111111")
+	})
 }

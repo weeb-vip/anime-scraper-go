@@ -24,6 +24,8 @@ type fakeData struct {
 	writes  int
 	// deleted is titles that no longer exist (for repointing).
 	deleted map[string]bool
+	clock   int64
+	touched []string
 }
 
 func newFakeData() *fakeData {
@@ -62,18 +64,57 @@ func (d *fakeData) LinkExternalID(_ context.Context, e *external_id.ExternalID) 
 	return true, nil
 }
 
+// SourceIDs orders like the repository: never tried first, then least
+// recently tried, then by id.
 func (d *fakeData) SourceIDs(_ context.Context, kind, source string, limit int) ([]string, error) {
-	var out []string
+	var rows []external_id.ExternalID
 	for _, e := range d.ids {
 		if e.MediaKind == kind && e.Source == source {
-			out = append(out, e.SourceID)
+			rows = append(rows, e)
 		}
 	}
-	sort.Strings(out)
+	sort.Slice(rows, func(i, j int) bool {
+		a, b := rows[i].CheckedAt, rows[j].CheckedAt
+		switch {
+		case a == nil && b != nil:
+			return true
+		case a != nil && b == nil:
+			return false
+		case a != nil && !a.Equal(*b):
+			return a.Before(*b)
+		}
+		return rows[i].SourceID < rows[j].SourceID
+	})
+	var out []string
+	for _, e := range rows {
+		out = append(out, e.SourceID)
+	}
 	if limit > 0 && len(out) > limit {
 		out = out[:limit]
 	}
 	return out, nil
+}
+
+// TouchExternalID stamps checked_at from a clock that only moves forward.
+func (d *fakeData) TouchExternalID(_ context.Context, kind, source, sourceID string) error {
+	k := key(kind, source, sourceID)
+	e, ok := d.ids[k]
+	if !ok {
+		return nil
+	}
+	d.clock++
+	at := time.Unix(d.clock, 0)
+	e.CheckedAt = &at
+	d.ids[k] = e
+	d.touched = append(d.touched, sourceID)
+	return nil
+}
+
+func (d *fakeData) RetireExternalID(_ context.Context, kind, source, sourceID string) (bool, error) {
+	k := key(kind, source, sourceID)
+	_, ok := d.ids[k]
+	delete(d.ids, k)
+	return ok, nil
 }
 
 // RepointOrphanedExternalID moves the row when its title is in d.deleted.

@@ -75,10 +75,8 @@ func (r *ExternalIDRepository) SourceIDs(ctx context.Context, kind, source strin
 	q := `
 		SELECT e.source_id
 		FROM "external_id" e
-		LEFT JOIN "source_record" r
-			ON r.media_kind = e.media_kind AND r.source = e.source AND r.source_id = e.source_id
 		WHERE e.media_kind = ? AND e.source = ?
-		ORDER BY r.fetched_at ASC NULLS FIRST, e.source_id`
+		ORDER BY e.checked_at ASC NULLS FIRST, e.source_id`
 	args := []any{kind, source}
 	if limit > 0 {
 		q += " LIMIT ?"
@@ -87,4 +85,17 @@ func (r *ExternalIDRepository) SourceIDs(ctx context.Context, kind, source strin
 	var out []string
 	err := r.db.DB.WithContext(ctx).Raw(q, args...).Scan(&out).Error
 	return out, err
+}
+
+func (r *ExternalIDRepository) Touch(ctx context.Context, kind, source, sourceID string) error {
+	return r.db.DB.WithContext(ctx).Exec(`
+		UPDATE "external_id" SET "checked_at" = CURRENT_TIMESTAMP
+		WHERE "media_kind" = ? AND "source" = ? AND "source_id" = ?`, kind, source, sourceID).Error
+}
+
+func (r *ExternalIDRepository) Delete(ctx context.Context, kind, source, sourceID string) (bool, error) {
+	res := r.db.DB.WithContext(ctx).Exec(`
+		DELETE FROM "external_id"
+		WHERE "media_kind" = ? AND "source" = ? AND "source_id" = ?`, kind, source, sourceID)
+	return res.RowsAffected > 0, res.Error
 }

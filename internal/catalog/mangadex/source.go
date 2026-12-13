@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"net/url"
 	"regexp"
 	"strconv"
@@ -248,7 +249,9 @@ func (s *Source) DiscoverRecords(ctx context.Context, q catalog.DiscoverQuery, f
 				// A whole window at one instant: cannot page past it.
 				return fmt.Errorf("mangadex: more than %d manga updated at %s; cannot page further", s.window(), since.Format(time.RFC3339))
 			}
-			since, offset, atSince = next, 0, lastIDs
+			// A copy: lastIDs keeps growing in the new window, and an id
+			// added there is not one handed on before it.
+			since, offset, atSince = next, 0, maps.Clone(lastIDs)
 		}
 	}
 }

@@ -167,11 +167,19 @@ type fakeCatalog struct {
 }
 
 func newFakeCatalog(t *testing.T, n, window int, start time.Time) *fakeCatalog {
+	var times []time.Time
+	for i := 0; i < n; i++ {
+		times = append(times, start.Add(time.Duration(i/2)*time.Second))
+	}
+	return newFakeCatalogAt(t, window, times)
+}
+
+// newFakeCatalogAt is a catalog of one manga per time, ids in that order.
+func newFakeCatalogAt(t *testing.T, window int, times []time.Time) *fakeCatalog {
 	f := &fakeCatalog{t: t, window: window}
 	var tmpl map[string]any
 	require.NoError(t, json.Unmarshal(fixtureManga(t, berserkID), &tmpl))
-	for i := 0; i < n; i++ {
-		at := start.Add(time.Duration(i/2) * time.Second)
+	for i, at := range times {
 		attrs := map[string]any{}
 		for k, v := range tmpl["attributes"].(map[string]any) {
 			attrs[k] = v
@@ -249,4 +257,28 @@ func TestDiscoverRecordsPagesPastTheWindow(t *testing.T) {
 
 	err = s.DiscoverRecords(context.Background(), catalog.DiscoverQuery{Kind: taxonomy.MediaWork}, func(catalog.Fetched) error { return nil })
 	assert.Error(t, err, "needs updated-since")
+}
+
+// A window that ends part way through one updatedAt instant: three manga
+// share T and the window holds only two of them. The next window starts at
+// T and must still hand on the third (the ids already handed on at T were
+// a copy, not the map the new window keeps adding to).
+func TestDiscoverRecordsWindowEndsInsideAnInstant(t *testing.T) {
+	t0 := time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
+	at := t0.Add(5 * time.Second)
+	fc := newFakeCatalogAt(t, 4, []time.Time{t0, t0.Add(time.Second), at, at, at})
+	s := testSource(t, fc.ServeHTTP)
+	s.PerPage, s.Window = 2, 4
+
+	var ids []string
+	err := s.DiscoverRecords(context.Background(), catalog.DiscoverQuery{Kind: taxonomy.MediaWork, UpdatedSince: &t0}, func(f catalog.Fetched) error {
+		ids = append(ids, f.Record.Ref.SourceID)
+		return nil
+	})
+	require.NoError(t, err)
+	want := []string{}
+	for i := 0; i < 5; i++ {
+		want = append(want, fmt.Sprintf("00000000-0000-4000-8000-%012d", i))
+	}
+	assert.Equal(t, want, ids, "each once, the third at T included")
 }

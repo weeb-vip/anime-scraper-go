@@ -3,6 +3,7 @@
 package dbtest
 
 import (
+	"bytes"
 	"context"
 	"io"
 	"net/http"
@@ -67,7 +68,7 @@ func testHTTPClient(c *httpapi.Client, url string) *httpapi.Client {
 	return c
 }
 
-func TestExternalIDSourceIDsStalestFirst(t *testing.T) {
+func TestExternalIDSourceIDsLeastRecentlyTriedFirst(t *testing.T) {
 	resetCatalog(t)
 	ids := external_id.NewExternalIDRepository(database)
 	records := source_record.NewSourceRecordRepository(database)
@@ -80,17 +81,79 @@ func TestExternalIDSourceIDsStalestFirst(t *testing.T) {
 	require.NoError(t, err)
 	_, err = ids.Insert(ctx(), &external_id.ExternalID{MediaKind: "anime", Source: "mangaupdates", SourceID: "99", MediaID: media})
 	require.NoError(t, err)
+	// A stored record does not count as a try: "10" was fetched long ago
+	// and has been unchanged since (unchanged records are not saved again).
+	require.NoError(t, records.Upsert(ctx(), &source_record.SourceRecord{MediaKind: "work", Source: "mangaupdates", SourceID: "10", Payload: `{}`, Record: `{}`, Hash: "h"}))
 	for _, id := range []string{"20", "10"} {
-		require.NoError(t, records.Upsert(ctx(), &source_record.SourceRecord{MediaKind: "work", Source: "mangaupdates", SourceID: id, Payload: `{}`, Record: `{}`, Hash: "h"}))
 		tick()
+		require.NoError(t, ids.Touch(ctx(), "work", "mangaupdates", id))
 	}
 
 	got, err := ids.SourceIDs(ctx(), "work", "mangaupdates", 0)
 	require.NoError(t, err)
-	assert.Equal(t, []string{"30", "20", "10"}, got, "never fetched, then oldest fetch")
+	assert.Equal(t, []string{"30", "20", "10"}, got, "never tried, then least recently tried")
 	got, err = ids.SourceIDs(ctx(), "work", "mangaupdates", 2)
 	require.NoError(t, err)
 	assert.Equal(t, []string{"30", "20"}, got)
+
+	gone, err := ids.Delete(ctx(), "work", "mangaupdates", "30")
+	require.NoError(t, err)
+	assert.True(t, gone)
+	gone, err = ids.Delete(ctx(), "work", "mangaupdates", "30")
+	require.NoError(t, err)
+	assert.False(t, gone)
+	require.NoError(t, ids.Touch(ctx(), "work", "mangaupdates", "nope"), "touching a missing row is a no-op")
+}
+
+// sync mangaupdates --limit 1, run after run: unchanged series and one that
+// cannot be fetched rotate through the crosswalk; one MangaUpdates answers
+// 404 for is retired.
+func TestMangaUpdatesSyncRotatesAndRetires(t *testing.T) {
+	resetCatalog(t)
+	works := newWorkService()
+	data := newCatalogData()
+	var logs bytes.Buffer
+	log := logger.New(logger.LevelInfo, &logs)
+	pipeline := catalog.NewPipeline(data, &catalog.ServiceMedia{Anime: newAnimeService(), Works: works, Links: links.NewLinkService(linkrepo.NewMyanimelistLinkRepository(database))}, nil, log)
+	link := func(title, muID string) string {
+		w, err := works.Create(ctx(), &work.Work{TitleEn: ptr(title)})
+		require.NoError(t, err)
+		_, err = data.LinkExternalID(ctx(), &external_id.ExternalID{MediaKind: "work", Source: "mangaupdates", SourceID: muID, MediaID: w.ID, MatchedBy: "crossref"})
+		require.NoError(t, err)
+		return w.ID
+	}
+	link("One Piece", "55099564912")
+	link("Other", "19001585632")
+	goneWork := link("Gone", "33333333333")
+
+	api := &fakeAPI{}
+	srv := api.server(t, map[string]string{
+		"/v1/series/55099564912": "mangaupdates/testdata/series_55099564912.json",
+		"/v1/series/19001585632": "mangaupdates/testdata/series_19001585632.json",
+	})
+	src := mangaupdates.NewSource(testHTTPClient(mangaupdates.NewClient(0, log), srv.URL+"/v1"),
+		func(ctx context.Context, limit int) ([]string, error) {
+			return data.SourceIDs(ctx, string(taxonomy.MediaWork), taxonomy.SourceMangaUpdate, limit)
+		})
+	all := catalog.SyncOptions{Query: catalog.DiscoverQuery{Kind: taxonomy.MediaWork}}
+	_, err := pipeline.Syncer(src).Run(ctx(), all)
+	require.NoError(t, err)
+	assert.Zero(t, rawInt(t, `SELECT count(*) FROM external_id WHERE source_id = '33333333333'`), "retired")
+	assert.Contains(t, logs.String(), "Retired mangaupdates:work:33333333333 from work "+goneWork)
+
+	// Now everything is unchanged: --limit 1 still walks on.
+	api.mu.Lock()
+	api.requests = nil
+	api.mu.Unlock()
+	one := all
+	one.Query.Limit = 1
+	for i := 0; i < 4; i++ {
+		tick()
+		sum, err := pipeline.Syncer(src).Run(ctx(), one)
+		require.NoError(t, err)
+		assert.Equal(t, 1, sum.Unchanged)
+	}
+	assert.Equal(t, []string{"/v1/series/19001585632", "/v1/series/55099564912", "/v1/series/19001585632", "/v1/series/55099564912"}, api.requests)
 }
 
 // MangaDex ties One Piece (MAL 13, ours) to MangaUpdates 55099564912;

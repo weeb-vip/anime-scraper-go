@@ -63,15 +63,18 @@ func TestParseStatus(t *testing.T) {
 	for in, want := range map[string]Status{
 		"116 Volumes (Ongoing)  \n": {Status: str("RELEASING"), Volumes: num(116)},
 		"27 Volumes (Complete)  \n18 Kanzenban Volumes (Complete)  \n150 Webtoon Chapters (Ongoing)": {Status: str("FINISHED"), Volumes: num(27)},
-		"1 Volume (Complete)":            {Status: str("FINISHED"), Volumes: num(1)},
-		"150 Chapters (Complete)":        {Status: str("FINISHED"), Chapters: num(150)},
-		"\n12 Volumes (Hiatus)":          {Status: str("HIATUS"), Volumes: num(12)},
-		"3 Volumes (Cancelled)":          {Status: str("CANCELLED"), Volumes: num(3)},
-		"5 Volumes (Discontinued)":       {Status: str("CANCELLED"), Volumes: num(5)},
-		"(Ongoing)":                      {Status: str("RELEASING")},
-		"14 Volumes":                     {Volumes: num(14)},
-		"":                               {},
-		"Ongoing in Weekly Shounen Jump": {},
+		"1 Volume (Complete)":                              {Status: str("FINISHED"), Volumes: num(1)},
+		"150 Chapters (Complete)":                          {Status: str("FINISHED"), Chapters: num(150)},
+		"\n12 Volumes (Hiatus)":                            {Status: str("HIATUS"), Volumes: num(12)},
+		"3 Volumes (Cancelled)":                            {Status: str("CANCELLED"), Volumes: num(3)},
+		"5 Volumes (Discontinued)":                         {Status: str("CANCELLED"), Volumes: num(5)},
+		"4 Volumes (Incomplete)":                           {Volumes: num(4)},
+		"9 Volumes (Incomplete due to the author's death)": {Volumes: num(9)},
+		"2 Volumes (Completed)":                            {Status: str("FINISHED"), Volumes: num(2)},
+		"(Ongoing)":                                        {Status: str("RELEASING")},
+		"14 Volumes":                                       {Volumes: num(14)},
+		"":                                                 {},
+		"Ongoing in Weekly Shounen Jump":                   {},
 	} {
 		assert.Equal(t, want, ParseStatus(in), "%q", in)
 	}
@@ -167,16 +170,28 @@ func TestSourceFetchAndDiscover(t *testing.T) {
 	assert.True(t, src.MatchOnly())
 	assert.Equal(t, []taxonomy.MediaKind{taxonomy.MediaWork}, src.Kinds())
 
-	f, err := src.FetchPayload(context.Background(), catalog.Ref{Kind: taxonomy.MediaWork, Source: "mangaupdates", SourceID: "pb8uwds"})
+	f, err := src.FetchPayload(context.Background(), catalog.Ref{Kind: taxonomy.MediaWork, Source: "mangaupdates", SourceID: "55099564912"})
 	require.NoError(t, err)
 	assert.Equal(t, "55099564912", f.Record.Ref.SourceID)
 	assert.NotContains(t, string(f.Payload), `"rank"`)
 
+	// A 404 is the source saying the series is gone.
 	_, err = src.Fetch(context.Background(), catalog.Ref{Kind: taxonomy.MediaWork, SourceID: "19001585632"})
 	assert.ErrorIs(t, err, ErrNotFound)
-	_, err = src.Fetch(context.Background(), catalog.Ref{Kind: taxonomy.MediaWork, SourceID: "33"})
-	assert.ErrorIs(t, err, ErrLegacyID)
-	assert.Equal(t, []string{"/v1/series/55099564912", "/v1/series/19001585632"}, paths, "a legacy id is never requested")
+	assert.ErrorIs(t, err, catalog.ErrGone)
+	// Raw input is refused: only --ids parses it (ParseID).
+	_, err = src.Fetch(context.Background(), catalog.Ref{Kind: taxonomy.MediaWork, SourceID: "pb8uwds"})
+	assert.Error(t, err)
+	assert.Equal(t, []string{"/v1/series/55099564912", "/v1/series/19001585632"}, paths, "raw input is never requested")
+
+	// Canonical ids are asked for as they are, however many digits: a
+	// 7-digit id is not read as a slug, a 6-digit one not as a legacy id.
+	paths = nil
+	for _, id := range []string{"1234567", "13368"} {
+		_, err = src.Fetch(context.Background(), catalog.Ref{Kind: taxonomy.MediaWork, SourceID: id})
+		assert.ErrorIs(t, err, catalog.ErrGone)
+	}
+	assert.Equal(t, []string{"/v1/series/1234567", "/v1/series/13368"}, paths)
 
 	refs, err := src.Discover(context.Background(), catalog.DiscoverQuery{Kind: taxonomy.MediaWork, Limit: 5})
 	require.NoError(t, err)
