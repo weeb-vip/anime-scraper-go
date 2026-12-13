@@ -1,0 +1,279 @@
+{
+ "data": {
+  "Page": {
+   "pageInfo": {
+    "hasNextPage": true
+   },
+   "media": [
+    {
+     "id": 168116,
+     "idMal": 60415,
+     "type": "ANIME",
+     "format": "ONA",
+     "status": "FINISHED",
+     "countryOfOrigin": "CN",
+     "isAdult": false,
+     "siteUrl": "https://anilist.co/anime/168116",
+     "updatedAt": 1797175879,
+     "season": "WINTER",
+     "seasonYear": 2025,
+     "title": {
+      "romaji": "Zuoshou Shanglan 2",
+      "english": "Left-Hand Layup! Season 2",
+      "native": "左手上篮 第二季"
+     },
+     "synonyms": [],
+     "description": "The second season of <i>Zuoshou Shanglan</i>.",
+     "startDate": {
+      "year": 2024,
+      "month": 12,
+      "day": 20
+     },
+     "endDate": {
+      "year": 2025,
+      "month": 1,
+      "day": 31
+     },
+     "episodes": 9,
+     "duration": 24,
+     "chapters": null,
+     "volumes": null,
+     "coverImage": {
+      "extraLarge": "https://s4.anilist.co/file/anilistcdn/media/anime/cover/large/bx168116-emRtSAxmFObq.png",
+      "large": "https://s4.anilist.co/file/anilistcdn/media/anime/cover/medium/bx168116-emRtSAxmFObq.png"
+     },
+     "averageScore": 69,
+     "popularity": 1572,
+     "genres": [
+      "Sports"
+     ],
+     "tags": [
+      {
+       "id": 192,
+       "name": "Basketball",
+       "rank": 73,
+       "isMediaSpoiler": false,
+       "isGeneralSpoiler": false
+      }
+     ],
+     "relations": {
+      "edges": [
+       {
+        "relationType": "PREQUEL",
+        "node": {
+         "id": 131485,
+         "idMal": 51288,
+         "type": "ANIME"
+        }
+       },
+       {
+        "relationType": "SEQUEL",
+        "node": {
+         "id": 206192,
+         "idMal": 62338,
+         "type": "ANIME"
+        }
+       }
+      ]
+     }
+    },
+    {
+     "id": 153344,
+     "idMal": 52614,
+     "type": "ANIME",
+     "format": "TV",
+     "status": "FINISHED",
+     "countryOfOrigin": "JP",
+     "isAdult": false,
+     "siteUrl": "https://anilist.co/anime/153344",
+     "updatedAt": 1797175857,
+     "season": "SPRING",
+     "seasonYear": 2023,
+     "title": {
+      "romaji": "MIX: MEISEI STORY 2ND SEASON - Nidome no Natsu, Sora no Mukou e",
+      "english": "MIX MEISEI STORY Season 2",
+      "native": "MIX MEISEI STORY 2ND SEASON ～二度目の夏、空の向こうへ～"
+     },
+     "synonyms": [
+      "Mix: Meisei Story Season 2",
+      "ミックス",
+      "Mix: Meisei Story - La seconda estate, al di là del cielo"
+     ],
+     "description": "Following the achievement in the year’s summer tournament, many students apply to join the Meisei High School baseball team. Kenji Nishiki, who had quit the team in a dispute with its manager while in the middle grade years, returns to the team as well, and the team carries on with newly joined members.\n<br><br>\nThe following spring, Otomi Tachibana, Ichiban Natsuno, Arisa Mita, and Ryo Akai enter the high school. Ichiban aspires to be a pitcher. Arisa is the younger sister of Hiroki Mita, and Ryo is the younger brother of Tomohito Akai. Tomohito reveals to Toma how he and Ryo are brothers by remarriage just like Toma and Soichiro are, that their relationship is discordant due to troubles in the past, and that Ryo, who had quit baseball feeling inferior to Tomohito, still loves the sport and has a talent for it. Tomohito asks Toma to persuade Ryo to join the team by using him as the “bad guy”, and Toma obliges. The baseball team begins its new season with new members including Ichiban and Ryo.\n<br><br>\nThe Eastern Tokyo block preliminaries begin for the summer national tournament, and the Meisei High School team advances steadily. Memories of past summers are recalled as the team confronts formidable opponents Kenjo, Seinan, and Eishin, striving to finally win the coveted slot in the national tournament. Along the way, various human relationships and emotions intersect, and a key character in <i>TOUCH </i> also joins the scene.\n<br><br>\n(Source: ytv)",
+     "startDate": {
+      "year": 2023,
+      "month": 4,
+      "day": 1
+     },
+     "endDate": {
+      "year": 2023,
+      "month": 9,
+      "day": 23
+     },
+     "episodes": 24,
+     "duration": 24,
+     "chapters": null,
+     "volumes": null,
+     "coverImage": {
+      "extraLarge": "https://s4.anilist.co/file/anilistcdn/media/anime/cover/large/bx153344-DswK92XzjKPL.png",
+      "large": "https://s4.anilist.co/file/anilistcdn/media/anime/cover/medium/bx153344-DswK92XzjKPL.png"
+     },
+     "averageScore": 70,
+     "popularity": 3167,
+     "genres": [
+      "Comedy",
+      "Drama",
+      "Romance",
+      "Slice of Life",
+      "Sports"
+     ],
+     "tags": [
+      {
+       "id": 56,
+       "name": "Shounen",
+       "rank": 79,
+       "isMediaSpoiler": false,
+       "isGeneralSpoiler": false
+      },
+      {
+       "id": 149,
+       "name": "Baseball",
+       "rank": 79,
+       "isMediaSpoiler": false,
+       "isGeneralSpoiler": false
+      },
+      {
+       "id": 144,
+       "name": "Meta",
+       "rank": 60,
+       "isMediaSpoiler": false,
+       "isGeneralSpoiler": false
+      },
+      {
+       "id": 46,
+       "name": "School",
+       "rank": 20,
+       "isMediaSpoiler": false,
+       "isGeneralSpoiler": false
+      },
+      {
+       "id": 82,
+       "name": "Male Protagonist",
+       "rank": 20,
+       "isMediaSpoiler": false,
+       "isGeneralSpoiler": false
+      },
+      {
+       "id": 85,
+       "name": "Tragedy",
+       "rank": 20,
+       "isMediaSpoiler": true,
+       "isGeneralSpoiler": true
+      },
+      {
+       "id": 98,
+       "name": "Female Protagonist",
+       "rank": 20,
+       "isMediaSpoiler": false,
+       "isGeneralSpoiler": false
+      },
+      {
+       "id": 240,
+       "name": "Amnesia",
+       "rank": 20,
+       "isMediaSpoiler": false,
+       "isGeneralSpoiler": false
+      },
+      {
+       "id": 1228,
+       "name": "Primarily Teen Cast",
+       "rank": 20,
+       "isMediaSpoiler": false,
+       "isGeneralSpoiler": false
+      }
+     ],
+     "relations": {
+      "edges": [
+       {
+        "relationType": "PREQUEL",
+        "node": {
+         "id": 103555,
+         "idMal": 38098,
+         "type": "ANIME"
+        }
+       },
+       {
+        "relationType": "SOURCE",
+        "node": {
+         "id": 67815,
+         "idMal": 37815,
+         "type": "MANGA"
+        }
+       }
+      ]
+     }
+    },
+    {
+     "id": 220983,
+     "idMal": null,
+     "type": "ANIME",
+     "format": "TV",
+     "status": "NOT_YET_RELEASED",
+     "countryOfOrigin": "JP",
+     "isAdult": false,
+     "siteUrl": "https://anilist.co/anime/220983",
+     "updatedAt": 1797175704,
+     "season": null,
+     "seasonYear": null,
+     "title": {
+      "romaji": "Exorcist no Kiyoshi-kun",
+      "english": null,
+      "native": "悪祓士のキヨシくん"
+     },
+     "synonyms": [
+      "Ultimate Exorcist Kiyoshi"
+     ],
+     "description": "The most powerful exorcist in history--Kiyoshi! In order to protect that which is precious to him, Kiyoshi has attained ultimate strength. But he has a secret he can't tell anyone... Become a sword that slays evil! Become a shield that protects the weak! It all comes together in this new dramatic exorcist battle comedy series!\n<br><br>\n(Source: MANGA Plus)",
+     "startDate": {
+      "year": null,
+      "month": null,
+      "day": null
+     },
+     "endDate": {
+      "year": null,
+      "month": null,
+      "day": null
+     },
+     "episodes": null,
+     "duration": null,
+     "chapters": null,
+     "volumes": null,
+     "coverImage": {
+      "extraLarge": "https://s4.anilist.co/file/anilistcdn/media/anime/cover/large/bx220983-WANymrTlsFAj.jpg",
+      "large": "https://s4.anilist.co/file/anilistcdn/media/anime/cover/medium/bx220983-WANymrTlsFAj.jpg"
+     },
+     "averageScore": null,
+     "popularity": 0,
+     "genres": [
+      "Action",
+      "Comedy",
+      "Supernatural"
+     ],
+     "tags": [],
+     "relations": {
+      "edges": [
+       {
+        "relationType": "SOURCE",
+        "node": {
+         "id": 178509,
+         "idMal": 171195,
+         "type": "MANGA"
+        }
+       }
+      ]
+     }
+    }
+   ]
+  }
+ }
+}

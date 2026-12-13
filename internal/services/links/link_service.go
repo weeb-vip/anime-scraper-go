@@ -22,6 +22,10 @@ func (s *LinkService) Resolve(ctx context.Context, link string) (*linkrepo.Resol
 	return s.Links.ResolveByLink(ctx, link)
 }
 
+func (s *LinkService) ResolveMalID(ctx context.Context, t linkrepo.RecordType, malID int) (*linkrepo.Resolved, error) {
+	return s.Links.ResolveByMalID(ctx, t, malID)
+}
+
 // AnimeURLs ports generateAnimeURLs: getAllNewAnime(days) or getAllAnime.
 func (s *LinkService) AnimeURLs(ctx context.Context, onlyNew bool, days int) ([]string, error) {
 	var (

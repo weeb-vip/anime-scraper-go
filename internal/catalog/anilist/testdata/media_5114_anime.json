@@ -1,0 +1,466 @@
+{
+ "data": {
+  "Media": {
+   "id": 5114,
+   "idMal": 5114,
+   "type": "ANIME",
+   "format": "TV",
+   "status": "FINISHED",
+   "countryOfOrigin": "JP",
+   "isAdult": false,
+   "siteUrl": "https://anilist.co/anime/5114",
+   "updatedAt": 1797174013,
+   "season": "SPRING",
+   "seasonYear": 2009,
+   "title": {
+    "romaji": "Hagane no Renkinjutsushi: FULLMETAL ALCHEMIST",
+    "english": "Fullmetal Alchemist: Brotherhood",
+    "native": "鋼の錬金術師 FULLMETAL ALCHEMIST"
+   },
+   "synonyms": [
+    "FMA",
+    "FMAB",
+    "Hagaren",
+    "الخيميائي الفولاذي",
+    "אלכימאי המתכת: אחוות אחים",
+    "Full Metal Alchemist: Brotherhood",
+    "钢之炼金术师 FULLMETAL ALCHEMIST",
+    "แขนกล คนแปรธาตุ: บราเธอร์ฮูด",
+    "Stalowy alchemik: Misja braci",
+    "Сталевий алхімік. Братерство",
+    "Стальной алхимик: Братство"
+   ],
+   "description": "\"In order for something to be obtained, something of equal value must be lost.\"\n<br><br>\nAlchemy is bound by this Law of Equivalent Exchange—something the young brothers Edward and Alphonse Elric only realize after attempting human transmutation: the one forbidden act of alchemy. They pay a terrible price for their transgression—Edward loses his left leg, Alphonse his physical body. It is only by the desperate sacrifice of Edward's right arm that he is able to affix Alphonse's soul to a suit of armor. Devastated and alone, it is the hope that they would both eventually return to their original bodies that gives Edward the inspiration to obtain metal limbs called \"automail\" and become a state alchemist, the Fullmetal Alchemist.\n<br><br>\nThree years of searching later, the brothers seek the Philosopher's Stone, a mythical relic that allows an alchemist to overcome the Law of Equivalent Exchange. Even with military allies Colonel Roy Mustang, Lieutenant Riza Hawkeye, and Lieutenant Colonel Maes Hughes on their side, the brothers find themselves caught up in a nationwide conspiracy that leads them not only to the true nature of the elusive Philosopher's Stone, but their country's murky history as well. In between finding a serial killer and racing against time, Edward and Alphonse must ask themselves if what they are doing will make them human again... or take away their humanity.\n<br><br>\n(Source: MAL Rewrite)",
+   "startDate": {
+    "year": 2009,
+    "month": 4,
+    "day": 5
+   },
+   "endDate": {
+    "year": 2010,
+    "month": 7,
+    "day": 4
+   },
+   "episodes": 64,
+   "duration": 25,
+   "chapters": null,
+   "volumes": null,
+   "coverImage": {
+    "extraLarge": "https://s4.anilist.co/file/anilistcdn/media/anime/cover/large/bx5114-nSWCgQlmOMtj.jpg",
+    "large": "https://s4.anilist.co/file/anilistcdn/media/anime/cover/medium/bx5114-nSWCgQlmOMtj.jpg"
+   },
+   "averageScore": 90,
+   "popularity": 751110,
+   "genres": [
+    "Action",
+    "Adventure",
+    "Drama",
+    "Fantasy"
+   ],
+   "tags": [
+    {
+     "id": 1291,
+     "name": "Alchemy",
+     "rank": 97,
+     "isMediaSpoiler": false,
+     "isGeneralSpoiler": false
+    },
+    {
+     "id": 456,
+     "name": "Conspiracy",
+     "rank": 94,
+     "isMediaSpoiler": true,
+     "isGeneralSpoiler": false
+    },
+    {
+     "id": 34,
+     "name": "Military",
+     "rank": 92,
+     "isMediaSpoiler": false,
+     "isGeneralSpoiler": false
+    },
+    {
+     "id": 111,
+     "name": "War",
+     "rank": 90,
+     "isMediaSpoiler": false,
+     "isGeneralSpoiler": false
+    },
+    {
+     "id": 85,
+     "name": "Tragedy",
+     "rank": 89,
+     "isMediaSpoiler": true,
+     "isGeneralSpoiler": true
+    },
+    {
+     "id": 56,
+     "name": "Shounen",
+     "rank": 88,
+     "isMediaSpoiler": false,
+     "isGeneralSpoiler": false
+    },
+    {
+     "id": 103,
+     "name": "Politics",
+     "rank": 84,
+     "isMediaSpoiler": false,
+     "isGeneralSpoiler": false
+    },
+    {
+     "id": 82,
+     "name": "Male Protagonist",
+     "rank": 83,
+     "isMediaSpoiler": false,
+     "isGeneralSpoiler": false
+    },
+    {
+     "id": 391,
+     "name": "Philosophy",
+     "rank": 81,
+     "isMediaSpoiler": false,
+     "isGeneralSpoiler": false
+    },
+    {
+     "id": 105,
+     "name": "Ensemble Cast",
+     "rank": 79,
+     "isMediaSpoiler": false,
+     "isGeneralSpoiler": false
+    },
+    {
+     "id": 102,
+     "name": "Coming of Age",
+     "rank": 78,
+     "isMediaSpoiler": false,
+     "isGeneralSpoiler": false
+    },
+    {
+     "id": 226,
+     "name": "Fugitive",
+     "rank": 74,
+     "isMediaSpoiler": true,
+     "isGeneralSpoiler": false
+    },
+    {
+     "id": 66,
+     "name": "Super Power",
+     "rank": 74,
+     "isMediaSpoiler": false,
+     "isGeneralSpoiler": false
+    },
+    {
+     "id": 95,
+     "name": "Steampunk",
+     "rank": 73,
+     "isMediaSpoiler": false,
+     "isGeneralSpoiler": false
+    },
+    {
+     "id": 1219,
+     "name": "Disability",
+     "rank": 72,
+     "isMediaSpoiler": false,
+     "isGeneralSpoiler": false
+    },
+    {
+     "id": 253,
+     "name": "Gods",
+     "rank": 72,
+     "isMediaSpoiler": true,
+     "isGeneralSpoiler": false
+    },
+    {
+     "id": 198,
+     "name": "Foreign",
+     "rank": 72,
+     "isMediaSpoiler": true,
+     "isGeneralSpoiler": false
+    },
+    {
+     "id": 1243,
+     "name": "Necromancy",
+     "rank": 70,
+     "isMediaSpoiler": false,
+     "isGeneralSpoiler": false
+    },
+    {
+     "id": 801,
+     "name": "Cyborg",
+     "rank": 70,
+     "isMediaSpoiler": false,
+     "isGeneralSpoiler": false
+    },
+    {
+     "id": 252,
+     "name": "Revenge",
+     "rank": 70,
+     "isMediaSpoiler": false,
+     "isGeneralSpoiler": false
+    },
+    {
+     "id": 1310,
+     "name": "Travel",
+     "rank": 69,
+     "isMediaSpoiler": false,
+     "isGeneralSpoiler": false
+    },
+    {
+     "id": 466,
+     "name": "Lost Civilization",
+     "rank": 67,
+     "isMediaSpoiler": true,
+     "isGeneralSpoiler": false
+    },
+    {
+     "id": 490,
+     "name": "Anachronism",
+     "rank": 66,
+     "isMediaSpoiler": false,
+     "isGeneralSpoiler": false
+    },
+    {
+     "id": 774,
+     "name": "Chimera",
+     "rank": 64,
+     "isMediaSpoiler": true,
+     "isGeneralSpoiler": false
+    },
+    {
+     "id": 536,
+     "name": "Dissociative Identities",
+     "rank": 63,
+     "isMediaSpoiler": true,
+     "isGeneralSpoiler": false
+    },
+    {
+     "id": 1091,
+     "name": "Religion",
+     "rank": 62,
+     "isMediaSpoiler": false,
+     "isGeneralSpoiler": false
+    },
+    {
+     "id": 88,
+     "name": "Primarily Male Cast",
+     "rank": 62,
+     "isMediaSpoiler": false,
+     "isGeneralSpoiler": false
+    },
+    {
+     "id": 1923,
+     "name": "Human Experimentation",
+     "rank": 60,
+     "isMediaSpoiler": true,
+     "isGeneralSpoiler": false
+    },
+    {
+     "id": 1382,
+     "name": "Orphan",
+     "rank": 60,
+     "isMediaSpoiler": false,
+     "isGeneralSpoiler": false
+    },
+    {
+     "id": 94,
+     "name": "Gore",
+     "rank": 60,
+     "isMediaSpoiler": true,
+     "isGeneralSpoiler": false
+    },
+    {
+     "id": 83,
+     "name": "Slapstick",
+     "rank": 60,
+     "isMediaSpoiler": false,
+     "isGeneralSpoiler": false
+    },
+    {
+     "id": 639,
+     "name": "Body Horror",
+     "rank": 57,
+     "isMediaSpoiler": false,
+     "isGeneralSpoiler": false
+    },
+    {
+     "id": 321,
+     "name": "Urban Fantasy",
+     "rank": 55,
+     "isMediaSpoiler": false,
+     "isGeneralSpoiler": false
+    },
+    {
+     "id": 779,
+     "name": "Kuudere",
+     "rank": 52,
+     "isMediaSpoiler": false,
+     "isGeneralSpoiler": false
+    },
+    {
+     "id": 772,
+     "name": "Shapeshifting",
+     "rank": 52,
+     "isMediaSpoiler": false,
+     "isGeneralSpoiler": false
+    },
+    {
+     "id": 157,
+     "name": "Guns",
+     "rank": 52,
+     "isMediaSpoiler": false,
+     "isGeneralSpoiler": false
+    },
+    {
+     "id": 15,
+     "name": "Demons",
+     "rank": 51,
+     "isMediaSpoiler": true,
+     "isGeneralSpoiler": false
+    },
+    {
+     "id": 324,
+     "name": "Chibi",
+     "rank": 50,
+     "isMediaSpoiler": false,
+     "isGeneralSpoiler": false
+    },
+    {
+     "id": 122,
+     "name": "Trains",
+     "rank": 50,
+     "isMediaSpoiler": false,
+     "isGeneralSpoiler": false
+    },
+    {
+     "id": 1052,
+     "name": "Adoption",
+     "rank": 49,
+     "isMediaSpoiler": false,
+     "isGeneralSpoiler": false
+    },
+    {
+     "id": 43,
+     "name": "Swordplay",
+     "rank": 49,
+     "isMediaSpoiler": false,
+     "isGeneralSpoiler": false
+    },
+    {
+     "id": 870,
+     "name": "Cannibalism",
+     "rank": 47,
+     "isMediaSpoiler": true,
+     "isGeneralSpoiler": false
+    },
+    {
+     "id": 1045,
+     "name": "Heterosexual",
+     "rank": 43,
+     "isMediaSpoiler": false,
+     "isGeneralSpoiler": false
+    },
+    {
+     "id": 1453,
+     "name": "Desert",
+     "rank": 42,
+     "isMediaSpoiler": false,
+     "isGeneralSpoiler": false
+    },
+    {
+     "id": 335,
+     "name": "Tanned Skin",
+     "rank": 40,
+     "isMediaSpoiler": false,
+     "isGeneralSpoiler": false
+    },
+    {
+     "id": 164,
+     "name": "Tsundere",
+     "rank": 31,
+     "isMediaSpoiler": false,
+     "isGeneralSpoiler": false
+    },
+    {
+     "id": 152,
+     "name": "Zombie",
+     "rank": 30,
+     "isMediaSpoiler": true,
+     "isGeneralSpoiler": false
+    },
+    {
+     "id": 1616,
+     "name": "Snowscape",
+     "rank": 28,
+     "isMediaSpoiler": false,
+     "isGeneralSpoiler": false
+    },
+    {
+     "id": 186,
+     "name": "Crossdressing",
+     "rank": 27,
+     "isMediaSpoiler": false,
+     "isGeneralSpoiler": false
+    },
+    {
+     "id": 326,
+     "name": "Cultivation",
+     "rank": 20,
+     "isMediaSpoiler": false,
+     "isGeneralSpoiler": false
+    }
+   ],
+   "relations": {
+    "edges": [
+     {
+      "relationType": "SOURCE",
+      "node": {
+       "id": 30025,
+       "idMal": 25,
+       "type": "MANGA"
+      }
+     },
+     {
+      "relationType": "SIDE_STORY",
+      "node": {
+       "id": 6421,
+       "idMal": 6421,
+       "type": "ANIME"
+      }
+     },
+     {
+      "relationType": "SIDE_STORY",
+      "node": {
+       "id": 9135,
+       "idMal": 9135,
+       "type": "ANIME"
+      }
+     },
+     {
+      "relationType": "ALTERNATIVE",
+      "node": {
+       "id": 121,
+       "idMal": 121,
+       "type": "ANIME"
+      }
+     },
+     {
+      "relationType": "SPIN_OFF",
+      "node": {
+       "id": 7902,
+       "idMal": 7902,
+       "type": "ANIME"
+      }
+     },
+     {
+      "relationType": "CHARACTER",
+      "node": {
+       "id": 195600,
+       "idMal": 62001,
+       "type": "ANIME"
+      }
+     }
+    ]
+   }
+  }
+ }
+}

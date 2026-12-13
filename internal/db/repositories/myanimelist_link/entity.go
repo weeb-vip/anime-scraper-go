@@ -71,6 +71,10 @@ type Repository interface {
 	// never been seen or does not resolve yet. Not an error.
 	ResolveByLink(ctx context.Context, link string) (*Resolved, error)
 	FindAllByType(ctx context.Context, t RecordType) ([]MyanimelistLink, error)
+	// ResolveByMalID is what the anime or manga link with that MAL id
+	// (https://myanimelist.net/<anime|manga>/<id>, with or without the title
+	// slug) resolves to, or nil.
+	ResolveByMalID(ctx context.Context, t RecordType, malID int) (*Resolved, error)
 	// FindNewAnime is anime links created in the last `days` days (min 1).
 	FindNewAnime(ctx context.Context, days int) ([]MyanimelistLink, error)
 	// AnimeLinksForYear is the MAL URL of every anime whose airing window

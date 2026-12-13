@@ -40,3 +40,11 @@ func (s *WorkService) LinkCharacter(ctx context.Context, workID, characterID, ch
 	})
 	return err
 }
+
+func (s *WorkService) Create(ctx context.Context, w *workrepo.Work) (*workrepo.Work, error) {
+	return s.Works.Insert(ctx, w)
+}
+
+func (s *WorkService) UpdateFields(ctx context.Context, id string, cols map[string]any) error {
+	return s.Works.UpdateColumns(ctx, id, cols)
+}

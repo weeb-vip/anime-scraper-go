@@ -181,6 +181,22 @@ func (s *AnimeService) AddSeason(ctx context.Context, animeID, season string, st
 	return err
 }
 
+func (s *AnimeService) FindByID(ctx context.Context, id string) (*animerepo.Anime, error) {
+	return s.Anime.FindByID(ctx, id)
+}
+
+func (s *AnimeService) FindByMalID(ctx context.Context, malID int) (*animerepo.Anime, error) {
+	return s.Anime.FindByMalID(ctx, malID)
+}
+
+func (s *AnimeService) Create(ctx context.Context, in *animerepo.Anime) (*animerepo.Anime, error) {
+	return s.Anime.Insert(ctx, in)
+}
+
+func (s *AnimeService) UpdateFields(ctx context.Context, id string, cols map[string]any) error {
+	return s.Anime.UpdateColumns(ctx, id, cols)
+}
+
 func (s *AnimeService) Duplicates(ctx context.Context) ([]animerepo.Anime, error) {
 	return s.Anime.Duplicates(ctx)
 }

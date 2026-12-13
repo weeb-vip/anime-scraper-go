@@ -53,6 +53,19 @@ func (r *MyanimelistLinkRepository) FindAllByType(ctx context.Context, t RecordT
 	return out, err
 }
 
+func (r *MyanimelistLinkRepository) ResolveByMalID(ctx context.Context, t RecordType, malID int) (*Resolved, error) {
+	base := fmt.Sprintf("https://myanimelist.net/%s/%d", t, malID)
+	var rows []MyanimelistLink
+	err := r.db.DB.WithContext(ctx).
+		Where("type = ? AND (link = ? OR link LIKE ?)", string(t), base, base+"/%").
+		Where("COALESCE(NULLIF(record_id, ''), anime_id, '') <> ''").
+		Order("id").Limit(1).Find(&rows).Error
+	if err != nil || len(rows) == 0 {
+		return nil, err
+	}
+	return &Resolved{Type: rows[0].Type, RecordID: rows[0].Target()}, nil
+}
+
 // FindNewAnime is getAllNewAnime: anime links whose created_at is between
 // now-days and now (days at least 1). created_at is a timestamp without time
 // zone; Node compared it with UTC ISO strings, so the bounds are UTC here.

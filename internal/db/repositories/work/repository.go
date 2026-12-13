@@ -87,3 +87,26 @@ func (r *WorkRepository) Upsert(ctx context.Context, in *Work) (*Work, error) {
 	}
 	return &out, nil
 }
+
+func (r *WorkRepository) Insert(ctx context.Context, in *Work) (*Work, error) {
+	clean := types.Columns(in, types.Defined, "created_at", "updated_at")
+	clean["id"] = uuid.NewString()
+	for _, col := range []string{"authors", "title_synonyms"} {
+		if _, ok := clean[col]; !ok {
+			clean[col] = types.JSONList{}
+		}
+	}
+	var out Work
+	if err := rowsql.Insert(ctx, r.db.DB, table, clean, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+func (r *WorkRepository) UpdateColumns(ctx context.Context, id string, cols map[string]any) error {
+	if len(cols) == 0 {
+		return nil
+	}
+	_, err := rowsql.Update(ctx, r.db.DB, table, cols, true, nil, "id = ?", id)
+	return err
+}
