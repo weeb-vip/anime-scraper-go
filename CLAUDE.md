@@ -15,7 +15,7 @@ Build and test with `GOWORK=off` (the parent `~/weeb-vip` has a `go.work`):
 ```bash
 GOWORK=off go build ./...
 GOWORK=off go test ./...
-GOWORK=off go test -tags integration ./internal/db/...   # needs Docker
+GOWORK=off go test -tags integration ./internal/db/... ./internal/scraper/   # needs Docker
 ```
 
 ## Commands (same as the Node CLI)
@@ -63,7 +63,8 @@ anime-scraper taxonomy retag                             # re-derive media_tag f
   AniList's idMal; never by title), merger (field precedence in
   `precedence.go` — the one place to change who wins a field), `Syncer`.
   `anilist/` is the AniList GraphQL client (rate limited, see client.go) and
-  mapping, with recorded responses in `testdata/`.
+  mapping, with recorded responses in `testdata/`. `scrape.go` is
+  `ScrapeMerge`: the MAL handlers' way into the same merger (see Rules).
 - `internal/progress/` — per-item events to NATS JetStream
   (`scrape.runs.<run>.items`). The JSON is a contract with scraper-api's
   `scrape_progress` — change both together.
@@ -93,6 +94,16 @@ anime-scraper taxonomy retag                             # re-derive media_tag f
   page read as an empty one loops the whole queue against MAL.
 - Page loads are capped at `FETCH_RPS` per host (default 1/s) across workers.
 - Keep log levels as they are: Warn vs Info/Debug changes an item's outcome.
+- MAL scrapes never write a merged column (anything `catalog.MergedColumns`
+  lists) directly: the anime/work services' `UpsertFromMyAnimeList` leaves
+  them out of the update and `Deps.Catalog` (`catalog.ScrapeMerge`) merges
+  MAL's exact page values by precedence, records provenance, the MAL
+  external_id and MAL's source_record. That includes `source_work_id`
+  (`mergeSourceWork`). New merged fields go in `fields.go`/`precedence.go`
+  and the MAL mapping in `sources/myanimelist/catalog.go`.
+- MAL scrapes match rows by id (external_id, the MAL link, mal_id) before
+  title; the title fallback only reaches rows with no mal_id, no external_id
+  and no link. Don't widen it: a wrong match merges two titles.
 - Queued `progress.Data` keys (`url`, `id`, `type`, `seasonYear`, `title`,
   `characterName`, `malCharacterId`, `givenName`, `familyName`, ...) are part of
   the retry contract with scraper-api.

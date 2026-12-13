@@ -55,6 +55,48 @@ func (m *Merger) now() time.Time {
 // would create). isNew says the row was just created from rec, so its values
 // are rec's source's rather than MAL's.
 func (m *Merger) Plan(ctx context.Context, kind taxonomy.MediaKind, mediaID string, rec *Record, isNew bool) (*Plan, error) {
+	vals, err := RecordValues(ctx, kind, rec, m.resolveWork)
+	if err != nil {
+		return nil, err
+	}
+	return m.PlanValues(ctx, kind, mediaID, Candidate{Source: rec.Ref.Source, Values: vals}, isNew)
+}
+
+// Candidate is one source's values for a title, already in the columns'
+// vocabulary.
+type Candidate struct {
+	Source string
+	Values Values
+	// Only limits the merge to these fields; empty means every field. A
+	// scraper setting one column (MAL's source work, found from the manga
+	// side) leaves the rest alone.
+	Only []Field
+}
+
+func (c Candidate) decides(f Field) bool {
+	if len(c.Only) == 0 {
+		return true
+	}
+	for _, o := range c.Only {
+		if o == f {
+			return true
+		}
+	}
+	return false
+}
+
+func (m *Merger) resolveWork(ctx context.Context, ref Ref) (string, error) {
+	e, err := m.Data.FindExternalID(ctx, string(taxonomy.MediaWork), ref.Source, ref.SourceID)
+	if err != nil || e == nil {
+		return "", err
+	}
+	return e.MediaID, nil
+}
+
+// PlanValues is Plan for values a caller has mapped itself: a scraper that
+// writes its own rows (MAL) competes through the same rules with exactly the
+// values it parsed, rather than through a Record round trip.
+func (m *Merger) PlanValues(ctx context.Context, kind taxonomy.MediaKind, mediaID string, cand Candidate, isNew bool) (*Plan, error) {
 	plan := &Plan{Kind: kind, MediaID: mediaID, Provenance: map[string]string{}}
 	current := Values{}
 	prov := map[string]struct {
@@ -63,14 +105,6 @@ func (m *Merger) Plan(ctx context.Context, kind taxonomy.MediaKind, mediaID stri
 	}{}
 	cands := map[string]Values{}
 	fetched := map[string]time.Time{}
-
-	resolveWork := func(ctx context.Context, ref Ref) (string, error) {
-		e, err := m.Data.FindExternalID(ctx, string(taxonomy.MediaWork), ref.Source, ref.SourceID)
-		if err != nil || e == nil {
-			return "", err
-		}
-		return e.MediaID, nil
-	}
 
 	if mediaID != "" {
 		var err error
@@ -92,8 +126,8 @@ func (m *Merger) Plan(ctx context.Context, kind taxonomy.MediaKind, mediaID stri
 			return nil, err
 		}
 		for _, sr := range stored {
-			if sr.Source == rec.Ref.Source {
-				continue // the record being merged replaces it
+			if sr.Source == cand.Source {
+				continue // the values being merged replace it
 			}
 			if _, seen := cands[sr.Source]; seen {
 				continue
@@ -103,7 +137,7 @@ func (m *Merger) Plan(ctx context.Context, kind taxonomy.MediaKind, mediaID stri
 				m.Log.Warn(ctx, "Unreadable %s record %s for %s %s: %s", sr.Source, sr.SourceID, kind, mediaID, err)
 				continue
 			}
-			vals, err := RecordValues(ctx, kind, &other, resolveWork)
+			vals, err := RecordValues(ctx, kind, &other, m.resolveWork)
 			if err != nil {
 				return nil, err
 			}
@@ -112,12 +146,8 @@ func (m *Merger) Plan(ctx context.Context, kind taxonomy.MediaKind, mediaID stri
 		}
 	}
 
-	vals, err := RecordValues(ctx, kind, rec, resolveWork)
-	if err != nil {
-		return nil, err
-	}
-	cands[rec.Ref.Source] = vals
-	fetched[rec.Ref.Source] = m.now()
+	cands[cand.Source] = cand.Values
+	fetched[cand.Source] = m.now()
 
 	stale := map[string]bool{}
 	for src, at := range fetched {
@@ -130,12 +160,12 @@ func (m *Merger) Plan(ctx context.Context, kind taxonomy.MediaKind, mediaID stri
 
 	rowDefault := taxonomy.SourceMyAnimeList
 	if isNew {
-		rowDefault = rec.Ref.Source
+		rowDefault = cand.Source
 	}
 
 	for _, f := range Fields {
 		col := Column(kind, f)
-		if col == "" {
+		if col == "" || !cand.decides(f) {
 			continue
 		}
 		p, hasProv := prov[col]
@@ -200,10 +230,16 @@ func (m *Merger) Plan(ctx context.Context, kind taxonomy.MediaKind, mediaID stri
 }
 
 // bestImage is the widest image any source has; the current one is kept on a
-// tie. The current image's width is its source's nominal width.
+// tie. The current image's width is its source's nominal width. When the
+// source that supplied the current image has a fresh one, the fresh one
+// stands in for it (MAL moving a title's picture to a new URL replaces the
+// old URL rather than tying with it).
 func bestImage(cands map[string]Values, rowSrc string, current any) (string, any) {
 	var bestSrc string
 	var best Image
+	if _, fresh := cands[rowSrc][FieldImage].(Image); fresh {
+		current = nil
+	}
 	if img, ok := current.(Image); ok {
 		if img.Width == 0 {
 			img.Width = nominalImageWidth[rowSrc]
@@ -236,6 +272,22 @@ func (m *Merger) Apply(ctx context.Context, plan *Plan, rec *Record) error {
 	if plan.MediaID == "" {
 		return fmt.Errorf("merge of %s has no title to write to", refString(rec.Ref))
 	}
+	if err := m.ApplyColumns(ctx, plan); err != nil {
+		return err
+	}
+	if m.Tagger != nil {
+		if err := m.Tagger.SetSourceTags(ctx, plan.Kind, plan.MediaID, rec.Ref.Source, rec.Tags); err != nil {
+			return fmt.Errorf("tags: %w", err)
+		}
+	}
+	return nil
+}
+
+// ApplyColumns writes a plan's columns and field_provenance, without tags.
+func (m *Merger) ApplyColumns(ctx context.Context, plan *Plan) error {
+	if plan.MediaID == "" {
+		return fmt.Errorf("merge into %s has no title to write to", plan.Kind)
+	}
 	cols := map[string]any{}
 	for _, c := range plan.Changes {
 		cols[c.Column] = columnValue(c.New)
@@ -251,11 +303,6 @@ func (m *Merger) Apply(ctx context.Context, plan *Plan, rec *Record) error {
 	for _, col := range keys {
 		if err := m.Data.SetProvenance(ctx, string(plan.Kind), plan.MediaID, col, plan.Provenance[col]); err != nil {
 			return err
-		}
-	}
-	if m.Tagger != nil {
-		if err := m.Tagger.SetSourceTags(ctx, plan.Kind, plan.MediaID, rec.Ref.Source, rec.Tags); err != nil {
-			return fmt.Errorf("tags: %w", err)
 		}
 	}
 	return nil

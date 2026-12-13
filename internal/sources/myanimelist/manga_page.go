@@ -91,7 +91,7 @@ func (s *mangaPageScraper) Handle(ctx context.Context, data progress.Data) error
 	sanitizedURL := StripQuery(url)
 	workType := parse.ToWorkType(parse.RowText(rows, "type"))
 
-	w, err := d.Works.Upsert(ctx, &workrepo.Work{
+	scraped := &workrepo.Work{
 		MalID:       parse.MalIDFromURL(sanitizedURL),
 		Type:        &workType,
 		TitleEn:     titleEn,
@@ -115,9 +115,24 @@ func (s *mangaPageScraper) Handle(ctx context.Context, data progress.Data) error
 		Ranking:       parse.MalInt(mangaString(rankContent)),
 		Members:       parse.MalInt(parse.RowText(rows, "members")),
 		Favorites:     parse.MalInt(parse.RowText(rows, "favorites")),
-	})
+	}
+	// Without a MAL id there is no catalog record to merge, so every column
+	// is written as before.
+	var merged []string
+	if scraped.MalID != nil {
+		merged = mergedColumns(d, taxonomy.MediaWork)
+	}
+	res, err := d.Works.UpsertFromMyAnimeList(ctx, scraped, sanitizedURL, merged)
 	if err != nil {
 		return err
+	}
+	w := res.Work
+	d.Log.Debug(ctx, "Work %s for %s: %s", w.ID, sanitizedURL, res.MatchedBy)
+	if len(merged) > 0 {
+		rec, vals := workCatalog(sanitizedURL, scraped)
+		if _, err := d.Catalog.Merge(ctx, w.ID, rec, vals, res.Created); err != nil {
+			return err
+		}
 	}
 
 	name := mangaString(titleEn)
@@ -230,7 +245,7 @@ func (s *mangaPageScraper) linkAdaptedAnimeErr(ctx context.Context, doc *goquery
 			continue
 		}
 
-		if err := d.Anime.SetSourceWork(ctx, resolved.RecordID, workID); err != nil {
+		if err := mergeSourceWork(ctx, d, resolved.RecordID, workID); err != nil {
 			return err
 		}
 		d.Log.Debug(ctx, "Linked anime %s to work %s", resolved.RecordID, workID)

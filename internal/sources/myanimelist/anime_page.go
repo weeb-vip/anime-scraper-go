@@ -56,16 +56,38 @@ func (s *animePageScraper) Handle(ctx context.Context, data progress.Data) error
 		name = "Unknown"
 	}
 
-	saved, err := d.Anime.UpsertWithMyAnimeListLink(ctx, toAnime(parsed), StripQuery(url), name)
+	malURL := StripQuery(url)
+	scraped := toAnime(parsed)
+	scraped.MalID = animeMalID(malURL)
+	// Without a MAL id there is no catalog record to merge, so every column
+	// is written as before.
+	var merged []string
+	if scraped.MalID != nil {
+		merged = mergedColumns(d, taxonomy.MediaAnime)
+	}
+	res, err := d.Anime.UpsertFromMyAnimeList(ctx, scraped, malURL, name, merged)
 	if err != nil {
 		return err
 	}
-	title := orUndefined(saved.TitleEn)
+	saved := res.Anime
+	if res.Conflict != "" {
+		d.Log.Warn(ctx, "MyAnimeList link conflict: %s", res.Conflict)
+	}
+	d.Log.Debug(ctx, "Anime %s for %s: %s", saved.ID, malURL, res.MatchedBy)
 
 	source := ""
 	if parsed.Source != nil {
 		source = *parsed.Source
 	}
+	if len(merged) > 0 {
+		adaptedFrom := parse.PickSourceAdaptation(parse.ReadAdaptations(page.Doc), source)
+		rec, vals := animeCatalog(malURL, scraped, adaptedFrom)
+		if _, err := d.Catalog.Merge(ctx, saved.ID, rec, vals, res.Created); err != nil {
+			return err
+		}
+	}
+	title := orUndefined(saved.TitleEn)
+
 	s.captureSourceWork(ctx, page.Doc, saved.ID, source)
 	recordTags(ctx, d, page.Doc, taxonomy.MediaAnime, saved.ID)
 
@@ -122,7 +144,7 @@ func (s *animePageScraper) linkSourceWork(ctx context.Context, doc *goquery.Docu
 		return err
 	}
 	if resolved != nil && resolved.RecordID != "" {
-		if err := s.d.Anime.SetSourceWork(ctx, animeID, resolved.RecordID); err != nil {
+		if err := mergeSourceWork(ctx, s.d, animeID, resolved.RecordID); err != nil {
 			return err
 		}
 		s.d.Log.Debug(ctx, "Linked anime %s to work %s", animeID, resolved.RecordID)

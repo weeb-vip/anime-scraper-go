@@ -12,6 +12,27 @@ import (
 	"github.com/weeb-vip/anime-scraper-go/internal/db/repositories/anime_staff"
 )
 
+// How UpsertFromMyAnimeList found its row.
+const (
+	MatchedByExternalID = "external_id"
+	MatchedByLink       = "myanimelist_link"
+	MatchedByMalID      = "mal_id"
+	MatchedByTitle      = "title"
+	MatchedByNone       = "created"
+)
+
+// MalUpsert is what UpsertFromMyAnimeList wrote.
+type MalUpsert struct {
+	Anime *animerepo.Anime
+	// Created: the row did not exist before (inserted, or a deleted row's id
+	// re-inserted because a link still named it).
+	Created   bool
+	MatchedBy string
+	// Conflict is set when the MAL link resolves to a different existing
+	// row than the one matched; the link is left alone.
+	Conflict string
+}
+
 // Integrity is the validate command's report.
 type Integrity struct {
 	Total    int64
@@ -26,6 +47,11 @@ type AnimeServiceImpl interface {
 	// is updated; otherwise the anime is upserted and the link created or
 	// pointed at it. malURL is required.
 	UpsertWithMyAnimeListLink(ctx context.Context, in *animerepo.Anime, malURL, name string) (*animerepo.Anime, error)
+	// UpsertFromMyAnimeList is the MAL scrape's write: it matches the row by
+	// id (external_id, the MAL link, mal_id) before it ever matches by title,
+	// leaves skipOnUpdate columns out of a write to an existing row, and says
+	// how the row was found. See the implementation for the order.
+	UpsertFromMyAnimeList(ctx context.Context, in *animerepo.Anime, malURL, name string, skipOnUpdate []string) (*MalUpsert, error)
 	// SetSourceWork points an anime at the work it adapts (one column).
 	SetSourceWork(ctx context.Context, animeID, workID string) error
 	// Source is what MAL says the anime adapts ("Manga", "Original"), or "".

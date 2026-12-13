@@ -47,7 +47,8 @@ func newCatalogData() catalogdata.CatalogDataServiceImpl {
 }
 
 func newWorkService() workservice.WorkServiceImpl {
-	return workservice.NewWorkService(work.NewWorkRepository(database), work_character_link.NewWorkCharacterLinkRepository(database))
+	return workservice.NewWorkService(work.NewWorkRepository(database), work_character_link.NewWorkCharacterLinkRepository(database),
+		linkrepo.NewMyanimelistLinkRepository(database), external_id.NewExternalIDRepository(database))
 }
 
 func TestExternalIDRepository(t *testing.T) {

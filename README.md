@@ -104,6 +104,33 @@ separated AniList ids) or `--updated-since` (`7d`, `12h`, or a date such as
 `2026-12-01`), plus `--kind anime|manga`, `--limit N`, `--dry-run` and
 `--per-minute` (default 25, at most 60).
 
+### MAL scrapes and the catalog
+
+A MAL anime or manga scrape is one source in the multi-source catalog, not
+the owner of the row:
+
+- **Matching by id.** The row is found by the MAL id first: the
+  `external_id` row for `myanimelist`, then the recorded MAL link (exact URL,
+  then any link for the same id), then `mal_id`. Only when none of those
+  exists does the old title match run, and then only against rows nothing
+  identifies (no `mal_id`, no `external_id`, no anime link): rows the Node
+  scraper wrote before it kept MAL ids. Works were never matched by title.
+- **Merged columns follow precedence.** The columns in
+  `internal/catalog/precedence.go` (titles, synopsis, dates, status,
+  episodes/duration, chapters/volumes, image, the anime's source work) are not
+  written straight from the page. MAL's values compete with every other
+  source's stored record through the same merger the AniList sync uses: a
+  locked column is never touched, a column whose list puts another source
+  first stays theirs unless that source's record is stale (90 days), and
+  `field_provenance` names MAL wherever it wins. Everything else (rank,
+  rating, genres, studios, broadcast, authors, characters, episodes lists...)
+  is written as before.
+- **MAL's record is kept** in `source_record` (`myanimelist`, the MAL id), so
+  MAL goes stale like any source and an AniList sync still knows MAL's values
+  for columns MAL does not own. The external_id row for the MAL id is
+  recorded on every scrape (`matched_by = source`; an existing row is never
+  repointed).
+
 `-s anidb` is accepted for compatibility but does nothing; the Node scraper's
 AniDB path never stored anything either.
 
@@ -174,7 +201,8 @@ version from the conventional-commit history and pushes the versioned and
 commit takes the PR title.
 
 A release bumps the image tag in a GitOps repository, where the scraper runs as
-Kubernetes CronJobs (for example a weekly `scrape new` + `scrape -n` pass, and
-a `year current` re-scrape). Each sync first runs `anime-scraper migrate up` as a
+Kubernetes CronJobs (for example a weekly `scrape new` + `scrape -n` pass, a
+`year current` re-scrape, and a weekly `sync anilist --updated-since 8d` for
+anime then manga). Each sync first runs `anime-scraper migrate up` as a
 Job with the same image, so a release's schema is in place before its first
 scrape.

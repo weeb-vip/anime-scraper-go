@@ -56,6 +56,7 @@ type apUpsert struct {
 	in     animerepo.Anime
 	malURL string
 	name   string
+	skip   []string
 }
 
 type apSeason struct {
@@ -71,13 +72,17 @@ type apAnime struct {
 	seasons    []apSeason
 	sourceWork map[string]string
 	seasonErr  error
+	// result is what UpsertFromMyAnimeList reports (Anime is filled in).
+	result anime.MalUpsert
 }
 
-func (a *apAnime) UpsertWithMyAnimeListLink(_ context.Context, in *animerepo.Anime, malURL, name string) (*animerepo.Anime, error) {
-	a.upserts = append(a.upserts, apUpsert{in: *in, malURL: malURL, name: name})
+func (a *apAnime) UpsertFromMyAnimeList(_ context.Context, in *animerepo.Anime, malURL, name string, skip []string) (*anime.MalUpsert, error) {
+	a.upserts = append(a.upserts, apUpsert{in: *in, malURL: malURL, name: name, skip: skip})
 	out := *in
 	out.ID = "anime-1"
-	return &out, nil
+	res := a.result
+	res.Anime = &out
+	return &res, nil
 }
 
 func (a *apAnime) SetSourceWork(_ context.Context, animeID, workID string) error {
@@ -195,8 +200,11 @@ func TestAnimePageScraper_SavesQueuesAndRecords(t *testing.T) {
 	if !reflect.DeepEqual([]string(a.Genres), []string{"Action", "Adventure", "Drama", "Fantasy"}) {
 		t.Errorf("genres = %q", a.Genres)
 	}
-	if a.MalID != nil {
-		t.Errorf("mal_id is the service's to set, got %d", *a.MalID)
+	if a.MalID == nil || *a.MalID != 5114 {
+		t.Errorf("mal_id = %v, want 5114 from the URL", a.MalID)
+	}
+	if up.skip != nil {
+		t.Errorf("without a catalog every column is written, skipped %q", up.skip)
 	}
 
 	// Source work not scraped yet: kept as an unresolved manga link.

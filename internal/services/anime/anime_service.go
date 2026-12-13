@@ -3,6 +3,7 @@ package anime
 import (
 	"context"
 	"errors"
+	"fmt"
 	"regexp"
 	"strconv"
 
@@ -13,6 +14,7 @@ import (
 	"github.com/weeb-vip/anime-scraper-go/internal/db/repositories/anime_episode"
 	"github.com/weeb-vip/anime-scraper-go/internal/db/repositories/anime_season"
 	"github.com/weeb-vip/anime-scraper-go/internal/db/repositories/anime_staff"
+	"github.com/weeb-vip/anime-scraper-go/internal/db/repositories/external_id"
 	linkrepo "github.com/weeb-vip/anime-scraper-go/internal/db/repositories/myanimelist_link"
 )
 
@@ -25,6 +27,9 @@ type AnimeService struct {
 	Seasons            anime_season.Repository
 	Links              linkrepo.Repository
 	CharacterAnimeLink anime_character_anime_link.Repository
+	// ExternalIDs is the catalog's external_id, read to match a MAL scrape
+	// by id. Nil skips that step.
+	ExternalIDs external_id.Repository
 }
 
 func NewAnimeService(
@@ -36,6 +41,7 @@ func NewAnimeService(
 	seasons anime_season.Repository,
 	links linkrepo.Repository,
 	characterAnimeLink anime_character_anime_link.Repository,
+	externalIDs external_id.Repository,
 ) AnimeServiceImpl {
 	return &AnimeService{
 		Anime:              animeRepo,
@@ -46,45 +52,182 @@ func NewAnimeService(
 		Seasons:            seasons,
 		Links:              links,
 		CharacterAnimeLink: characterAnimeLink,
+		ExternalIDs:        externalIDs,
 	}
 }
 
 var malAnimeID = regexp.MustCompile(`/anime/(\d+)`)
 
-// UpsertWithMyAnimeListLink ports upsertAnimeWithMyAnimeListLink.
+// UpsertWithMyAnimeListLink is UpsertFromMyAnimeList writing every column.
 func (s *AnimeService) UpsertWithMyAnimeListLink(ctx context.Context, in *animerepo.Anime, malURL, name string) (*animerepo.Anime, error) {
+	res, err := s.UpsertFromMyAnimeList(ctx, in, malURL, name, nil)
+	if err != nil {
+		return nil, err
+	}
+	return res.Anime, nil
+}
+
+// UpsertFromMyAnimeList ports upsertAnimeWithMyAnimeListLink, matching by id
+// before title. The row is, in order:
+//
+//  1. the one external_id holds for the MAL id (the catalog matched it);
+//  2. the one the MAL link resolves to: the URL as given, then any recorded
+//     link for the same MAL id (with or without the title slug);
+//  3. the oldest anime with that mal_id;
+//  4. the id a link still names for a row since deleted: re-inserted with
+//     that id, as the Node scraper did;
+//  5. only when nothing above exists, the Node scraper's title match,
+//     restricted to rows nothing identifies (no mal_id, no external_id, no
+//     link): rows written before MAL ids were kept;
+//  6. otherwise a new row.
+//
+// Steps 2 and 3 are the order the catalog matcher resolves a MAL id in
+// (catalog.ServiceMedia.FindByMalID), so a scrape and a sync agree on the row
+// when duplicates share a mal_id.
+//
+// skipOnUpdate columns are not written to a row that already exists (the
+// caller merges them by precedence); a new row gets every column. The MAL
+// link is pointed at the row unless it already resolves to another one.
+func (s *AnimeService) UpsertFromMyAnimeList(ctx context.Context, in *animerepo.Anime, malURL, name string, skipOnUpdate []string) (*MalUpsert, error) {
 	if malURL == "" {
 		return nil, errors.New("MyAnimeList URL is required for all anime entries")
 	}
 	data := *in
+	data.ID = ""
+	malID := 0
 	if m := malAnimeID.FindStringSubmatch(malURL); m != nil {
 		if id, err := strconv.Atoi(m[1]); err == nil {
+			malID = id
 			data.MalID = &id
 		}
 	}
 
-	existing, err := s.Links.FindByLink(ctx, malURL)
+	link, err := s.Links.FindByLink(ctx, malURL)
 	if err != nil {
 		return nil, err
 	}
-	if existing != nil && existing.AnimeID != nil && *existing.AnimeID != "" {
-		data.ID = *existing.AnimeID
-		return s.Anime.Upsert(ctx, &data)
+	m, err := s.matchMyAnimeList(ctx, malID, link, &data)
+	if err != nil {
+		return nil, err
 	}
 
-	saved, err := s.Anime.Upsert(ctx, &data)
+	var saved *animerepo.Anime
+	switch {
+	case m.id != "" && !m.created:
+		data.ID = m.id
+		saved, err = s.Anime.Upsert(ctx, &data, skipOnUpdate...)
+	case m.id != "":
+		data.ID = m.id // a deleted row's id, re-inserted
+		saved, err = s.Anime.Upsert(ctx, &data)
+	default:
+		saved, err = s.Anime.Insert(ctx, &data)
+	}
 	if err != nil {
 		return nil, err
 	}
-	if _, err := s.Links.Upsert(ctx, linkrepo.UpsertInput{
-		Name:    name,
-		Link:    malURL,
-		Type:    linkrepo.RecordAnime,
-		AnimeID: saved.ID,
-	}); err != nil {
-		return nil, err
+	res := &MalUpsert{Anime: saved, Created: m.created || m.id == "", MatchedBy: m.by}
+
+	linked := link.Target()
+	switch {
+	case linked == saved.ID:
+		// already resolves here
+	case linked != "" && m.linkAlive:
+		res.Conflict = fmt.Sprintf("%s resolves to anime %s, but anime %s was matched by %s; link left as it is",
+			malURL, linked, saved.ID, m.by)
+	default:
+		if _, err := s.Links.Upsert(ctx, linkrepo.UpsertInput{
+			Name:    name,
+			Link:    malURL,
+			Type:    linkrepo.RecordAnime,
+			AnimeID: saved.ID,
+		}); err != nil {
+			return nil, err
+		}
 	}
-	return saved, nil
+	return res, nil
+}
+
+type malMatch struct {
+	id, by  string
+	created bool
+	// linkAlive: the exact link resolves to a row that exists.
+	linkAlive bool
+}
+
+func (s *AnimeService) matchMyAnimeList(ctx context.Context, malID int, link *linkrepo.MyanimelistLink, data *animerepo.Anime) (malMatch, error) {
+	var m malMatch
+	target := link.Target()
+	if target != "" {
+		ok, err := s.exists(ctx, target)
+		if err != nil {
+			return m, err
+		}
+		m.linkAlive = ok
+	}
+
+	if malID != 0 && s.ExternalIDs != nil {
+		e, err := s.ExternalIDs.Find(ctx, "anime", "myanimelist", strconv.Itoa(malID))
+		if err != nil {
+			return m, err
+		}
+		if e != nil {
+			ok, err := s.exists(ctx, e.MediaID)
+			if err != nil {
+				return m, err
+			}
+			if ok {
+				m.id, m.by = e.MediaID, MatchedByExternalID
+				return m, nil
+			}
+		}
+	}
+	if m.linkAlive {
+		m.id, m.by = target, MatchedByLink
+		return m, nil
+	}
+	if malID != 0 {
+		r, err := s.Links.ResolveByMalID(ctx, linkrepo.RecordAnime, malID)
+		if err != nil {
+			return m, err
+		}
+		if r != nil && r.RecordID != "" {
+			ok, err := s.exists(ctx, r.RecordID)
+			if err != nil {
+				return m, err
+			}
+			if ok {
+				m.id, m.by = r.RecordID, MatchedByLink
+				return m, nil
+			}
+		}
+		a, err := s.Anime.FindByMalID(ctx, malID)
+		if err != nil {
+			return m, err
+		}
+		if a != nil {
+			m.id, m.by = a.ID, MatchedByMalID
+			return m, nil
+		}
+	}
+	if target != "" {
+		m.id, m.by, m.created = target, MatchedByLink, true
+		return m, nil
+	}
+	a, err := s.Anime.FindUnclaimedByTitle(ctx, data.TitleEn, data.TitleJp)
+	if err != nil {
+		return m, err
+	}
+	if a != nil {
+		m.id, m.by = a.ID, MatchedByTitle
+		return m, nil
+	}
+	m.by = MatchedByNone
+	return m, nil
+}
+
+func (s *AnimeService) exists(ctx context.Context, id string) (bool, error) {
+	a, err := s.Anime.FindByID(ctx, id)
+	return a != nil, err
 }
 
 func (s *AnimeService) SetSourceWork(ctx context.Context, animeID, workID string) error {

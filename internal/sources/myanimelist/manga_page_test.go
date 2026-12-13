@@ -91,6 +91,7 @@ func (l mangaFakeLog) at(level logger.Level) []string {
 type mangaFakeWorks struct {
 	work.WorkServiceImpl
 	upserted []*workrepo.Work
+	skipped  [][]string
 	linked   [][4]string
 	linkErr  error
 }
@@ -100,6 +101,15 @@ func (w *mangaFakeWorks) Upsert(_ context.Context, in *workrepo.Work) (*workrepo
 	out := *in
 	out.ID = "work-1"
 	return &out, nil
+}
+
+func (w *mangaFakeWorks) UpsertFromMyAnimeList(ctx context.Context, in *workrepo.Work, malURL string, skip []string) (*work.WorkUpsert, error) {
+	w.skipped = append(w.skipped, skip)
+	saved, err := w.Upsert(ctx, in)
+	if err != nil {
+		return nil, err
+	}
+	return &work.WorkUpsert{Work: saved, MatchedBy: work.MatchedByMalID}, nil
 }
 
 func (w *mangaFakeWorks) LinkCharacter(_ context.Context, workID, characterID, characterName, role string) error {
