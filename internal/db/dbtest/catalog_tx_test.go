@@ -51,7 +51,7 @@ func productionPipeline(withTx bool) (*catalog.Pipeline, catalog.Data) {
 	tags := taxonomysvc.NewTaxonomyService(taxonomysvc.NewStore(database))
 	p := catalog.NewPipeline(data, media, tags, logger.New(logger.LevelError, io.Discard))
 	if withTx {
-		p.Tx = catalog.TxOn(database)
+		p.Tx = catalogTx()
 	}
 	return p, data
 }
@@ -103,7 +103,7 @@ func mergeCommits(t *testing.T, withTx bool) txCounts {
 	sm := catalog.NewScrapeMerge(newCatalogData(), &catalog.ServiceMedia{Anime: newAnimeService(), Works: newWorkService(), Links: h.links},
 		logger.New(logger.LevelError, io.Discard))
 	if withTx {
-		sm.Tx = catalog.TxOn(database)
+		sm.Tx = catalogTx()
 	}
 	rec := &catalog.Record{Ref: catalog.Ref{Kind: taxonomy.MediaAnime, Source: taxonomy.SourceMyAnimeList, SourceID: "5114"}, URL: fmabMalURL}
 	plan, err := sm.Merge(ctx(), id, rec, catalog.Values{
@@ -175,6 +175,8 @@ func muCommits(t *testing.T, withTx bool) (matched, goneOnce, goneTwice txCounts
 	return matched, goneOnce, goneTwice
 }
 
+// A MangaUpdates series is one transaction; the checked_at touch follows
+// it on its own, so its failure can never undo the merge.
 func TestMangaUpdatesSyncIsOneCommitPerTitle(t *testing.T) {
 	bm, b1, b2 := muCommits(t, false)
 	am, a1, a2 := muCommits(t, true)
@@ -182,11 +184,15 @@ func TestMangaUpdatesSyncIsOneCommitPerTitle(t *testing.T) {
 		name   string
 		before txCounts
 		after  txCounts
-	}{{"matched series", bm, am}, {"gone once", b1, a1}, {"gone twice (retired)", b2, a2}} {
+		// commits after: the title's transaction, plus for a synced
+		// series its checked_at touch once that committed.
+		want int
+	}{{"matched series", bm, am, 2}, {"gone once", b1, a1, 1}, {"gone twice (retired)", b2, a2, 1}} {
 		t.Logf("mangaupdates %s: before %d commits (%d writing), after %d commits (%d writing)",
 			c.name, c.before.Commits(), c.before.WriteCommits(), c.after.Commits(), c.after.WriteCommits())
-		assert.Equal(t, 1, c.after.Commits(), "%s: %+v", c.name, c.after)
-		assert.Equal(t, 1, c.after.WriteCommits(), c.name)
+		assert.Equal(t, c.want, c.after.Commits(), "%s: %+v", c.name, c.after)
+		assert.Equal(t, c.want, c.after.WriteCommits(), c.name)
+		assert.Equal(t, 1, c.after.Committed, "%s: one transaction", c.name)
 	}
 	assert.Greater(t, bm.WriteCommits(), 1)
 	assert.Greater(t, b2.WriteCommits(), 1)
@@ -291,9 +297,12 @@ func TestMALMergeFailingMidwayLeavesNoPartialMerge(t *testing.T) {
 	h := newMALHarness(t, map[string]string{fmabMalURL: "anime-5114-fmab.html"})
 	refuseSourceRecords(t)
 
-	c := progress.WithScope(context.Background(), h.scope)
+	// Its own item (the retry is another).
+	failing := &progress.ItemScope{ID: "failing"}
+	c := progress.WithScope(context.Background(), failing)
 	err := myanimelist.NewAnimePageScraper(h.deps).Handle(c, progress.Data{"url": fmabMalURL})
 	require.ErrorContains(t, err, "source_record refused")
+	assert.Equal(t, []string{"Rolled back myanimelist:anime:5114: none of its writes were kept"}, failing.Warnings())
 	for _, table := range []string{"external_id", "field_provenance", "source_record"} {
 		assert.Zero(t, rawInt(t, `SELECT count(*) FROM `+table), table)
 	}

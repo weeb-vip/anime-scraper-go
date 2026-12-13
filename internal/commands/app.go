@@ -66,38 +66,15 @@ func newApp(ctx context.Context) (*app, error) {
 		return nil, err
 	}
 
-	linkRepo := linkrepo.NewMyanimelistLinkRepository(database)
-	externalIDs := external_id.NewExternalIDRepository(database)
-	links := links.NewLinkService(linkRepo)
-	animeService := anime.NewAnimeService(
-		animerepo.NewAnimeRepository(database),
-		anime_episode.NewAnimeEpisodeRepository(database),
-		anime_character.NewAnimeCharacterRepository(database),
-		anime_staff.NewAnimeStaffRepository(database),
-		anime_character_staff_link.NewAnimeCharacterStaffLinkRepository(database),
-		anime_season.NewAnimeSeasonRepository(database),
-		linkRepo,
-		anime_character_anime_link.NewAnimeCharacterAnimeLinkRepository(database),
-		externalIDs,
-		anime.TxOn(database),
-	)
-	workService := work.NewWorkService(
-		workrepo.NewWorkRepository(database),
-		work_character_link.NewWorkCharacterLinkRepository(database),
-		linkRepo,
-		externalIDs,
-	)
-	catalogData := catalogdata.NewCatalogDataService(
-		externalIDs,
-		source_record.NewSourceRecordRepository(database),
-		field_provenance.NewFieldProvenanceRepository(database),
-	)
+	svc := servicesOn(database)
+	animeService, workService, links, tags := svc.anime, svc.works, svc.links, svc.tags
+	catalogData := svc.catalogData
 
 	records := scrape_record.NewScrapeRecordService(cfg.AppConfig.ScrapeRecordFile)
-	tags := taxonomysvc.NewTaxonomyService(taxonomysvc.NewStore(database))
-	media := &catalog.ServiceMedia{Anime: animeService, Works: workService, Links: links}
-	// One transaction (one commit) per title's catalog write.
-	catalogTx := catalog.TxOn(database)
+	media := svc.catalogRepos().Media
+	// One transaction (one commit) per title's catalog write, over the same
+	// services built on the transaction.
+	catalogTx := catalog.TxOn(database, func(tx *db.DB) catalog.Repos { return servicesOn(tx).catalogRepos() })
 	pipeline := catalog.NewPipeline(catalogData, media, tags, log.Named("CatalogSync"))
 	pipeline.Tx = catalogTx
 	scrapeMerge := catalog.NewScrapeMerge(catalogData, media, log.Named("CatalogMerge"))
@@ -132,6 +109,58 @@ func newApp(ctx context.Context) (*app, error) {
 		taxonomy: tags,
 		catalog:  pipeline,
 	}, nil
+}
+
+// services are the data services over one database handle: the pool, or
+// a transaction's.
+type services struct {
+	anime       anime.AnimeServiceImpl
+	works       work.WorkServiceImpl
+	links       links.LinkServiceImpl
+	catalogData catalogdata.CatalogDataServiceImpl
+	tags        taxonomysvc.TaxonomyServiceImpl
+}
+
+func servicesOn(d *db.DB) services {
+	linkRepo := linkrepo.NewMyanimelistLinkRepository(d)
+	externalIDs := external_id.NewExternalIDRepository(d)
+	return services{
+		anime: anime.NewAnimeService(
+			animerepo.NewAnimeRepository(d),
+			anime_episode.NewAnimeEpisodeRepository(d),
+			anime_character.NewAnimeCharacterRepository(d),
+			anime_staff.NewAnimeStaffRepository(d),
+			anime_character_staff_link.NewAnimeCharacterStaffLinkRepository(d),
+			anime_season.NewAnimeSeasonRepository(d),
+			linkRepo,
+			anime_character_anime_link.NewAnimeCharacterAnimeLinkRepository(d),
+			externalIDs,
+			// On a transaction's handle this nests as a savepoint.
+			anime.TxOn(d),
+		),
+		works: work.NewWorkService(
+			workrepo.NewWorkRepository(d),
+			work_character_link.NewWorkCharacterLinkRepository(d),
+			linkRepo,
+			externalIDs,
+		),
+		links: links.NewLinkService(linkRepo),
+		catalogData: catalogdata.NewCatalogDataService(
+			externalIDs,
+			source_record.NewSourceRecordRepository(d),
+			field_provenance.NewFieldProvenanceRepository(d),
+		),
+		tags: taxonomysvc.NewTaxonomyService(taxonomysvc.NewStore(d)),
+	}
+}
+
+// catalogRepos are the catalog's view of s.
+func (s services) catalogRepos() catalog.Repos {
+	return catalog.Repos{
+		Data:   s.catalogData,
+		Media:  &catalog.ServiceMedia{Anime: s.anime, Works: s.works, Links: s.links},
+		Tagger: s.tags,
+	}
 }
 
 func (a *app) Close() {

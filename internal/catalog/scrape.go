@@ -2,6 +2,7 @@ package catalog
 
 import (
 	"context"
+	"fmt"
 	"sort"
 
 	"github.com/weeb-vip/anime-scraper-go/internal/db/repositories/external_id"
@@ -72,9 +73,9 @@ func (s *ScrapeMerge) MergedColumns(kind taxonomy.MediaKind) []string {
 // scraper matches by external_id first, so scraping again converges on it.
 func (s *ScrapeMerge) Merge(ctx context.Context, mediaID string, rec *Record, vals Values, isNew bool) (*Plan, error) {
 	var plan *Plan
-	err := inTx(ctx, s.Tx, s.repos(), func(r Repos) error {
+	err := inTitleTx(ctx, s.Tx, s.repos(), s.Log, refString(rec.Ref), func() context.Context { return ctx }, func(r Repos, buf *txLog) error {
 		var err error
-		plan, err = s.on(r).merge(ctx, mediaID, rec, vals, isNew)
+		plan, err = s.on(r, buf).merge(ctx, mediaID, rec, vals, isNew)
 		return err
 	})
 	if err != nil {
@@ -113,8 +114,9 @@ func (s *ScrapeMerge) merge(ctx context.Context, mediaID string, rec *Record, va
 // from another page (the manga page naming the anime adapted from it).
 func (s *ScrapeMerge) SetField(ctx context.Context, kind taxonomy.MediaKind, mediaID, source string, f Field, v any) (*Plan, error) {
 	var plan *Plan
-	err := inTx(ctx, s.Tx, s.repos(), func(r Repos) error {
-		m := s.Merger.on(r)
+	what := fmt.Sprintf("%s %s %s from %s", kind, mediaID, Column(kind, f), source)
+	err := inTitleTx(ctx, s.Tx, s.repos(), s.Log, what, func() context.Context { return ctx }, func(r Repos, buf *txLog) error {
+		m := s.Merger.on(r, buf)
 		var err error
 		if plan, err = m.PlanValues(ctx, kind, mediaID, Candidate{Source: source, Values: Values{f: v}, Only: []Field{f}}, false); err != nil {
 			return err
@@ -133,11 +135,12 @@ func (s *ScrapeMerge) repos() Repos {
 	return Repos{Data: s.Data, Media: s.Merger.Media}
 }
 
-// on is s with its data, merger and store on r.
-func (s *ScrapeMerge) on(r Repos) *ScrapeMerge {
+// on is s with its data, merger and store on r, logging through buf.
+func (s *ScrapeMerge) on(r Repos, buf *txLog) *ScrapeMerge {
 	c := *s
 	c.Data = r.Data
-	c.Merger = s.Merger.on(r)
+	c.Log = held(buf, s.Log)
+	c.Merger = s.Merger.on(r, buf)
 	c.Store = &Store{Data: r.Data}
 	return &c
 }

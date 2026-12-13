@@ -170,7 +170,7 @@ func TestMangaUpdatesSyncRotatesAndRetires(t *testing.T) {
 	var logs bytes.Buffer
 	log := logger.New(logger.LevelInfo, &logs)
 	pipeline := catalog.NewPipeline(data, &catalog.ServiceMedia{Anime: newAnimeService(), Works: works, Links: links.NewLinkService(linkrepo.NewMyanimelistLinkRepository(database))}, nil, log)
-	pipeline.Tx = catalog.TxOn(database)
+	pipeline.Tx = catalogTx()
 	link := func(title, muID string) string {
 		w, err := works.Create(ctx(), &work.Work{TitleEn: ptr(title)})
 		require.NoError(t, err)

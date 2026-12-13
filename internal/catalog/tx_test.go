@@ -8,20 +8,25 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"github.com/weeb-vip/anime-scraper-go/internal/db/repositories/external_id"
 	"github.com/weeb-vip/anime-scraper-go/internal/logger"
 	"github.com/weeb-vip/anime-scraper-go/internal/taxonomy"
 )
 
-// fakeTx hands fn the fakes as its Repos and counts transactions; commitErr
-// fails the commit after fn succeeded.
+// fakeTx hands fn the fakes as its Repos and counts transactions; beginErr
+// fails the BEGIN (fn never runs), commitErr the commit after fn succeeded.
 type fakeTx struct {
 	repos     Repos
 	begun     int
+	beginErr  error
 	commitErr error
 }
 
 func (f *fakeTx) run(ctx context.Context, fn func(Repos) error) error {
 	f.begun++
+	if f.beginErr != nil {
+		return f.beginErr
+	}
 	if err := fn(f.repos); err != nil {
 		return err
 	}
@@ -106,9 +111,9 @@ func TestScrapeMergeRunsInOneTransaction(t *testing.T) {
 	assert.NotContains(t, logs.String(), "Merged")
 }
 
-// A match-only source (MangaUpdates): a synced title and its touch are one
-// transaction; a "gone" answer's count and retirement are one; a title
-// whose sync failed is rolled back and touched on its own.
+// A match-only source (MangaUpdates): a synced title is one transaction
+// and its touch comes after it; a "gone" answer's count and retirement are
+// one; a title whose sync failed is rolled back and still touched.
 func TestMatchOnlySyncTransactions(t *testing.T) {
 	s, src, d := newListed(t, quietLog(), "1", "2", "3")
 	tx := &fakeTx{repos: Repos{Data: d, Media: s.Matcher.Media}}
@@ -118,7 +123,7 @@ func TestMatchOnlySyncTransactions(t *testing.T) {
 	sum, err := s.Run(context.Background(), opts)
 	require.NoError(t, err)
 	assert.Equal(t, 3, sum.Matched)
-	assert.Equal(t, 3, tx.begun, "one per title, touch included")
+	assert.Equal(t, 3, tx.begun, "one per title")
 	assert.Equal(t, []string{"1", "2", "3"}, d.touched)
 
 	// Gone twice in a row: each answer is one transaction (count, then
@@ -140,7 +145,94 @@ func TestMatchOnlySyncTransactions(t *testing.T) {
 	opts.IDs = []string{"1"}
 	sum, err = s.Run(context.Background(), opts)
 	require.NoError(t, err)
-	assert.Equal(t, 1, sum.Failed)
+	assert.Equal(t, Summary{Seen: 1, Failed: 1}, sum, "nothing counted for a title rolled back")
 	assert.Equal(t, 1, tx.begun)
-	assert.Equal(t, []string{"1", "1"}, d.touched, "in the rolled-back transaction, then on its own")
+	assert.Equal(t, []string{"1"}, d.touched)
+}
+
+// touchFails is catalog data whose checked_at writes fail.
+type touchFails struct{ *fakeData }
+
+func (touchFails) TouchExternalID(context.Context, string, string, string, bool) error {
+	return errors.New("checked_at refused")
+}
+
+// The touch comes after the title's transaction: its failure is a Warn and
+// never undoes the merge.
+func TestMatchOnlyTouchFailureKeepsTheMerge(t *testing.T) {
+	var logs bytes.Buffer
+	s, src, d := newListed(t, logger.New(logger.LevelInfo, &logs), "1")
+	data := touchFails{d}
+	s.Store = &Store{Data: data}
+	s.Matcher.Data, s.Merger.Data = data, data
+	s.Tx = (&fakeTx{repos: Repos{Data: data, Media: s.Matcher.Media}}).run
+	src.records["1"].Volumes = ptr(12)
+
+	sum, err := s.Run(context.Background(), SyncOptions{Query: DiscoverQuery{Kind: taxonomy.MediaWork}, IDs: []string{"1"}})
+	require.NoError(t, err)
+	assert.Equal(t, Summary{Seen: 1, Matched: 1, Changed: 1}, sum)
+	assert.Contains(t, logs.String(), "Synced mangaupdates:work:1")
+	assert.Contains(t, logs.String(), "WARN [ScraperCommandModule] Could not record the attempt at mangaupdates:work:1: checked_at refused")
+	assert.NotContains(t, logs.String(), "Could not sync")
+	assert.NotEmpty(t, d.records, "source_record kept")
+}
+
+// Lines written inside a title's transaction wait for it: on a commit they
+// are written; on a rollback only its Warns are, after one saying it was
+// rolled back, and its counts never reach the summary.
+func TestTitleLogsWaitForTheCommit(t *testing.T) {
+	newConflicted := func(logs *bytes.Buffer) (*Syncer, *fakeTx) {
+		d, m := newFakeData(), newFakeMedia()
+		m.rows["a1"], m.rows["b1"] = Values{}, Values{}
+		m.malIDs[5] = "b1"
+		_, err := d.LinkExternalID(context.Background(), &external_id.ExternalID{MediaKind: "anime", Source: "anilist", SourceID: "1", MediaID: "a1"})
+		require.NoError(t, err)
+		rec := animeRecord("1", "5")
+		rec.Synopsis = ptr("S")
+		p := NewPipeline(d, m, nil, logger.New(logger.LevelDebug, logs))
+		tx := &fakeTx{repos: Repos{Data: d, Media: m}}
+		p.Tx = tx.run
+		return p.Syncer(&fakeSource{records: map[string]*Record{"1": rec}}), tx
+	}
+	opts := SyncOptions{Query: DiscoverQuery{Kind: taxonomy.MediaAnime}, IDs: []string{"1"}}
+
+	var logs bytes.Buffer
+	s, tx := newConflicted(&logs)
+	tx.commitErr = errors.New("commit failed")
+	sum, err := s.Run(context.Background(), opts)
+	require.NoError(t, err)
+	assert.Equal(t, Summary{Seen: 1, Failed: 1}, sum, "not Matched/Changed: rolled back")
+	out := logs.String()
+	assert.NotContains(t, out, "Synced")
+	assert.NotContains(t, out, "DEBUG", "the rolled-back title's Debug lines are dropped")
+	rolled := bytes.Index(logs.Bytes(), []byte("WARN [ScraperCommandModule] Rolled back anilist:anime:1: none of its writes were kept"))
+	conflict := bytes.Index(logs.Bytes(), []byte("WARN [ScraperCommandModule] Crossref conflict"))
+	failed := bytes.Index(logs.Bytes(), []byte("Could not sync anilist:anime:1: commit failed"))
+	require.True(t, rolled >= 0 && conflict >= 0 && failed >= 0, out)
+	assert.Less(t, rolled, conflict)
+	assert.Less(t, conflict, failed)
+
+	logs.Reset()
+	s, _ = newConflicted(&logs)
+	sum, err = s.Run(context.Background(), opts)
+	require.NoError(t, err)
+	assert.Equal(t, Summary{Seen: 1, Matched: 1, Changed: 1}, sum)
+	out = logs.String()
+	assert.NotContains(t, out, "Rolled back")
+	assert.Less(t, bytes.Index(logs.Bytes(), []byte("Crossref conflict")), bytes.Index(logs.Bytes(), []byte("Synced anilist:anime:1")))
+}
+
+// A gone answer whose transaction itself fails (BEGIN or COMMIT) says so,
+// not that one of its statements did.
+func TestGoneTransactionFailureIsNamed(t *testing.T) {
+	var logs bytes.Buffer
+	s, src, d := newListed(t, logger.New(logger.LevelInfo, &logs), "1")
+	s.Tx = (&fakeTx{repos: Repos{Data: d, Media: s.Matcher.Media}, beginErr: errors.New("connection reset")}).run
+	src.fail["1"] = ErrGone
+
+	sum, err := s.Run(context.Background(), SyncOptions{Query: DiscoverQuery{Kind: taxonomy.MediaWork}, IDs: []string{"1"}})
+	require.NoError(t, err)
+	assert.Equal(t, 1, sum.Failed)
+	assert.Contains(t, logs.String(), "Could not record that mangaupdates:work:1 is gone at the source: its transaction failed, nothing was recorded: connection reset")
+	assert.Zero(t, d.ids[key("work", "mangaupdates", "1")].GoneCount)
 }
