@@ -177,9 +177,13 @@ func putDate(v catalog.Values, f catalog.Field, t *time.Time) {
 	}
 }
 
+// putImage trims the URL, as putStr does and for the same reason.
 func putImage(v catalog.Values, u *string) {
-	if u != nil && *u != "" {
-		v[catalog.FieldImage] = catalog.Image{URL: *u, Width: catalog.NominalImageWidth(taxonomy.SourceMyAnimeList)}
+	if u == nil {
+		return
+	}
+	if t := strings.TrimSpace(*u); t != "" {
+		v[catalog.FieldImage] = catalog.Image{URL: t, Width: catalog.NominalImageWidth(taxonomy.SourceMyAnimeList)}
 	}
 }
 

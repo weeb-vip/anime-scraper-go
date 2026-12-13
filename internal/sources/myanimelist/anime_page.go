@@ -79,6 +79,9 @@ func (s *animePageScraper) Handle(ctx context.Context, data progress.Data) error
 		rec, vals = animeCatalog(malURL, scraped, adaptedFrom)
 	}
 	var res *anime.MalUpsert
+	// duplicate is a matched row the scrape left for the external_id's
+	// title, already reported as a possible duplicate.
+	duplicate := ""
 	for attempt := 0; ; attempt++ {
 		if res, err = d.Anime.UpsertFromMyAnimeList(ctx, scraped, malURL, name, merged); err != nil {
 			return err
@@ -98,10 +101,11 @@ func (s *animePageScraper) Handle(ctx context.Context, data progress.Data) error
 			// the item for a clean retry rather than write to either.
 			return fmt.Errorf("MyAnimeList id for %s belongs to anime %s, but the scrape matched anime %s", malURL, plan.Foreign, res.Anime.ID)
 		}
-		// external_id names another live title (another worker got there
-		// between this scrape's match and its merge). Match again, which
-		// now finds that title by external_id, so every write below goes
-		// to it.
+		// external_id names another live title. The service matches by
+		// external_id first, so this is the race window: another worker
+		// recorded it between this scrape's match and its merge. Match
+		// again, which now finds that title by external_id, so every write
+		// below goes to it.
 		if res.Created {
 			// The row this scrape just inserted is a duplicate nothing else
 			// refers to yet.
@@ -110,12 +114,25 @@ func (s *animePageScraper) Handle(ctx context.Context, data progress.Data) error
 			}
 			d.Log.Info(ctx, "Anime %s for %s was created by another scrape first; dropped the duplicate %s", plan.Foreign, malURL, res.Anime.ID)
 		} else {
-			d.Log.Info(ctx, "Anime %s for %s is the MyAnimeList id's title (external_id); the scrape matched anime %s by %s and moves to %s; %s may be a duplicate",
-				plan.Foreign, malURL, res.Anime.ID, res.MatchedBy, plan.Foreign, res.Anime.ID)
+			// A matched row is kept, but the write above gave it this MAL
+			// id: take that back, or mal_id lookups keep finding it. The
+			// MAL link moves to the external_id's title on the next match.
+			released, err := d.Anime.ReleaseMalID(ctx, res.Anime.ID, *scraped.MalID)
+			if err != nil {
+				return err
+			}
+			cleared := ""
+			if released {
+				cleared = " (its mal_id cleared)"
+			}
+			d.Log.Info(ctx, "Anime %s for %s is the MyAnimeList id's title (external_id); the scrape matched anime %s by %s and moves to %s; %s may be a duplicate%s",
+				plan.Foreign, malURL, res.Anime.ID, res.MatchedBy, plan.Foreign, res.Anime.ID, cleared)
+			duplicate = res.Anime.ID
 		}
 	}
 	saved := res.Anime
-	if res.RepointedFrom != "" {
+	// The row the loop left is reported once, there.
+	if res.RepointedFrom != "" && res.RepointedFrom != duplicate {
 		// Resolved here, so not a warning: external_id (the catalog's match)
 		// wins and the link follows it. The other row is likely a duplicate.
 		// Logged for the final match only: a row dropped above is no

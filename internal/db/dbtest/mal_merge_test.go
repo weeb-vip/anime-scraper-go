@@ -853,7 +853,8 @@ func TestMALIDResolvesAlikeForScrapeAndSync(t *testing.T) {
 
 // The scrape matched B by its link while external_id names A (recorded by a
 // sync between the scrape's match and its merge): the scrape moves to A, so
-// A gets MAL's columns and provenance and the link, and B is left alone.
+// A gets MAL's columns, provenance, the link and the mal_id the first write
+// gave B, and B is kept but no longer claims the MAL id.
 func TestMALScrapeForeignMatchConvergesOnExternalIDTitle(t *testing.T) {
 	resetCatalog(t)
 	h := newMALHarness(t, map[string]string{fmabMalURL: "anime-5114-fmab.html"})
@@ -876,5 +877,48 @@ func TestMALScrapeForeignMatchConvergesOnExternalIDTitle(t *testing.T) {
 	r, err := h.links.Resolve(ctx(), fmabMalURL)
 	require.NoError(t, err)
 	assert.Equal(t, a.ID, r.RecordID)
-	assert.Contains(t, h.logs.String(), b.ID+" may be a duplicate")
+	assert.Equal(t, int64(5114), rawInt(t, `SELECT mal_id FROM anime WHERE id = ?`, a.ID))
+	assert.Nil(t, rawString(t, `SELECT mal_id::text FROM anime WHERE id = ?`, b.ID), "B keeps no MAL id")
+	found, err := h.anime.FindByMalID(ctx(), 5114)
+	require.NoError(t, err)
+	assert.Equal(t, a.ID, found.ID)
+	assert.Equal(t, 1, strings.Count(h.logs.String(), b.ID+" may be a duplicate"), "B reported once:\n%s", h.logs.String())
+}
+
+// The same on the manga page: work.mal_id is unique, so a mal_id left on B
+// would keep A from ever taking it.
+func TestMALMangaScrapeForeignMatchConvergesOnExternalIDTitle(t *testing.T) {
+	const hellsing = "https://myanimelist.net/manga/267/Hellsing"
+	resetCatalog(t)
+	h := newMALHarness(t, map[string]string{hellsing: "manga-267-hellsing.html"})
+	repo := work.NewWorkRepository(database)
+	b, err := repo.Insert(ctx(), &work.Work{TitleEn: ptr("Hellsing (link)")})
+	require.NoError(t, err)
+	a, err := repo.Insert(ctx(), &work.Work{TitleEn: ptr("Hellsing (sync)")})
+	require.NoError(t, err)
+	_, err = h.links.Record(ctx(), linkrepo.UpsertInput{Name: "Hellsing", Link: hellsing, Type: linkrepo.RecordManga, RecordID: b.ID})
+	require.NoError(t, err)
+	h.deps.Catalog = &racingCatalog{CatalogMerge: h.deps.Catalog, before: func() {
+		_, err := h.data.LinkExternalID(ctx(), &external_id.ExternalID{MediaKind: "work", Source: "myanimelist", SourceID: "267", MediaID: a.ID, MatchedBy: external_id.MatchedSource})
+		require.NoError(t, err)
+	}}
+	c := progress.WithScope(context.Background(), h.scope)
+	require.NoError(t, myanimelist.NewMangaPageScraper(h.deps).Handle(c, progress.Data{"url": hellsing}))
+	assert.Empty(t, h.scope.Warnings(), "item would be partial:\n%s", h.logs.String())
+
+	assert.Equal(t, int64(2), rawInt(t, `SELECT count(*) FROM work`), "a matched work is never deleted")
+	assert.Equal(t, int64(267), rawInt(t, `SELECT mal_id FROM work WHERE id = ?`, a.ID))
+	assert.Nil(t, rawString(t, `SELECT mal_id::text FROM work WHERE id = ?`, b.ID), "B keeps no MAL id")
+	assert.Equal(t, "myanimelist", provenance(t, h.data, "work", a.ID)["synopsis"])
+	assert.Empty(t, provenance(t, h.data, "work", b.ID))
+	r, err := h.links.Resolve(ctx(), hellsing)
+	require.NoError(t, err)
+	assert.Equal(t, a.ID, r.RecordID)
+	assert.Equal(t, 1, strings.Count(h.logs.String(), b.ID+" may be a duplicate"), "B reported once:\n%s", h.logs.String())
+
+	// ReleaseMalID clears only the MAL id it is given.
+	released, err := repo.ReleaseMalID(ctx(), a.ID, 268)
+	require.NoError(t, err)
+	assert.False(t, released)
+	assert.Equal(t, int64(267), rawInt(t, `SELECT mal_id FROM work WHERE id = ?`, a.ID))
 }

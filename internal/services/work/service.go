@@ -44,6 +44,9 @@ type WorkServiceImpl interface {
 	Create(ctx context.Context, w *workrepo.Work) (*workrepo.Work, error)
 	// UpdateFields sets exactly cols (column name to value) on the work.
 	UpdateFields(ctx context.Context, id string, cols map[string]any) error
+	// ReleaseMalID clears the work's mal_id if it is malID, saying whether
+	// it did, so the work external_id names can take it (unique index).
+	ReleaseMalID(ctx context.Context, id string, malID int) (bool, error)
 	// LinkCharacter records that a shared character appears in the work.
 	// An empty role is stored as "Unknown".
 	LinkCharacter(ctx context.Context, workID, characterID, characterName, role string) error

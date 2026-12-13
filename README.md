@@ -152,7 +152,9 @@ the owner of the row:
   matches again, now by `external_id`, and writes everything (merged
   columns, links, tags, characters, source work) to that title, logging the
   other row at Info as a likely duplicate. A row the scrape had just created
-  is deleted first; a matched row is kept. Anime and manga both do this. If
+  is deleted first; a matched row is kept, but gives up the `mal_id` the
+  first write put on it, so the `external_id` title takes it (and the MAL
+  link). Anime and manga both do this. If
   the second match still disagrees the item fails and is retried. Merged
   strings are trimmed, as MAL's stored record reads back, so a MAL-owned
   column does not flip between scrape and sync.

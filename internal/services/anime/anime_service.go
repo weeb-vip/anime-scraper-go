@@ -359,6 +359,10 @@ func (s *AnimeService) Create(ctx context.Context, in *animerepo.Anime) (*animer
 	return s.Anime.Insert(ctx, in)
 }
 
+func (s *AnimeService) ReleaseMalID(ctx context.Context, id string, malID int) (bool, error) {
+	return s.Anime.ReleaseMalID(ctx, id, malID)
+}
+
 func (s *AnimeService) UpdateFields(ctx context.Context, id string, cols map[string]any) error {
 	return s.Anime.UpdateColumns(ctx, id, cols)
 }

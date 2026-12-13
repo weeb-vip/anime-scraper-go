@@ -105,6 +105,13 @@ type mangaFakeWorks struct {
 	created bool
 	afterID string
 	deleted []string
+	// released is every ReleaseMalID call, "<id>/<malID>".
+	released []string
+}
+
+func (w *mangaFakeWorks) ReleaseMalID(_ context.Context, id string, malID int) (bool, error) {
+	w.released = append(w.released, fmt.Sprintf("%s/%d", id, malID))
+	return true, nil
 }
 
 func (w *mangaFakeWorks) Delete(_ context.Context, id string) error {

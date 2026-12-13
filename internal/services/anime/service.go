@@ -82,6 +82,9 @@ type AnimeServiceImpl interface {
 	Create(ctx context.Context, in *animerepo.Anime) (*animerepo.Anime, error)
 	// UpdateFields sets exactly cols (column name to value) on the anime.
 	UpdateFields(ctx context.Context, id string, cols map[string]any) error
+	// ReleaseMalID clears the anime's mal_id if it is malID, saying whether
+	// it did: a scrape that wrote it to the wrong row takes it back.
+	ReleaseMalID(ctx context.Context, id string, malID int) (bool, error)
 	// WithGenresAfter pages through anime that have stored genres, by id:
 	// up to limit rows after afterID ("" for the first page). Only ID,
 	// TitleEn, TitleJp and Genres are filled in.

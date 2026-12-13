@@ -171,6 +171,10 @@ func (s *WorkService) Create(ctx context.Context, w *workrepo.Work) (*workrepo.W
 	return s.Works.Insert(ctx, w)
 }
 
+func (s *WorkService) ReleaseMalID(ctx context.Context, id string, malID int) (bool, error) {
+	return s.Works.ReleaseMalID(ctx, id, malID)
+}
+
 func (s *WorkService) UpdateFields(ctx context.Context, id string, cols map[string]any) error {
 	return s.Works.UpdateColumns(ctx, id, cols)
 }

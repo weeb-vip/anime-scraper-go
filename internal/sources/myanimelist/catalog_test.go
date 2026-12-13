@@ -392,13 +392,20 @@ func TestAnimePageScraper_ForeignMatchMovesToTheExternalIDTitle(t *testing.T) {
 	cat := &fakeCatalog{foreignOnce: "anime-winner"}
 	h.deps.Catalog = cat
 	h.anime.result.MatchedBy = "myanimelist_link"
-	h.anime.after = &anime.MalUpsert{MatchedBy: "external_id"}
+	// Matching again moves the link off the row left behind.
+	h.anime.after = &anime.MalUpsert{MatchedBy: "external_id", RepointedFrom: "anime-1"}
 
 	if err := NewAnimePageScraper(h.deps).Handle(h.ctx, progress.Data{"url": fmabURL}); err != nil {
 		t.Fatal(err)
 	}
 	if len(h.anime.deleted) != 0 {
 		t.Errorf("deleted a row it did not create: %q", h.anime.deleted)
+	}
+	if !reflect.DeepEqual(h.anime.released, []string{"anime-1/5114"}) {
+		t.Errorf("released = %q, want the matched row's mal_id taken back", h.anime.released)
+	}
+	if n := strings.Count(h.log.String(), "anime-1 may be a duplicate"); n != 1 {
+		t.Errorf("reported the row left behind %d times:\n%s", n, h.log.String())
 	}
 	if len(cat.merges) != 2 || cat.merges[1].mediaID != "anime-winner" {
 		t.Errorf("merges %+v", cat.merges)
@@ -435,6 +442,12 @@ func TestMangaPageScraper_ForeignMatchMovesToTheExternalIDTitle(t *testing.T) {
 		h.deps.Catalog = cat
 		h.works.created = created
 		h.works.afterID = "work-winner"
+		if !created {
+			// The row left behind is what the link named and what held
+			// the mal_id: reported once, by the loop.
+			h.works.repointedFrom = "work-1"
+			h.works.heldBy = "work-1"
+		}
 
 		if err := NewMangaPageScraper(h.deps).Handle(context.Background(), progress.Data{"url": hellsingURL}); err != nil {
 			t.Fatal(err)
@@ -444,6 +457,14 @@ func TestMangaPageScraper_ForeignMatchMovesToTheExternalIDTitle(t *testing.T) {
 		}
 		if want := map[bool]int{false: 0, true: 1}[created]; len(h.works.deleted) != want {
 			t.Errorf("created=%v deleted %q", created, h.works.deleted)
+		}
+		if want := map[bool][]string{false: {"work-1/267"}, true: nil}[created]; !reflect.DeepEqual(h.works.released, want) {
+			t.Errorf("created=%v released %q, want %q", created, h.works.released, want)
+		}
+		if !created {
+			if n := strings.Count(strings.Join(h.log.at(logger.LevelInfo), "\n"), "work-1 may be a duplicate"); n != 1 {
+				t.Errorf("reported the work left behind %d times: %q", n, h.log.at(logger.LevelInfo))
+			}
 		}
 		var own []string
 		for _, in := range h.links.recorded {
@@ -476,24 +497,25 @@ func TestCatalogValuesMatchTheRecordReadBack(t *testing.T) {
 		TitleEn:  ptrTo("  Fullmetal Alchemist: Brotherhood \n"),
 		TitleJp:  ptrTo("\t鋼の錬金術師 "),
 		Synopsis: ptrTo("\n  A story.  \n"),
+		ImageURL: ptrTo(" https://cdn.myanimelist.net/images/anime/1223/96541.jpg\n"),
 	}
 	rec, vals := animeCatalog(fmabURL, a, nil)
 	back, err := catalog.RecordValues(context.Background(), taxonomy.MediaAnime, rec, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, f := range []catalog.Field{catalog.FieldTitleEn, catalog.FieldTitleNative, catalog.FieldSynopsis} {
+	for _, f := range []catalog.Field{catalog.FieldTitleEn, catalog.FieldTitleNative, catalog.FieldSynopsis, catalog.FieldImage} {
 		if vals[f] != back[f] {
 			t.Errorf("%s: scrape %q, record %q", f, vals[f], back[f])
 		}
 	}
-	w := &workrepo.Work{MalID: ptrTo(2), TitleEn: ptrTo(" Berserk "), Synopsis: ptrTo(" Guts. ")}
+	w := &workrepo.Work{MalID: ptrTo(2), TitleEn: ptrTo(" Berserk "), Synopsis: ptrTo(" Guts. "), ImageURL: ptrTo("\thttps://cdn.myanimelist.net/images/manga/1/157897.jpg ")}
 	wrec, wvals := workCatalog("https://myanimelist.net/manga/2/Berserk", w)
 	wback, err := catalog.RecordValues(context.Background(), taxonomy.MediaWork, wrec, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, f := range []catalog.Field{catalog.FieldTitleEn, catalog.FieldSynopsis} {
+	for _, f := range []catalog.Field{catalog.FieldTitleEn, catalog.FieldSynopsis, catalog.FieldImage} {
 		if wvals[f] != wback[f] {
 			t.Errorf("work %s: scrape %q, record %q", f, wvals[f], wback[f])
 		}

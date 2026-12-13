@@ -89,9 +89,9 @@ type UpsertInput struct {
 
 // Repository is myanimelist_link's data access.
 type Repository interface {
-	// UpsertByLink is Upsert matched on the link, then (anime and manga
-	// URLs) on the oldest link with the same MAL id under another slug form,
-	// which is moved to this URL. Never on name+type, so another title's
+	// UpsertByLink is Upsert matched on the link, then (anime, manga and
+	// staff /people/<id> URLs) on the oldest link of the same type with the
+	// same MAL id under another slug form, which is moved to this URL. Never on name+type, so another title's
 	// link with the same name (a remake) is never rewritten. previous is
 	// the row the updated link named before (its RowTarget; "" for a new
 	// link or one that named nothing).
@@ -101,9 +101,11 @@ type Repository interface {
 	// never been seen or does not resolve yet. Not an error.
 	ResolveByLink(ctx context.Context, link string) (*Resolved, error)
 	FindAllByType(ctx context.Context, t RecordType) ([]MyanimelistLink, error)
-	// TargetsByMalID is the distinct RowTargets of every anime or manga link
-	// with that MAL id (https://myanimelist.net/<anime|manga>/<id>, with or
-	// without the title slug), oldest link first. Callers take the first
+	// TargetsByMalID is the distinct RowTargets of every anime, manga or
+	// staff link with that MAL id
+	// (https://myanimelist.net/<anime|manga|people>/<id>, with or without
+	// the title slug or person's name), oldest link first; nil for other
+	// types. Callers take the first
 	// whose row exists: an earlier link can name a deleted row.
 	TargetsByMalID(ctx context.Context, t RecordType, malID int) ([]Resolved, error)
 	// FindNewAnime is anime links created in the last `days` days (min 1).
