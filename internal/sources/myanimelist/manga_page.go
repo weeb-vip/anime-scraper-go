@@ -158,7 +158,7 @@ func (s *mangaPageScraper) Handle(ctx context.Context, data progress.Data) error
 				if err := d.Works.Delete(ctx, res.Work.ID); err != nil {
 					return err
 				}
-			} else if _, err := d.Works.RestoreMalID(ctx, res.Work.ID, *scraped.MalID, res.PreviousMalID); err != nil {
+			} else if _, err := restoreWorkMalID(ctx, d, res, *scraped.MalID); err != nil {
 				return err
 			}
 			return fmt.Errorf("MyAnimeList id for %s belongs to work %s, but the scrape matched work %s", sanitizedURL, plan.Foreign, res.Work.ID)
@@ -177,7 +177,7 @@ func (s *mangaPageScraper) Handle(ctx context.Context, data progress.Data) error
 			// it this mal_id (unique): put back the one it had, so the
 			// external_id's work takes it on the next match instead of
 			// finding it held.
-			restored, err := d.Works.RestoreMalID(ctx, res.Work.ID, *scraped.MalID, res.PreviousMalID)
+			restored, err := restoreWorkMalID(ctx, d, res, *scraped.MalID)
 			if err != nil {
 				return err
 			}
@@ -358,4 +358,20 @@ func mangaString(s *string) string {
 		return ""
 	}
 	return *s
+}
+
+// restoreWorkMalID gives a matched work back the mal_id it had before the
+// scrape wrote malID to it. When another work holds that one by now
+// (work.mal_id is unique) the work is left with none, which the scraper
+// resolves itself: logged at Info naming the holder.
+func restoreWorkMalID(ctx context.Context, d *Deps, res *work.WorkUpsert, malID int) (bool, error) {
+	restored, heldBy, err := d.Works.RestoreMalID(ctx, res.Work.ID, malID, res.PreviousMalID)
+	if err != nil {
+		return false, err
+	}
+	if heldBy != "" {
+		d.Log.Info(ctx, "Work %s's previous mal_id %d is held by work %s now; work %s is left without a mal_id",
+			res.Work.ID, *res.PreviousMalID, heldBy, res.Work.ID)
+	}
+	return restored, nil
 }

@@ -113,11 +113,13 @@ type mangaFakeWorks struct {
 	previous *int
 	// restored is every RestoreMalID call, "<id>/<malID>/<prev or nil>".
 	restored []string
+	// restoreHeldBy is the work RestoreMalID says holds prev by now.
+	restoreHeldBy string
 }
 
-func (w *mangaFakeWorks) RestoreMalID(_ context.Context, id string, malID int, prev *int) (bool, error) {
+func (w *mangaFakeWorks) RestoreMalID(_ context.Context, id string, malID int, prev *int) (bool, string, error) {
 	w.restored = append(w.restored, fmt.Sprintf("%s/%d/%s", id, malID, intOrNil(prev)))
-	return true, nil
+	return w.restoreHeldBy == "", w.restoreHeldBy, nil
 }
 
 func (w *mangaFakeWorks) Delete(_ context.Context, id string) error {

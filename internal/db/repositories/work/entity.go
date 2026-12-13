@@ -69,8 +69,10 @@ type Repository interface {
 	Insert(ctx context.Context, in *Work) (*Work, error)
 	// UpdateColumns sets exactly cols on the row (and moves updated_at).
 	UpdateColumns(ctx context.Context, id string, cols map[string]any) error
-	// RestoreMalID sets the row's mal_id back to prev (nil: NULL), only
+	// RestoreMalID sets the work's mal_id back to prev (nil: NULL), only
 	// while it is malID, saying whether it changed anything. prev equal to
-	// malID changes nothing.
-	RestoreMalID(ctx context.Context, id string, malID int, prev *int) (bool, error)
+	// malID changes nothing. mal_id is unique: when another work holds
+	// prev (found first, or a unique violation in a race) the work gets
+	// NULL instead and heldBy names that work.
+	RestoreMalID(ctx context.Context, id string, malID int, prev *int) (restored bool, heldBy string, err error)
 }

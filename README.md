@@ -159,9 +159,13 @@ the owner of the row:
   `work.mal_id` above), and the MAL link moves on. Only the identity is returned: the other
   non-merged columns that one write put on it (ranking, members, ...) stay
   until its own page is scraped. Anime and manga both do this. If the
-  second match still disagrees, that write is undone too (a created row is
-  deleted and its links detached, kept as unresolved URLs; a matched row
-  gets its `mal_id` back) and the item fails and is retried. Merged
+  second match still disagrees, that write is undone too and the item
+  fails and is retried: a created row is deleted (links naming it are
+  detached, each column only where it names that row, and kept as
+  unresolved URLs; a row revived under a deleted id a link still names is
+  deleted and its links left alone), and a matched row gets its `mal_id`
+  back. A `work.mal_id` another work has taken meanwhile is never
+  restored: the work is left with none and the holder is logged at Info. Merged
   strings are trimmed, as MAL's stored record reads back, so a MAL-owned
   column does not flip between scrape and sync.
 

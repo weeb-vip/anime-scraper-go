@@ -114,12 +114,9 @@ func (s *AnimeService) UpsertFromMyAnimeList(ctx context.Context, in *animerepo.
 	var previousMalID *int
 	switch {
 	case m.id != "" && !m.created:
-		var before *animerepo.Anime
-		if before, err = s.Anime.FindByID(ctx, m.id); err != nil {
-			return nil, err
-		}
-		if before != nil {
-			previousMalID = before.MalID
+		// The row as matching loaded it, before this write.
+		if m.row != nil {
+			previousMalID = m.row.MalID
 		}
 		data.ID = m.id
 		saved, err = s.Anime.Upsert(ctx, &data, skipOnUpdate...)
@@ -132,7 +129,7 @@ func (s *AnimeService) UpsertFromMyAnimeList(ctx context.Context, in *animerepo.
 	if err != nil {
 		return nil, err
 	}
-	res := &MalUpsert{Anime: saved, Created: m.created || m.id == "", MatchedBy: m.by, PreviousMalID: previousMalID}
+	res := &MalUpsert{Anime: saved, Created: m.created || m.id == "", Revived: m.created, MatchedBy: m.by, PreviousMalID: previousMalID}
 
 	if m.linkRecordID == saved.ID && (m.linkAnimeID == "" || m.linkAnimeID == saved.ID) {
 		// Already resolves here, record_id and anime_id both. A legacy
@@ -173,20 +170,48 @@ type malMatch struct {
 	linkAlive  bool
 	// linkRecordID and linkAnimeID are the exact link's ids as stored.
 	linkRecordID, linkAnimeID string
+	// row is the matched row as loaded while matching (nil when created).
+	row *animerepo.Anime
 }
 
 func (s *AnimeService) matchMyAnimeList(ctx context.Context, malID int, malURL string, data *animerepo.Anime) (malMatch, error) {
-	var m malMatch
+	m, err := s.matchRow(ctx, malID, malURL, data)
+	if err == nil && m.id != "" && !m.created && m.row == nil {
+		m.row = m.seen[m.id]
+	}
+	return m.malMatch, err
+}
+
+// loadedMatch is a malMatch with every row loaded on the way, by id.
+type loadedMatch struct {
+	malMatch
+	seen map[string]*animerepo.Anime
+}
+
+func (s *AnimeService) matchRow(ctx context.Context, malID int, malURL string, data *animerepo.Anime) (loadedMatch, error) {
+	lm := loadedMatch{seen: map[string]*animerepo.Anime{}}
+	m := &lm.malMatch
+	// exists, keeping what it loaded.
+	exists := func(ctx context.Context, id string) (bool, error) {
+		if !linkrepo.IsRowID(id) {
+			return false, nil
+		}
+		a, err := s.Anime.FindByID(ctx, id)
+		if a != nil {
+			lm.seen[id] = a
+		}
+		return a != nil, err
+	}
 
 	if malID != 0 && s.ExternalIDs != nil {
 		e, err := s.ExternalIDs.Find(ctx, "anime", "myanimelist", strconv.Itoa(malID))
 		if err != nil {
-			return m, err
+			return lm, err
 		}
 		if e != nil {
-			ok, err := s.exists(ctx, e.MediaID)
+			ok, err := exists(ctx, e.MediaID)
 			if err != nil {
-				return m, err
+				return lm, err
 			}
 			if ok {
 				m.id, m.by = e.MediaID, MatchedByExternalID
@@ -196,7 +221,7 @@ func (s *AnimeService) matchMyAnimeList(ctx context.Context, malID int, malURL s
 
 	link, err := s.Links.FindByLink(ctx, malURL)
 	if err != nil {
-		return m, err
+		return lm, err
 	}
 	m.linkTarget = link.RowTarget()
 	if link != nil && link.RecordID != nil {
@@ -206,49 +231,49 @@ func (s *AnimeService) matchMyAnimeList(ctx context.Context, malID int, malURL s
 		m.linkAnimeID = *link.AnimeID
 	}
 	if m.linkTarget != "" {
-		if m.linkAlive, err = s.exists(ctx, m.linkTarget); err != nil {
-			return m, err
+		if m.linkAlive, err = exists(ctx, m.linkTarget); err != nil {
+			return lm, err
 		}
 	}
 	if m.id != "" {
-		return m, nil
+		return lm, nil
 	}
 	if m.linkAlive {
 		m.id, m.by = m.linkTarget, MatchedByLink
-		return m, nil
+		return lm, nil
 	}
 	if malID != 0 {
-		id, err := linkrepo.FirstLive(ctx, s.Links, linkrepo.RecordAnime, malID, s.exists)
+		id, err := linkrepo.FirstLive(ctx, s.Links, linkrepo.RecordAnime, malID, exists)
 		if err != nil {
-			return m, err
+			return lm, err
 		}
 		if id != "" {
 			m.id, m.by = id, MatchedByLink
-			return m, nil
+			return lm, nil
 		}
 		a, err := s.Anime.FindByMalID(ctx, malID)
 		if err != nil {
-			return m, err
+			return lm, err
 		}
 		if a != nil {
-			m.id, m.by = a.ID, MatchedByMalID
-			return m, nil
+			m.id, m.by, m.row = a.ID, MatchedByMalID, a
+			return lm, nil
 		}
 	}
 	if m.linkTarget != "" {
 		m.id, m.by, m.created = m.linkTarget, MatchedByLink, true
-		return m, nil
+		return lm, nil
 	}
 	a, err := s.Anime.FindUnclaimedByTitle(ctx, data.TitleEn, data.TitleJp)
 	if err != nil {
-		return m, err
+		return lm, err
 	}
 	if a != nil {
-		m.id, m.by = a.ID, MatchedByTitle
-		return m, nil
+		m.id, m.by, m.row = a.ID, MatchedByTitle, a
+		return lm, nil
 	}
 	m.by = MatchedByNone
-	return m, nil
+	return lm, nil
 }
 
 // exists says id names an anime; an id that is not a uuid names none.

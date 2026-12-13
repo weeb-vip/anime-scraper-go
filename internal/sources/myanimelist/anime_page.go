@@ -101,7 +101,13 @@ func (s *animePageScraper) Handle(ctx context.Context, data progress.Data) error
 			// this write's identity (a created row goes, a matched one gets
 			// its mal_id back) and leave the item for a clean retry, so
 			// retries never pile up rows.
-			if res.Created {
+			// A revived row (a deleted row's id a link still names) is
+			// deleted alone: the links naming it predate this scrape.
+			if res.Revived {
+				if err := d.Anime.Delete(ctx, res.Anime.ID); err != nil {
+					return err
+				}
+			} else if res.Created {
 				if err := d.Anime.DeleteCreated(ctx, res.Anime.ID); err != nil {
 					return err
 				}

@@ -97,9 +97,10 @@ type Repository interface {
 	// link or one that named nothing).
 	UpsertByLink(ctx context.Context, in UpsertInput) (saved *MyanimelistLink, previous string, err error)
 	FindByLink(ctx context.Context, link string) (*MyanimelistLink, error)
-	// Detach clears record_id and anime_id on every link naming id, so
-	// they are unresolved links again (the URLs are kept). It returns how
-	// many it changed.
+	// Detach clears record_id where it is id, and anime_id where it is id,
+	// each on its own (the other column is left as it is), so a link
+	// naming only id is an unresolved link again (the URL is kept). It
+	// returns how many columns it cleared.
 	Detach(ctx context.Context, id string) (int64, error)
 	// ResolveByLink returns what a MAL URL resolves to, or nil when it has
 	// never been seen or does not resolve yet. Not an error.

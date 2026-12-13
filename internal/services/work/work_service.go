@@ -37,7 +37,7 @@ func NewWorkService(works workrepo.Repository, characterLinks work_character_lin
 func (s *WorkService) UpsertFromMyAnimeList(ctx context.Context, w *workrepo.Work, malURL string, skipOnUpdate []string) (*WorkUpsert, error) {
 	data := *w
 	data.ID = ""
-	id, by, err := s.matchMyAnimeList(ctx, data.MalID, malURL)
+	id, by, row, err := s.matchMyAnimeList(ctx, data.MalID, malURL)
 	if err != nil {
 		return nil, err
 	}
@@ -51,12 +51,9 @@ func (s *WorkService) UpsertFromMyAnimeList(ctx context.Context, w *workrepo.Wor
 		return &WorkUpsert{Work: saved, Created: true, MatchedBy: MatchedByNone}, nil
 	}
 	res := &WorkUpsert{MatchedBy: by}
-	before, err := s.Works.FindByID(ctx, id)
-	if err != nil {
-		return nil, err
-	}
-	if before != nil {
-		res.PreviousMalID = before.MalID
+	if row != nil {
+		// The work as matching loaded it, before this write.
+		res.PreviousMalID = row.MalID
 	}
 	if data.MalID != nil && *data.MalID != 0 && by != MatchedByMalID {
 		holder, err := s.Works.FindByMalID(ctx, *data.MalID)
@@ -94,23 +91,35 @@ func (s *WorkService) RecordLink(ctx context.Context, name, malURL, workID strin
 	return previous, nil
 }
 
-func (s *WorkService) matchMyAnimeList(ctx context.Context, malID *int, malURL string) (string, string, error) {
+// matchMyAnimeList returns the matched work's id, how it matched, and the
+// work as loaded while matching.
+func (s *WorkService) matchMyAnimeList(ctx context.Context, malID *int, malURL string) (string, string, *workrepo.Work, error) {
+	seen := map[string]*workrepo.Work{}
 	live := func(id string) (bool, error) {
 		if !linkrepo.IsRowID(id) {
 			return false, nil
 		}
 		w, err := s.Works.FindByID(ctx, id)
+		if w != nil {
+			seen[id] = w
+		}
 		return w != nil, err
+	}
+	found := func(id, by string, err error) (string, string, *workrepo.Work, error) {
+		if err != nil || id == "" {
+			return "", "", nil, err
+		}
+		return id, by, seen[id], nil
 	}
 	hasMalID := malID != nil && *malID != 0
 	if hasMalID && s.ExternalIDs != nil {
 		e, err := s.ExternalIDs.Find(ctx, "work", "myanimelist", strconv.Itoa(*malID))
 		if err != nil {
-			return "", "", err
+			return "", "", nil, err
 		}
 		if e != nil {
 			if ok, err := live(e.MediaID); err != nil || ok {
-				return e.MediaID, MatchedByExternalID, err
+				return found(e.MediaID, MatchedByExternalID, err)
 			}
 		}
 	}
@@ -118,11 +127,11 @@ func (s *WorkService) matchMyAnimeList(ctx context.Context, malID *int, malURL s
 		if malURL != "" {
 			l, err := s.Links.FindByLink(ctx, malURL)
 			if err != nil {
-				return "", "", err
+				return "", "", nil, err
 			}
 			if l != nil && l.Type == linkrepo.RecordManga {
 				if ok, err := live(l.RowTarget()); err != nil || ok {
-					return l.RowTarget(), MatchedByLink, err
+					return found(l.RowTarget(), MatchedByLink, err)
 				}
 			}
 		}
@@ -131,18 +140,18 @@ func (s *WorkService) matchMyAnimeList(ctx context.Context, malID *int, malURL s
 				return live(id)
 			})
 			if err != nil || id != "" {
-				return id, MatchedByLink, err
+				return found(id, MatchedByLink, err)
 			}
 		}
 	}
 	if hasMalID {
-		found, err := s.Works.FindByMalID(ctx, *malID)
-		if err != nil || found == nil {
-			return "", "", err
+		w, err := s.Works.FindByMalID(ctx, *malID)
+		if err != nil || w == nil {
+			return "", "", nil, err
 		}
-		return found.ID, MatchedByMalID, nil
+		return w.ID, MatchedByMalID, w, nil
 	}
-	return "", "", nil
+	return "", "", nil, nil
 }
 
 func (s *WorkService) Upsert(ctx context.Context, w *workrepo.Work) (*workrepo.Work, error) {
@@ -178,7 +187,7 @@ func (s *WorkService) Create(ctx context.Context, w *workrepo.Work) (*workrepo.W
 	return s.Works.Insert(ctx, w)
 }
 
-func (s *WorkService) RestoreMalID(ctx context.Context, id string, malID int, prev *int) (bool, error) {
+func (s *WorkService) RestoreMalID(ctx context.Context, id string, malID int, prev *int) (bool, string, error) {
 	return s.Works.RestoreMalID(ctx, id, malID, prev)
 }
 

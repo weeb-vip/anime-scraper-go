@@ -26,7 +26,10 @@ type MalUpsert struct {
 	Anime *animerepo.Anime
 	// Created: the row did not exist before (inserted, or a deleted row's id
 	// re-inserted because a link still named it).
-	Created   bool
+	Created bool
+	// Revived: Created by re-inserting a deleted row's id that a link
+	// still names. Dropping such a row leaves the links alone.
+	Revived   bool
 	MatchedBy string
 	// RepointedFrom is the other live row the MAL link named before it was
 	// pointed at this one (external_id matched this one); "" when the link
@@ -88,8 +91,10 @@ type AnimeServiceImpl interface {
 	// RestoreMalID puts back the mal_id an anime had before a scrape wrote
 	// malID to it (prev; nil for none), only while it is still malID.
 	RestoreMalID(ctx context.Context, id string, malID int, prev *int) (bool, error)
-	// DeleteCreated removes a row the scrape just created: links naming it
-	// are detached (kept as unresolved URLs), then the row is deleted.
+	// DeleteCreated removes a row the scrape just created with a fresh id:
+	// links naming it are detached (record_id / anime_id cleared where
+	// they are id, kept as unresolved URLs), then the row is deleted. A
+	// revived row (MalUpsert.Revived) is removed with Delete instead.
 	DeleteCreated(ctx context.Context, id string) error
 	// WithGenresAfter pages through anime that have stored genres, by id:
 	// up to limit rows after afterID ("" for the first page). Only ID,

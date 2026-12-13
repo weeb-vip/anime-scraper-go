@@ -11,6 +11,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/PuerkitoBio/goquery"
 	"github.com/google/uuid"
@@ -927,7 +928,7 @@ func TestMALMangaScrapeForeignMatchConvergesOnExternalIDTitle(t *testing.T) {
 		assert.Equal(t, 1, strings.Count(h.logs.String(), b.ID+" may be a duplicate"), "B reported once:\n%s", h.logs.String())
 
 		// RestoreMalID touches only a row still holding the given id.
-		changed, err := repo.RestoreMalID(ctx(), a.ID, 268, nil)
+		changed, _, err := repo.RestoreMalID(ctx(), a.ID, 268, nil)
 		require.NoError(t, err)
 		assert.False(t, changed)
 		assert.Equal(t, int64(267), rawInt(t, `SELECT mal_id FROM work WHERE id = ?`, a.ID))
@@ -946,9 +947,16 @@ func (h *malHarness) scrapeManga(t *testing.T, url string) {
 type foreignCatalog struct {
 	myanimelist.CatalogMerge
 	owner string
+	// first, when set, runs at the first merge.
+	first func()
 }
 
 func (f *foreignCatalog) Merge(_ context.Context, mediaID string, rec *catalog.Record, _ catalog.Values, _ bool) (*catalog.Plan, error) {
+	if f.first != nil {
+		run := f.first
+		f.first = nil
+		run()
+	}
 	return &catalog.Plan{Kind: rec.Ref.Kind, MediaID: mediaID, Foreign: f.owner}, nil
 }
 
@@ -964,8 +972,10 @@ func TestMALScrapeStillForeignUndoesBothWrites(t *testing.T) {
 	}
 	animePage, mangaPage := myanimelist.NewAnimePageScraper, myanimelist.NewMangaPageScraper
 
-	// Nothing matched: each try creates a row and drops it; the anime link
-	// is kept as an unresolved URL.
+	// Nothing matched: the first try creates a row and drops it; the
+	// second match revives that id (its link names it) and drops it again
+	// without touching the link. Every retry reuses the one id: no rows
+	// pile up.
 	resetCatalog(t)
 	h := newMALHarness(t, pages)
 	h.deps.Catalog = &foreignCatalog{CatalogMerge: h.deps.Catalog, owner: uuid.NewString()}
@@ -973,6 +983,28 @@ func TestMALScrapeStillForeignUndoesBothWrites(t *testing.T) {
 	run(h, mangaPage, hellsing)
 	assert.Equal(t, int64(0), rawInt(t, `SELECT count(*) FROM anime`))
 	assert.Equal(t, int64(0), rawInt(t, `SELECT count(*) FROM work`))
+	assert.Equal(t, int64(1), rawInt(t, `SELECT count(*) FROM myanimelist_link WHERE link = ?`, fmabMalURL))
+	revived := rawString(t, `SELECT record_id FROM myanimelist_link WHERE link = ?`, fmabMalURL)
+	require.NotNil(t, revived, "a revived row's link is left alone")
+	assert.Equal(t, revived, rawString(t, `SELECT anime_id FROM myanimelist_link WHERE link = ?`, fmabMalURL))
+	run(h, animePage, fmabMalURL)
+	assert.Equal(t, revived, rawString(t, `SELECT record_id FROM myanimelist_link WHERE link = ?`, fmabMalURL))
+	assert.Equal(t, int64(0), rawInt(t, `SELECT count(*) FROM anime`))
+
+	// The second match creates a fresh row (what the first matched is gone,
+	// link and all): that row is dropped and its new link detached.
+	resetCatalog(t)
+	h = newMALHarness(t, pages)
+	gone, err := anime.NewAnimeRepository(database).Insert(ctx(), &anime.Anime{TitleEn: ptr("FMA:B (gone)")})
+	require.NoError(t, err)
+	_, err = h.links.Record(ctx(), linkrepo.UpsertInput{Name: "FMA:B", Link: fmabMalURL, Type: linkrepo.RecordAnime, AnimeID: gone.ID})
+	require.NoError(t, err)
+	h.deps.Catalog = &foreignCatalog{CatalogMerge: h.deps.Catalog, owner: uuid.NewString(), first: func() {
+		require.NoError(t, database.DB.Exec(`DELETE FROM myanimelist_link`).Error)
+		require.NoError(t, database.DB.Exec(`DELETE FROM anime`).Error)
+	}}
+	require.Error(t, animePage(h.deps).Handle(context.Background(), progress.Data{"url": fmabMalURL}))
+	assert.Equal(t, int64(0), rawInt(t, `SELECT count(*) FROM anime`))
 	assert.Equal(t, int64(1), rawInt(t, `SELECT count(*) FROM myanimelist_link WHERE link = ?`, fmabMalURL))
 	assert.Nil(t, rawString(t, `SELECT record_id FROM myanimelist_link WHERE link = ?`, fmabMalURL))
 	assert.Nil(t, rawString(t, `SELECT anime_id FROM myanimelist_link WHERE link = ?`, fmabMalURL))
@@ -995,4 +1027,98 @@ func TestMALScrapeStillForeignUndoesBothWrites(t *testing.T) {
 	assert.Equal(t, int64(1), rawInt(t, `SELECT count(*) FROM work`))
 	assert.Equal(t, int64(9999), rawInt(t, `SELECT mal_id FROM anime WHERE id = ?`, b.ID))
 	assert.Equal(t, int64(9999), rawInt(t, `SELECT mal_id FROM work WHERE id = ?`, wb.ID))
+}
+
+// Detach clears each column only where it names the row: a link whose
+// record_id names a live row keeps it when its stale anime_id is cleared.
+func TestLinkDetachClearsOnlyTheMatchingColumn(t *testing.T) {
+	reset(t)
+	repo := linkrepo.NewMyanimelistLinkRepository(database)
+	live, dropped := uuid.NewString(), uuid.NewString()
+	require.NoError(t, database.DB.Exec(`INSERT INTO myanimelist_link (type, name, link, anime_id, record_id) VALUES
+		('anime', 'Mixed', 'https://myanimelist.net/anime/701/Mixed', ?, ?),
+		('anime', 'Dropped', 'https://myanimelist.net/anime/702/Dropped', ?, ?)`, dropped, live, dropped, dropped).Error)
+	n, err := repo.Detach(ctx(), dropped)
+	require.NoError(t, err)
+	assert.Equal(t, int64(3), n)
+	assert.Equal(t, live, *rawString(t, `SELECT record_id FROM myanimelist_link WHERE name = 'Mixed'`))
+	assert.Nil(t, rawString(t, `SELECT anime_id FROM myanimelist_link WHERE name = 'Mixed'`))
+	assert.Nil(t, rawString(t, `SELECT record_id FROM myanimelist_link WHERE name = 'Dropped'`))
+	assert.Nil(t, rawString(t, `SELECT anime_id FROM myanimelist_link WHERE name = 'Dropped'`))
+}
+
+// RestoreMalID never writes a work.mal_id another work holds: found first,
+// or taken in a race (a unique violation), the work gets NULL and the
+// holder is named, never an error.
+func TestWorkRestoreMalIDNeverTakesAHeldID(t *testing.T) {
+	reset(t)
+	repo := work.NewWorkRepository(database)
+	b, err := repo.Insert(ctx(), &work.Work{TitleEn: ptr("B"), MalID: ptr(267)})
+	require.NoError(t, err)
+	c, err := repo.Insert(ctx(), &work.Work{TitleEn: ptr("C"), MalID: ptr(9999)})
+	require.NoError(t, err)
+
+	restored, heldBy, err := repo.RestoreMalID(ctx(), b.ID, 267, ptr(9999))
+	require.NoError(t, err)
+	assert.True(t, restored)
+	assert.Equal(t, c.ID, heldBy)
+	assert.Nil(t, rawString(t, `SELECT mal_id::text FROM work WHERE id = ?`, b.ID))
+
+	// The race: another writer has given C 9999 but not committed, so the
+	// check finds it free; the update waits on the unique index and fails
+	// once that commits.
+	require.NoError(t, database.DB.Exec(`UPDATE work SET mal_id = 267 WHERE id = ?`, b.ID).Error)
+	require.NoError(t, database.DB.Exec(`UPDATE work SET mal_id = NULL WHERE id = ?`, c.ID).Error)
+	other := database.DB.Begin()
+	require.NoError(t, other.Error)
+	require.NoError(t, other.Exec(`UPDATE work SET mal_id = 9999 WHERE id = ?`, c.ID).Error)
+	go func() {
+		time.Sleep(300 * time.Millisecond)
+		other.Commit()
+	}()
+	restored, heldBy, err = repo.RestoreMalID(ctx(), b.ID, 267, ptr(9999))
+	require.NoError(t, err)
+	assert.True(t, restored)
+	assert.Equal(t, c.ID, heldBy)
+	assert.Nil(t, rawString(t, `SELECT mal_id::text FROM work WHERE id = ?`, b.ID))
+	assert.Equal(t, int64(9999), rawInt(t, `SELECT mal_id FROM work WHERE id = ?`, c.ID))
+
+	// Free: restored as it was.
+	require.NoError(t, database.DB.Exec(`UPDATE work SET mal_id = NULL WHERE id = ?`, c.ID).Error)
+	require.NoError(t, database.DB.Exec(`UPDATE work SET mal_id = 267 WHERE id = ?`, b.ID).Error)
+	restored, heldBy, err = repo.RestoreMalID(ctx(), b.ID, 267, ptr(9999))
+	require.NoError(t, err)
+	assert.True(t, restored)
+	assert.Empty(t, heldBy)
+	assert.Equal(t, int64(9999), rawInt(t, `SELECT mal_id FROM work WHERE id = ?`, b.ID))
+}
+
+// The manga scrape's left-behind work finds its old mal_id taken by another
+// work meanwhile: it is left with none (Info, naming the holder), and the
+// external_id's work still gets the MAL id.
+func TestMALMangaScrapeRestoreFindsTheOldMalIDTaken(t *testing.T) {
+	const hellsing = "https://myanimelist.net/manga/267/Hellsing"
+	resetCatalog(t)
+	h := newMALHarness(t, map[string]string{hellsing: "manga-267-hellsing.html"})
+	repo := work.NewWorkRepository(database)
+	b, err := repo.Insert(ctx(), &work.Work{TitleEn: ptr("Hellsing (link)"), MalID: ptr(9999)})
+	require.NoError(t, err)
+	a, err := repo.Insert(ctx(), &work.Work{TitleEn: ptr("Hellsing (sync)")})
+	require.NoError(t, err)
+	_, err = h.links.Record(ctx(), linkrepo.UpsertInput{Name: "Hellsing", Link: hellsing, Type: linkrepo.RecordManga, RecordID: b.ID})
+	require.NoError(t, err)
+	var c *work.Work
+	h.deps.Catalog = &racingCatalog{CatalogMerge: h.deps.Catalog, before: func() {
+		_, err := h.data.LinkExternalID(ctx(), &external_id.ExternalID{MediaKind: "work", Source: "myanimelist", SourceID: "267", MediaID: a.ID, MatchedBy: external_id.MatchedSource})
+		require.NoError(t, err)
+		// B's 9999 was overwritten with 267; another work takes 9999.
+		c, err = repo.Insert(ctx(), &work.Work{TitleEn: ptr("Other"), MalID: ptr(9999)})
+		require.NoError(t, err)
+	}}
+	h.scrapeManga(t, hellsing)
+
+	assert.Equal(t, int64(267), rawInt(t, `SELECT mal_id FROM work WHERE id = ?`, a.ID))
+	assert.Nil(t, rawString(t, `SELECT mal_id::text FROM work WHERE id = ?`, b.ID))
+	assert.Equal(t, int64(9999), rawInt(t, `SELECT mal_id FROM work WHERE id = ?`, c.ID))
+	assert.Contains(t, h.logs.String(), "previous mal_id 9999 is held by work "+c.ID)
 }

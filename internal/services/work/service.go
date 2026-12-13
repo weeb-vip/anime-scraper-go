@@ -49,8 +49,10 @@ type WorkServiceImpl interface {
 	UpdateFields(ctx context.Context, id string, cols map[string]any) error
 	// RestoreMalID puts back the mal_id a work had before a scrape wrote
 	// malID to it (prev; nil for none), only while it is still malID, so
-	// the work external_id names can take malID (unique index).
-	RestoreMalID(ctx context.Context, id string, malID int, prev *int) (bool, error)
+	// the work external_id names can take malID (unique index). When
+	// another work holds prev by now, the work gets no mal_id and heldBy
+	// names the holder (never an error for that).
+	RestoreMalID(ctx context.Context, id string, malID int, prev *int) (restored bool, heldBy string, err error)
 	// LinkCharacter records that a shared character appears in the work.
 	// An empty role is stored as "Unknown".
 	LinkCharacter(ctx context.Context, workID, characterID, characterName, role string) error

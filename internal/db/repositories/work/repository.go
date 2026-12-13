@@ -120,16 +120,38 @@ func (r *WorkRepository) Insert(ctx context.Context, in *Work) (*Work, error) {
 	return &out, nil
 }
 
-func (r *WorkRepository) RestoreMalID(ctx context.Context, id string, malID int, prev *int) (bool, error) {
+func (r *WorkRepository) RestoreMalID(ctx context.Context, id string, malID int, prev *int) (bool, string, error) {
 	if prev != nil && *prev == malID {
-		return false, nil
+		return false, "", nil
 	}
-	var v any
-	if prev != nil {
-		v = *prev
+	set := func(v any) (bool, error) {
+		n, err := rowsql.Update(ctx, r.db.DB, table, map[string]any{"mal_id": v}, true, nil, "id = ? AND mal_id = ?", id, malID)
+		return n > 0, err
 	}
-	n, err := rowsql.Update(ctx, r.db.DB, table, map[string]any{"mal_id": v}, true, nil, "id = ? AND mal_id = ?", id, malID)
-	return n > 0, err
+	if prev == nil {
+		ok, err := set(nil)
+		return ok, "", err
+	}
+	holder, err := r.FindByMalID(ctx, *prev)
+	if err != nil {
+		return false, "", err
+	}
+	if holder == nil || holder.ID == id {
+		ok, err := set(*prev)
+		if !rowsql.IsUniqueViolation(err) {
+			return ok, "", err
+		}
+		// Taken since the check: fall through to NULL.
+		if holder, err = r.FindByMalID(ctx, *prev); err != nil {
+			return false, "", err
+		}
+	}
+	heldBy := ""
+	if holder != nil {
+		heldBy = holder.ID
+	}
+	ok, err := set(nil)
+	return ok, heldBy, err
 }
 
 func (r *WorkRepository) UpdateColumns(ctx context.Context, id string, cols map[string]any) error {

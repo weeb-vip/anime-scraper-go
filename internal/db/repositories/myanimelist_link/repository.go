@@ -22,9 +22,17 @@ func NewMyanimelistLinkRepository(database *db.DB) Repository {
 }
 
 func (r *MyanimelistLinkRepository) Detach(ctx context.Context, id string) (int64, error) {
-	res := r.db.DB.WithContext(ctx).Exec(`UPDATE myanimelist_link SET record_id = NULL, anime_id = NULL, updated_at = CURRENT_TIMESTAMP
-		WHERE record_id = ? OR anime_id = ?`, id, id)
-	return res.RowsAffected, res.Error
+	var n int64
+	// Each column on its own: a link whose record_id names a live row and
+	// whose stale anime_id names id keeps its record_id.
+	for _, col := range []string{"record_id", "anime_id"} {
+		res := r.db.DB.WithContext(ctx).Exec(`UPDATE myanimelist_link SET `+col+` = NULL, updated_at = CURRENT_TIMESTAMP WHERE `+col+` = ?`, id)
+		if res.Error != nil {
+			return n, res.Error
+		}
+		n += res.RowsAffected
+	}
+	return n, nil
 }
 
 func (r *MyanimelistLinkRepository) FindByLink(ctx context.Context, link string) (*MyanimelistLink, error) {

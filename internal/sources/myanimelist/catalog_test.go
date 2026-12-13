@@ -426,10 +426,14 @@ func TestAnimePageScraper_ForeignMatchMovesToTheExternalIDTitle(t *testing.T) {
 	// Still foreign after matching again: the item fails cleanly, nothing
 	// else is written, and the second write is undone too: a matched row
 	// gets its mal_id back, a created one is dropped with its link.
-	for _, created := range []bool{false, true} {
+	// A revived row (a deleted row's id a link names) is deleted without
+	// touching the links.
+	for _, c := range []struct{ created, revived bool }{{false, false}, {true, false}, {true, true}} {
+		created := c.created
 		h2 := newAPHarness(t, map[string]string{fmabURL: "anime-5114-fmab.html"})
 		h2.deps.Catalog = &fakeCatalog{foreignAlways: "elsewhere"}
 		h2.anime.result.Created = created
+		h2.anime.result.Revived = c.revived
 		if !created {
 			h2.anime.result.PreviousMalID = ptrTo(9999)
 		}
@@ -440,12 +444,15 @@ func TestAnimePageScraper_ForeignMatchMovesToTheExternalIDTitle(t *testing.T) {
 			t.Errorf("created=%v queued %v after %d upserts", created, h2.queue.items, len(h2.anime.upserts))
 		}
 		wantRestored := []string{"anime-1/5114/9999", "anime-1/5114/9999"}
-		var wantDropped []string
-		if created {
-			wantRestored, wantDropped = nil, []string{"anime-1"}
+		var wantDropped, wantDeleted []string
+		switch {
+		case c.revived:
+			wantRestored, wantDeleted = nil, []string{"anime-1", "anime-1"}
+		case created:
+			wantRestored, wantDropped, wantDeleted = nil, []string{"anime-1"}, []string{"anime-1"}
 		}
-		if !reflect.DeepEqual(h2.anime.restored, wantRestored) || !reflect.DeepEqual(h2.anime.dropped, wantDropped) {
-			t.Errorf("created=%v restored %q dropped %q", created, h2.anime.restored, h2.anime.dropped)
+		if !reflect.DeepEqual(h2.anime.restored, wantRestored) || !reflect.DeepEqual(h2.anime.dropped, wantDropped) || !reflect.DeepEqual(h2.anime.deleted, wantDeleted) {
+			t.Errorf("%+v restored %q dropped %q deleted %q", c, h2.anime.restored, h2.anime.dropped, h2.anime.deleted)
 		}
 	}
 }
@@ -623,3 +630,24 @@ func TestCatalogMappingHelpers(t *testing.T) {
 }
 
 func ptrTo[T any](v T) *T { return &v }
+
+// The work left behind cannot have its old mal_id back (another work took
+// it meanwhile): it is left with none, at Info, and the scrape carries on.
+func TestMangaPageScraper_RestoreFindsThePreviousMalIDHeld(t *testing.T) {
+	h := newMangaHarness(t, map[string]string{hellsingURL: "manga-267-hellsing.html"})
+	h.deps.Catalog = &fakeCatalog{foreignOnce: "work-winner"}
+	h.works.afterID = "work-winner"
+	h.works.previous = ptrTo(9999)
+	h.works.restoreHeldBy = "work-other"
+
+	if err := NewMangaPageScraper(h.deps).Handle(context.Background(), progress.Data{"url": hellsingURL}); err != nil {
+		t.Fatal(err)
+	}
+	info := strings.Join(h.log.at(logger.LevelInfo), "\n")
+	if !strings.Contains(info, "Work work-1's previous mal_id 9999 is held by work work-other now; work work-1 is left without a mal_id") {
+		t.Errorf("holder not reported:\n%s", info)
+	}
+	if w := h.log.at(logger.LevelWarn); len(w) != 0 {
+		t.Errorf("warnings = %q", w)
+	}
+}
