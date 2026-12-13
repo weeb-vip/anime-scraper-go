@@ -1,0 +1,116 @@
+{
+ "data": {
+  "Page": {
+   "pageInfo": {
+    "hasNextPage": false
+   },
+   "media": [
+    {
+     "id": 129134,
+     "idMal": null,
+     "type": "ANIME",
+     "format": "MOVIE",
+     "status": "NOT_YET_RELEASED",
+     "countryOfOrigin": "CN",
+     "isAdult": false,
+     "siteUrl": "https://anilist.co/anime/129134",
+     "updatedAt": 1796122510,
+     "season": null,
+     "seasonYear": null,
+     "title": {
+      "romaji": "Yingtao Xiaowanzi: Qihuan Biji",
+      "english": null,
+      "native": "樱桃小丸子：奇幻笔记"
+     },
+     "synonyms": [
+      "Chibi Maruko-chan: Kigen Hikki"
+     ],
+     "description": null,
+     "startDate": {
+      "year": 2030,
+      "month": null,
+      "day": null
+     },
+     "endDate": {
+      "year": null,
+      "month": null,
+      "day": null
+     },
+     "episodes": 1,
+     "duration": null,
+     "chapters": null,
+     "volumes": null,
+     "coverImage": {
+      "extraLarge": "https://s4.anilist.co/file/anilistcdn/media/anime/cover/large/bx129134-LzKeuF3HgtQS.jpg",
+      "large": "https://s4.anilist.co/file/anilistcdn/media/anime/cover/medium/bx129134-LzKeuF3HgtQS.jpg"
+     },
+     "averageScore": null,
+     "popularity": 136,
+     "genres": [
+      "Comedy",
+      "Slice of Life"
+     ],
+     "tags": [
+      {
+       "id": 89,
+       "name": "Full CGI",
+       "rank": 20,
+       "isMediaSpoiler": false,
+       "isGeneralSpoiler": false
+      }
+     ],
+     "relations": {
+      "edges": []
+     }
+    },
+    {
+     "id": 199375,
+     "idMal": null,
+     "type": "ANIME",
+     "format": "MOVIE",
+     "status": "NOT_YET_RELEASED",
+     "countryOfOrigin": "JP",
+     "isAdult": false,
+     "siteUrl": "https://anilist.co/anime/199375",
+     "updatedAt": 1796980104,
+     "season": null,
+     "seasonYear": null,
+     "title": {
+      "romaji": "BOO",
+      "english": null,
+      "native": "BOO"
+     },
+     "synonyms": [
+      "地下迷宮裏画報 BOO"
+     ],
+     "description": null,
+     "startDate": {
+      "year": 2033,
+      "month": null,
+      "day": null
+     },
+     "endDate": {
+      "year": 2033,
+      "month": null,
+      "day": null
+     },
+     "episodes": 1,
+     "duration": 45,
+     "chapters": null,
+     "volumes": null,
+     "coverImage": {
+      "extraLarge": "https://s4.anilist.co/file/anilistcdn/media/anime/cover/large/bx199375-FuvWMGxbsbhv.jpg",
+      "large": "https://s4.anilist.co/file/anilistcdn/media/anime/cover/medium/bx199375-FuvWMGxbsbhv.jpg"
+     },
+     "averageScore": null,
+     "popularity": 133,
+     "genres": [],
+     "tags": [],
+     "relations": {
+      "edges": []
+     }
+    }
+   ]
+  }
+ }
+}

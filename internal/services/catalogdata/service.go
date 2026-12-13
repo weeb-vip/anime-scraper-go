@@ -21,6 +21,9 @@ type CatalogDataServiceImpl interface {
 	// RepointOrphanedExternalID moves the row to e.MediaID only when the
 	// title it names no longer exists; it reports whether it moved it.
 	RepointOrphanedExternalID(ctx context.Context, e *external_id.ExternalID) (bool, error)
+	// MalIDs is the distinct MAL id of our titles of kind; when unmatchedBy
+	// is set, only of titles that source has not been matched to.
+	MalIDs(ctx context.Context, kind, unmatchedBy string) ([]int, error)
 
 	SourceRecord(ctx context.Context, kind, source, sourceID string) (*source_record.SourceRecord, error)
 	SaveSourceRecord(ctx context.Context, r *source_record.SourceRecord) error
@@ -59,6 +62,10 @@ func (s *CatalogDataService) LinkExternalID(ctx context.Context, e *external_id.
 
 func (s *CatalogDataService) RepointOrphanedExternalID(ctx context.Context, e *external_id.ExternalID) (bool, error) {
 	return s.IDRepo.RepointOrphaned(ctx, e)
+}
+
+func (s *CatalogDataService) MalIDs(ctx context.Context, kind, unmatchedBy string) ([]int, error) {
+	return s.IDRepo.MalIDs(ctx, kind, unmatchedBy)
 }
 
 func (s *CatalogDataService) SourceRecord(ctx context.Context, kind, source, sourceID string) (*source_record.SourceRecord, error) {

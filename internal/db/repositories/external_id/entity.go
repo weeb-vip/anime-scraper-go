@@ -43,4 +43,7 @@ type Repository interface {
 	// deduplicate); a row naming a live title is left. It reports whether
 	// it moved the row.
 	RepointOrphaned(ctx context.Context, in *ExternalID) (bool, error)
+	// MalIDs is the distinct mal_id of our titles of kind, ascending. When
+	// unmatchedBy is set, only of titles with no row from that source.
+	MalIDs(ctx context.Context, kind, unmatchedBy string) ([]int, error)
 }

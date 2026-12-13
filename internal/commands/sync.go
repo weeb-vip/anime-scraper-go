@@ -28,7 +28,7 @@ func newSyncCmd() *cobra.Command {
 type syncFlags struct {
 	kind, season, ids, updatedSince, endpoint string
 	limit, perMinute                          int
-	dryRun                                    bool
+	dryRun, all, fromCatalog, includeMatched  bool
 }
 
 func newSyncAniListCmd() *cobra.Command {
@@ -38,7 +38,9 @@ func newSyncAniListCmd() *cobra.Command {
 		Short: "Fetch titles from AniList, match them to ours and merge them field by field",
 		Example: `  anime-scraper sync anilist --season WINTER_2027
   anime-scraper sync anilist --kind manga --ids 30002,30013
-  anime-scraper sync anilist --updated-since 7d --limit 500 --dry-run`,
+  anime-scraper sync anilist --updated-since 7d --limit 500 --dry-run
+  anime-scraper sync anilist --kind manga --all
+  anime-scraper sync anilist --kind manga --from-catalog`,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			opts, err := f.options(time.Now())
 			if err != nil {
@@ -50,6 +52,17 @@ func newSyncAniListCmd() *cobra.Command {
 			}
 			defer a.Close()
 			ctx := cmd.Context()
+			if f.fromCatalog {
+				unmatchedBy := taxonomy.SourceAniList
+				if f.includeMatched {
+					unmatchedBy = ""
+				}
+				ids, err := a.catalog.Store.Data.MalIDs(ctx, string(opts.Query.Kind), unmatchedBy)
+				if err != nil {
+					return fmt.Errorf("listing our MAL ids: %w", err)
+				}
+				opts.Query.MalIDs = ids
+			}
 
 			client := anilist.NewClient(f.perMinute, a.log.Named("AniList"))
 			if f.endpoint != "" {
@@ -68,8 +81,19 @@ func newSyncAniListCmd() *cobra.Command {
 			syncer.Progress = syncProgress{tracker: tracker}
 			tracker.RunStarted(strings.Join(os.Args[1:], " "), 1)
 
+			if f.fromCatalog && len(opts.Query.MalIDs) == 0 {
+				a.log.Info(ctx, "No %s of ours to look up on AniList", opts.Query.Kind)
+				tracker.RunSummary()
+				sink.Flush()
+				return nil
+			}
 			sum, err := syncer.Run(ctx, opts)
 			a.log.Info(ctx, "AniList sync finished: %s", sum)
+			if p := src.Problems(); !p.Empty() {
+				// Left out, not failed titles: rerun the same sync for them.
+				a.log.Warn(ctx, "AniList sync left titles out: %s", p)
+				exitCode = 1
+			}
 			tracker.RunSummary()
 			sink.Flush()
 			if err != nil {
@@ -86,6 +110,9 @@ func newSyncAniListCmd() *cobra.Command {
 	fl.StringVar(&f.season, "season", "", "a season to sync, e.g. WINTER_2027 (anime only)")
 	fl.StringVar(&f.ids, "ids", "", "comma-separated AniList ids to sync")
 	fl.StringVar(&f.updatedSince, "updated-since", "", "sync what AniList changed in this window (7d, 12h) or since a date (2026-12-01)")
+	fl.BoolVar(&f.all, "all", false, "sync every AniList title of --kind, walked by start date past AniList's 5,000-result cap")
+	fl.BoolVar(&f.fromCatalog, "from-catalog", false, "sync the AniList titles of our own MAL ids (only titles not yet matched to AniList, unless --include-matched)")
+	fl.BoolVar(&f.includeMatched, "include-matched", false, "with --from-catalog: every MAL id of ours, matched to AniList or not")
 	fl.IntVar(&f.limit, "limit", 0, "sync at most this many titles (0: no cap)")
 	fl.BoolVar(&f.dryRun, "dry-run", false, "fetch and map, print what would change, write nothing")
 	fl.IntVar(&f.perMinute, "per-minute", anilist.DefaultPerMinute, fmt.Sprintf("AniList requests a minute (at most %d)", anilist.MaxPerMinute))
@@ -105,13 +132,16 @@ func (f syncFlags) options(now time.Time) (catalog.SyncOptions, error) {
 		return opts, fmt.Errorf("--kind %q: want anime or manga", f.kind)
 	}
 	given := 0
-	for _, v := range []string{f.season, f.ids, f.updatedSince} {
-		if v != "" {
+	for _, v := range []bool{f.season != "", f.ids != "", f.updatedSince != "", f.all, f.fromCatalog} {
+		if v {
 			given++
 		}
 	}
 	if given != 1 {
-		return opts, errors.New("give exactly one of --season, --ids or --updated-since")
+		return opts, errors.New("give exactly one of --season, --ids, --updated-since, --all or --from-catalog")
+	}
+	if f.includeMatched && !f.fromCatalog {
+		return opts, errors.New("--include-matched goes with --from-catalog")
 	}
 	if f.limit < 0 {
 		return opts, errors.New("--limit must be 0 or more")
@@ -120,6 +150,10 @@ func (f syncFlags) options(now time.Time) (catalog.SyncOptions, error) {
 	opts.DryRun = f.dryRun
 
 	switch {
+	case f.all:
+		opts.Query.All = true
+	case f.fromCatalog:
+		// The MAL ids are read from the database once it is open.
 	case f.season != "":
 		if _, _, err := anilist.ParseSeason(f.season); err != nil {
 			return opts, err
@@ -180,6 +214,14 @@ func describeSync(f syncFlags, opts catalog.SyncOptions) string {
 		what += " ids " + strings.Join(opts.IDs, ",")
 	case opts.Query.UpdatedSince != nil:
 		what += " updated since " + opts.Query.UpdatedSince.UTC().Format(time.RFC3339)
+	case opts.Query.All:
+		what = "every " + what + " (by start date)"
+	case f.fromCatalog:
+		which := "not yet matched to AniList"
+		if f.includeMatched {
+			which = "matched or not"
+		}
+		what += fmt.Sprintf(" of ours by MAL id (%d ids, %s)", len(opts.Query.MalIDs), which)
 	}
 	if opts.Query.Limit > 0 {
 		what += fmt.Sprintf(" (at most %d)", opts.Query.Limit)
