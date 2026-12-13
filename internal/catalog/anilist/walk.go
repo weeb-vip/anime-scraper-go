@@ -1,0 +1,264 @@
+package anilist
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"maps"
+	"time"
+
+	"github.com/weeb-vip/anime-scraper-go/internal/catalog"
+	"github.com/weeb-vip/anime-scraper-go/internal/taxonomy"
+)
+
+// errDone ends a walk early without an error: the limit was reached, or an
+// updated-since walk met an older title.
+var errDone = errors.New("anilist: walk done")
+
+// emitter hands a walk's Media to the sync, once each.
+type emitter struct {
+	fn    func(catalog.Fetched) error
+	limit int
+	seen  int
+	// since, when set, ends the walk at the first title updated before it
+	// (the updated-since walk is newest first).
+	since *time.Time
+	// done, when set, skips titles already handed over: the full walk's
+	// windows can overlap when one is walked again in parts.
+	done map[int]bool
+}
+
+func (e *emitter) emit(raw json.RawMessage) error {
+	var head struct {
+		ID        int   `json:"id"`
+		UpdatedAt int64 `json:"updatedAt"`
+	}
+	_ = json.Unmarshal(raw, &head)
+	if e.since != nil && head.UpdatedAt < e.since.Unix() {
+		return errDone
+	}
+	if e.done != nil {
+		if e.done[head.ID] {
+			return nil
+		}
+		e.done[head.ID] = true
+	}
+	f, err := fetched(raw)
+	if err != nil {
+		return err
+	}
+	if err := e.fn(f); err != nil {
+		return err
+	}
+	e.seen++
+	if e.limit > 0 && e.seen >= e.limit {
+		return errDone
+	}
+	return nil
+}
+
+func (s *Source) maxResults() int {
+	if s.MaxResults <= 0 || s.MaxResults > MaxResults {
+		return MaxResults
+	}
+	return s.MaxResults
+}
+
+func (s *Source) now() time.Time {
+	if s.Now == nil {
+		return time.Now()
+	}
+	return s.Now()
+}
+
+// walk pages through query from page 1, handing each Media to emit, until
+// AniList says there is no next page. It never asks past the result cap:
+// capped reports that it stopped there with more titles to come, which is
+// never the end of the query.
+func (s *Source) walk(ctx context.Context, query string, vars map[string]any, emit func(json.RawMessage) error) (capped bool, err error) {
+	per := s.perPage()
+	lastPage := max(s.maxResults()/per, 1)
+	for pageNo := 1; ; pageNo++ {
+		v := maps.Clone(vars)
+		v["page"], v["perPage"] = pageNo, per
+		data, err := s.Client.Query(ctx, query, v)
+		if err != nil {
+			return false, err
+		}
+		var p page
+		if err := json.Unmarshal(data, &p); err != nil {
+			return false, err
+		}
+		for _, raw := range p.Page.Media {
+			if err := emit(raw); err != nil {
+				return false, err
+			}
+		}
+		if !p.Page.PageInfo.HasNextPage || len(p.Page.Media) == 0 {
+			return false, nil
+		}
+		if pageNo >= lastPage {
+			return true, nil
+		}
+	}
+}
+
+// walkAll walks every title of kind, which no single query can (MaxResults):
+// first those with no start date (one query; under 4,950 of each kind on
+// 2026-12-13), then by start date, a year at a time from 1940 (one window
+// before it, one after the next few years), each in id order. A window that
+// reaches the cap is walked again as smaller windows (a year as its months,
+// a month as its days); only a single date past the cap is left short, with
+// a Warn. Titles already handed over are skipped, so a split window's first
+// 5,000 are not synced twice.
+func (s *Source) walkAll(ctx context.Context, kind taxonomy.MediaKind, em *emitter) error {
+	em.done = map[int]bool{}
+	capped, err := s.walk(ctx, queryNoStartDate, map[string]any{"type": MediaType(kind)}, em.emit)
+	if err != nil {
+		return err
+	}
+	if capped {
+		s.Client.Log.Warn(ctx, "AniList has more than %d %s titles with no start date, its result cap: the rest were not synced", s.maxResults(), kind)
+	}
+	for _, w := range startWindows(s.now().Year()) {
+		if err := s.walkWindow(ctx, kind, w, em); err != nil {
+			return err
+		}
+	}
+	s.Client.Log.Info(ctx, "Walked every AniList %s: %d titles", kind, len(em.done))
+	return nil
+}
+
+func (s *Source) walkWindow(ctx context.Context, kind taxonomy.MediaKind, w window, em *emitter) error {
+	vars := map[string]any{"type": MediaType(kind), "greater": w.lo - 1, "lesser": w.hi}
+	capped, err := s.walk(ctx, queryStartDates, vars, em.emit)
+	if err != nil || !capped {
+		return err
+	}
+	parts := w.split()
+	if len(parts) == 0 {
+		s.Client.Log.Warn(ctx, "AniList has more than %d %s titles starting %s, its result cap, and the window cannot be split further: the rest were not synced",
+			s.maxResults(), kind, w)
+		return nil
+	}
+	s.Client.Log.Info(ctx, "AniList's %s titles starting %s reach its %d-result cap: walking them as %d smaller windows",
+		kind, w, s.maxResults(), len(parts))
+	for _, p := range parts {
+		if err := s.walkWindow(ctx, kind, p, em); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// walkMalIDs fetches the titles AniList cross-references to malIDs, PerPage
+// ids a request, and reports how many ids AniList has no title for.
+func (s *Source) walkMalIDs(ctx context.Context, kind taxonomy.MediaKind, malIDs []int, em *emitter) error {
+	found := map[int]bool{}
+	note := func(raw json.RawMessage) error {
+		var head struct {
+			IDMal *int `json:"idMal"`
+		}
+		_ = json.Unmarshal(raw, &head)
+		if head.IDMal != nil {
+			found[*head.IDMal] = true
+		}
+		return em.emit(raw)
+	}
+	for start := 0; start < len(malIDs); start += PerPage {
+		batch := malIDs[start:min(start+PerPage, len(malIDs))]
+		capped, err := s.walk(ctx, queryByMalIDs, map[string]any{"type": MediaType(kind), "malIDs": batch}, note)
+		if err != nil {
+			return err
+		}
+		if capped {
+			s.Client.Log.Warn(ctx, "AniList has more than %d %s titles for %d MAL ids, its result cap: the rest were not synced", s.maxResults(), kind, len(batch))
+		}
+	}
+	var missing []int
+	for _, id := range malIDs {
+		if !found[id] {
+			missing = append(missing, id)
+		}
+	}
+	if len(missing) > 0 {
+		s.Client.Log.Info(ctx, "%d of %d MAL %s ids have no AniList title", len(missing), len(malIDs), kind)
+		shown := missing[:min(len(missing), 200)]
+		s.Client.Log.Debug(ctx, "MAL %s ids with no AniList title (first %d): %v", kind, len(shown), shown)
+	}
+	return nil
+}
+
+// window is the fuzzy start dates lo <= d < hi. AniList's FuzzyDateInt is
+// YYYYMMDD with 00 for an unknown month or day, so 20270000 (2027, month
+// unknown) sorts before 20270101 and falls in 2027's window. Its filters
+// are strict (startDate_greater: 20090405 leaves out a title that started
+// 2009-04-05; checked 2026-12-13), hence greater = lo-1, lesser = hi.
+type window struct{ lo, hi int }
+
+// maxFuzzyDate is one past 9999-99-99.
+const maxFuzzyDate = 100000000
+
+// firstYear is the full walk's first one-year window; everything earlier is
+// one window, split in halves if it ever reaches the cap.
+const firstYear = 1940
+
+// startWindows is the full walk: before firstYear, each year to a few past
+// year (announced titles), then everything later.
+func startWindows(year int) []window {
+	last := year + 3
+	ws := []window{{0, firstYear * 10000}}
+	for y := firstYear; y <= last; y++ {
+		ws = append(ws, window{y * 10000, (y + 1) * 10000})
+	}
+	return append(ws, window{(last + 1) * 10000, maxFuzzyDate})
+}
+
+// split is the smaller windows that cover w: a year becomes its "month
+// unknown" dates and its months, a month its "day unknown" dates and its
+// days, several years two halves on a year boundary, anything else two
+// halves. A single date cannot be split (nil).
+func (w window) split() []window {
+	span := w.hi - w.lo
+	var unit, n int
+	switch {
+	case span <= 1:
+		return nil
+	case w.lo%10000 == 0 && span == 10000:
+		unit, n = 100, 13 // month 00 (unknown), then 01-12
+	case w.lo%100 == 0 && span == 100:
+		unit, n = 1, 32 // day 00 (unknown), then 01-31
+	case w.lo%10000 == 0 && w.hi%10000 == 0:
+		mid := w.lo + span/10000/2*10000
+		return []window{{w.lo, mid}, {mid, w.hi}}
+	default:
+		mid := w.lo + span/2
+		return []window{{w.lo, mid}, {mid, w.hi}}
+	}
+	out := make([]window, 0, n)
+	for i := range n {
+		out = append(out, window{w.lo + i*unit, w.lo + (i+1)*unit})
+	}
+	// The last part runs to the end, so impossible dates (month 13, day 32)
+	// are still covered.
+	out[n-1].hi = w.hi
+	return out
+}
+
+func (w window) String() string {
+	span := w.hi - w.lo
+	switch {
+	case w.lo%10000 == 0 && span == 10000:
+		return fmt.Sprintf("in %04d", w.lo/10000)
+	case w.lo%100 == 0 && span == 100:
+		return fmt.Sprintf("in %04d-%02d", w.lo/10000, w.lo/100%100)
+	case span == 1:
+		return "on " + dateString(w.lo)
+	}
+	return fmt.Sprintf("from %s to before %s", dateString(w.lo), dateString(w.hi))
+}
+
+func dateString(d int) string {
+	return fmt.Sprintf("%04d-%02d-%02d", d/10000, d/100%100, d%100)
+}

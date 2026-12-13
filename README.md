@@ -100,11 +100,33 @@ Progress events are off unless both `NATSURL` and `SCRAPE_RUN` are set.
 | `sync anilist` | Fetch titles from AniList, match and merge them field by field | `anime-scraper sync anilist --season WINTER_2027` |
 
 `sync anilist` takes exactly one of `--season` (anime only), `--ids` (comma
-separated AniList ids) or `--updated-since` (`7d`, `12h`, or a date such as
-`2026-12-01`), plus `--kind anime|manga`, `--limit N`, `--dry-run` and
-`--per-minute` (default 25, at most 60). Like a scrape, it sends a progress
-event per title (kind `anilist`, id `anilist:<AniList id>`) when `NATSURL` and
-`SCRAPE_RUN` are set, so the admin panel's run page follows it title by title.
+separated AniList ids), `--updated-since` (`7d`, `12h`, or a date such as
+`2026-12-01`), `--all` or `--from-catalog`, plus `--kind anime|manga`,
+`--limit N`, `--dry-run` and `--per-minute` (default 25, at most 60). Like a
+scrape, it sends a progress event per title (kind `anilist`, id
+`anilist:<AniList id>`) when `NATSURL` and `SCRAPE_RUN` are set, so the admin
+panel's run page follows it title by title.
+
+AniList answers no query past 5,000 titles: page 100 of 50 is the last one
+(page 101 is a 400, "Page depth exceeds maximum allowed for API requests
+(5000 entries)"), and `pageInfo.total` reads 5000 for any large set. So:
+
+- `--updated-since` and `--season` stop at 5,000 and log a Warn saying the
+  rest were not synced. A weekly `--updated-since 8d` stays far below it; an
+  old date such as `1970-01-01` does not, and walks only the 5,000 most
+  recently updated titles. Use `--all` for that.
+- `--all` walks every title of `--kind`: first those with no start date (a
+  `startDate: null` query; fewer than 4,950 of each kind), then by start
+  date, one window per year from 1940 (one window before, one after the next
+  few years), in id order. A window that reaches the cap is walked again as
+  its months, a month as its days (each with its "unknown month/day" dates,
+  which AniList stores as `YYYY0000`/`YYYYMM00`); titles already synced in
+  the run are skipped. Only a single date with more than 5,000 titles would
+  be left short, with a Warn.
+- `--from-catalog` looks up our own titles by their `mal_id` through
+  AniList's `idMal_in`, 50 a request: by default only titles not yet matched
+  to AniList, with `--include-matched` all of them. It reaches titles
+  whatever their dates, and logs how many MAL ids AniList has no title for.
 
 ### MAL scrapes and the catalog
 
@@ -214,6 +236,14 @@ The scraper is meant to be gentle with the sites it reads:
   degraded limit of 30, and capped at 60 against the normal 90), lowers its
   rate when `X-RateLimit-Limit` says the budget is smaller, honours
   `Retry-After` on 429, and stops the run on the sixth refusal in a row.
+- A sync's time goes on merging, not on requests: production synced about
+  5,000 titles in 42 minutes (roughly half a second a title), of which the
+  100 requests take 4 minutes at 25 a minute. Expect a first `--all` to take
+  about 3 hours for anime (~20,000 titles, ~500 requests) and most of a day
+  for manga (100,000+ titles, ~2,100 requests). A first `--from-catalog` is
+  ~240 requests for 12,000 anime and ~1,650 for 82,000 works, plus the merge
+  of each title AniList has. Later runs skip titles whose AniList record is
+  unchanged.
 
 ## Deployment
 
@@ -230,3 +260,15 @@ Kubernetes CronJobs (for example a weekly `scrape new` + `scrape -n` pass, a
 anime then manga). Each sync first runs `anime-scraper migrate up` as a
 Job with the same image, so a release's schema is in place before its first
 scrape.
+
+A full AniList sync is not `--updated-since` with an old date (that stops at
+5,000 titles). Run, as one-off Jobs or a monthly CronJob, with an
+`activeDeadlineSeconds` that allows for the times above:
+
+```bash
+anime-scraper sync anilist --kind anime --all
+anime-scraper sync anilist --kind manga --all
+# and/or, to match every title we already have whatever AniList's cap does:
+anime-scraper sync anilist --kind anime --from-catalog
+anime-scraper sync anilist --kind manga --from-catalog
+```

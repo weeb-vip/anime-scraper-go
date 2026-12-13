@@ -35,6 +35,8 @@ anime-scraper deduplicate
 anime-scraper validate
 anime-scraper migrate up|down                            # new: golang-migrate
 anime-scraper sync anilist --season WINTER_2027 [--kind anime|manga] [--ids 5114,21] [--updated-since 7d] [--limit N] [--dry-run]
+anime-scraper sync anilist --kind manga --all             # every title, by start date windows (past the 5,000 cap)
+anime-scraper sync anilist --kind anime --from-catalog [--include-matched]   # our mal_ids via idMal_in
 anime-scraper taxonomy load                              # insert missing tags/aliases from tags.yaml
 anime-scraper taxonomy retag                             # re-derive media_tag for every title
 ```
@@ -63,7 +65,9 @@ anime-scraper taxonomy retag                             # re-derive media_tag f
   AniList's idMal; never by title), merger (field precedence in
   `precedence.go` — the one place to change who wins a field), `Syncer`.
   `anilist/` is the AniList GraphQL client (rate limited, see client.go) and
-  mapping, with recorded responses in `testdata/`. `scrape.go` is
+  mapping, with recorded responses in `testdata/`. AniList answers no query
+  past 5,000 titles (page 100 of 50); `walk.go` stops there and Warns, and
+  the full walk (`--all`) splits start-date windows instead. `scrape.go` is
   `ScrapeMerge`: the MAL handlers' way into the same merger (see Rules).
 - `internal/progress/` — per-item events to NATS JetStream
   (`scrape.runs.<run>.items`). The JSON is a contract with scraper-api's
