@@ -66,13 +66,26 @@ type Repository interface {
 	// the way in.
 	Upsert(ctx context.Context, in *Work, skipOnUpdate ...string) (*Work, error)
 	// Insert writes a new row with a fresh id; nil fields take the defaults.
+	// When another work holds the mal_id the error wraps ErrMalIDTaken.
 	Insert(ctx context.Context, in *Work) (*Work, error)
 	// UpdateColumns sets exactly cols on the row (and moves updated_at).
 	UpdateColumns(ctx context.Context, id string, cols map[string]any) error
 	// RestoreMalID sets the work's mal_id back to prev (nil: NULL), only
-	// while it is malID, saying whether it changed anything. prev equal to
-	// malID changes nothing. mal_id is unique: when another work holds
-	// prev (found first, or a unique violation in a race) the work gets
-	// NULL instead and heldBy names that work.
-	RestoreMalID(ctx context.Context, id string, malID int, prev *int) (restored bool, heldBy string, err error)
+	// while it is malID. prev equal to malID changes nothing. mal_id is
+	// unique: when another work holds prev (found first, or a unique
+	// violation in a race) the work gets NULL instead, HeldBy names that
+	// work and Reason says why. A violation with no holder to be found is
+	// retried once, then NULL with a Reason. Never an error for any of it.
+	RestoreMalID(ctx context.Context, id string, malID int, prev *int) (MalIDRestore, error)
+}
+
+// MalIDRestore is what RestoreMalID did.
+type MalIDRestore struct {
+	// Changed: the work's mal_id was rewritten (to prev, or to NULL).
+	Changed bool
+	// HeldBy is the work holding prev, when the work got NULL for it.
+	HeldBy string
+	// Reason, when set, says why the work was left with no mal_id instead
+	// of prev; for an Info line.
+	Reason string
 }

@@ -177,13 +177,9 @@ func (s *mangaPageScraper) Handle(ctx context.Context, data progress.Data) error
 			// it this mal_id (unique): put back the one it had, so the
 			// external_id's work takes it on the next match instead of
 			// finding it held.
-			restored, err := restoreWorkMalID(ctx, d, res, *scraped.MalID)
+			cleared, err := restoreWorkMalID(ctx, d, res, *scraped.MalID)
 			if err != nil {
 				return err
-			}
-			cleared := ""
-			if restored {
-				cleared = " (its previous mal_id restored)"
 			}
 			if res.MalIDHeldBy != "" {
 				firstHeldBy, firstMatched, firstBy = res.MalIDHeldBy, res.Work.ID, res.MatchedBy
@@ -361,17 +357,30 @@ func mangaString(s *string) string {
 }
 
 // restoreWorkMalID gives a matched work back the mal_id it had before the
-// scrape wrote malID to it. When another work holds that one by now
-// (work.mal_id is unique) the work is left with none, which the scraper
-// resolves itself: logged at Info naming the holder.
-func restoreWorkMalID(ctx context.Context, d *Deps, res *work.WorkUpsert, malID int) (bool, error) {
-	restored, heldBy, err := d.Works.RestoreMalID(ctx, res.Work.ID, malID, res.PreviousMalID)
+// scrape wrote malID to it, and returns the suffix for the line reporting
+// the work. When that id cannot be restored (another work holds it by now:
+// work.mal_id is unique) the work is left with none, which the scraper
+// resolves itself: logged at Info with the reason, and no suffix.
+func restoreWorkMalID(ctx context.Context, d *Deps, res *work.WorkUpsert, malID int) (string, error) {
+	r, err := d.Works.RestoreMalID(ctx, res.Work.ID, malID, res.PreviousMalID)
 	if err != nil {
-		return false, err
+		return "", err
 	}
-	if heldBy != "" {
-		d.Log.Info(ctx, "Work %s's previous mal_id %d is held by work %s now; work %s is left without a mal_id",
-			res.Work.ID, *res.PreviousMalID, heldBy, res.Work.ID)
+	if r.Reason != "" {
+		d.Log.Info(ctx, "Work %s is left without a mal_id: %s", res.Work.ID, r.Reason)
+		return "", nil
 	}
-	return restored, nil
+	return restoreSuffix(r.Changed, res.PreviousMalID), nil
+}
+
+// restoreSuffix says what giving a row its mal_id back did.
+func restoreSuffix(changed bool, prev *int) string {
+	switch {
+	case !changed:
+		return ""
+	case prev == nil:
+		return " (its mal_id cleared)"
+	default:
+		return " (its previous mal_id restored)"
+	}
 }

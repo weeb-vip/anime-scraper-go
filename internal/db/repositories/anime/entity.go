@@ -49,6 +49,9 @@ type Repository interface {
 	// Insert writes a new row with a fresh id, never matching an existing
 	// one (no title matching); nil and empty fields take the defaults.
 	Insert(ctx context.Context, in *Anime) (*Anime, error)
+	// InsertAt inserts a row with in.ID (a deleted row's id, revived), never
+	// updating one: when that id exists the error wraps ErrIDTaken.
+	InsertAt(ctx context.Context, in *Anime) (*Anime, error)
 	// UpdateColumns sets exactly cols on the row (and moves updated_at).
 	UpdateColumns(ctx context.Context, id string, cols map[string]any) error
 	// RestoreMalID sets the row's mal_id back to prev (nil: NULL), only

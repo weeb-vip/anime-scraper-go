@@ -2,6 +2,8 @@ package work
 
 import (
 	"context"
+	"errors"
+	"fmt"
 
 	"github.com/google/uuid"
 	"github.com/weeb-vip/anime-scraper-go/internal/db"
@@ -115,44 +117,54 @@ func (r *WorkRepository) Insert(ctx context.Context, in *Work) (*Work, error) {
 	}
 	var out Work
 	if err := rowsql.Insert(ctx, r.db.DB, table, clean, &out); err != nil {
+		if rowsql.IsUniqueViolation(err) {
+			// The id is fresh, so the unique key hit is mal_id.
+			return nil, fmt.Errorf("%w: %w", ErrMalIDTaken, err)
+		}
 		return nil, err
 	}
 	return &out, nil
 }
 
-func (r *WorkRepository) RestoreMalID(ctx context.Context, id string, malID int, prev *int) (bool, string, error) {
+func (r *WorkRepository) RestoreMalID(ctx context.Context, id string, malID int, prev *int) (MalIDRestore, error) {
+	var out MalIDRestore
 	if prev != nil && *prev == malID {
-		return false, "", nil
+		return out, nil
 	}
-	set := func(v any) (bool, error) {
+	set := func(v any) error {
 		n, err := rowsql.Update(ctx, r.db.DB, table, map[string]any{"mal_id": v}, true, nil, "id = ? AND mal_id = ?", id, malID)
-		return n > 0, err
+		out.Changed = n > 0
+		return err
 	}
 	if prev == nil {
-		ok, err := set(nil)
-		return ok, "", err
+		return out, set(nil)
 	}
 	holder, err := r.FindByMalID(ctx, *prev)
 	if err != nil {
-		return false, "", err
+		return out, err
 	}
-	if holder == nil || holder.ID == id {
-		ok, err := set(*prev)
+	// A unique violation whose holder cannot be found (it let go of the
+	// id again) is tried once more; a second one leaves NULL.
+	for try := 0; holder == nil || holder.ID == id; try++ {
+		if try == 2 {
+			out.Reason = fmt.Sprintf("its previous mal_id %d was taken twice while restoring it (unique violation, no holder found)", *prev)
+			return out, set(nil)
+		}
+		err := set(*prev)
 		if !rowsql.IsUniqueViolation(err) {
-			return ok, "", err
+			return out, err
 		}
-		// Taken since the check: fall through to NULL.
 		if holder, err = r.FindByMalID(ctx, *prev); err != nil {
-			return false, "", err
+			return out, err
 		}
 	}
-	heldBy := ""
-	if holder != nil {
-		heldBy = holder.ID
-	}
-	ok, err := set(nil)
-	return ok, heldBy, err
+	out.HeldBy = holder.ID
+	out.Reason = fmt.Sprintf("its previous mal_id %d is held by work %s", *prev, holder.ID)
+	return out, set(nil)
 }
+
+// ErrMalIDTaken is Insert's error when another work holds the mal_id.
+var ErrMalIDTaken = errors.New("work: mal_id already held by another work")
 
 func (r *WorkRepository) UpdateColumns(ctx context.Context, id string, cols map[string]any) error {
 	if len(cols) == 0 {

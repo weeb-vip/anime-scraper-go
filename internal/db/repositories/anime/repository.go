@@ -2,6 +2,8 @@ package anime
 
 import (
 	"context"
+	"errors"
+	"fmt"
 
 	"github.com/google/uuid"
 	"github.com/weeb-vip/anime-scraper-go/internal/db"
@@ -58,6 +60,25 @@ func (r *AnimeRepository) RestoreMalID(ctx context.Context, id string, malID int
 	n, err := rowsql.Update(ctx, r.db.DB, table, map[string]any{"mal_id": v}, true, nil, "id = ? AND mal_id = ?", id, malID)
 	return n > 0, err
 }
+
+func (r *AnimeRepository) InsertAt(ctx context.Context, in *Anime) (*Anime, error) {
+	if in.ID == "" {
+		return nil, errors.New("anime: InsertAt needs an id")
+	}
+	clean := types.Columns(in, types.Truthy, "created_at", "updated_at")
+	clean["id"] = in.ID
+	var out Anime
+	if err := rowsql.Insert(ctx, r.db.DB, table, clean, &out); err != nil {
+		if rowsql.IsUniqueViolation(err) {
+			return nil, fmt.Errorf("%w: %w", ErrIDTaken, err)
+		}
+		return nil, err
+	}
+	return &out, nil
+}
+
+// ErrIDTaken is InsertAt's error when a row with that id exists.
+var ErrIDTaken = errors.New("anime: id already exists")
 
 func (r *AnimeRepository) UpdateColumns(ctx context.Context, id string, cols map[string]any) error {
 	if len(cols) == 0 {

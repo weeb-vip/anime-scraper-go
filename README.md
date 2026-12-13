@@ -165,7 +165,10 @@ the owner of the row:
   unresolved URLs; a row revived under a deleted id a link still names is
   deleted and its links left alone), and a matched row gets its `mal_id`
   back. A `work.mal_id` another work has taken meanwhile is never
-  restored: the work is left with none and the holder is logged at Info. Merged
+  restored: the work is left with none and the reason (the holder) is
+  logged at Info. A row counts as created only when this scrape inserted
+  it: a work with the MAL id, or an anime revived under a link's deleted
+  id, that another worker inserted first is a match and is never deleted. Merged
   strings are trimmed, as MAL's stored record reads back, so a MAL-owned
   column does not flip between scrape and sync.
 

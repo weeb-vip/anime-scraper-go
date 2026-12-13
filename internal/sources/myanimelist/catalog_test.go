@@ -644,10 +644,63 @@ func TestMangaPageScraper_RestoreFindsThePreviousMalIDHeld(t *testing.T) {
 		t.Fatal(err)
 	}
 	info := strings.Join(h.log.at(logger.LevelInfo), "\n")
-	if !strings.Contains(info, "Work work-1's previous mal_id 9999 is held by work work-other now; work work-1 is left without a mal_id") {
+	if !strings.Contains(info, "Work work-1 is left without a mal_id: its previous mal_id 9999 is held by work work-other") {
 		t.Errorf("holder not reported:\n%s", info)
 	}
+	// Left NULL for a holder: the duplicate line says nothing more.
+	if strings.Contains(info, "restored)") || strings.Contains(info, "cleared)") {
+		t.Errorf("suffix on a work left NULL for a holder:\n%s", info)
+	}
 	if w := h.log.at(logger.LevelWarn); len(w) != 0 {
+		t.Errorf("warnings = %q", w)
+	}
+}
+
+// What giving a row its mal_id back did, in the duplicate line: restored
+// for an earlier id, cleared when it had none.
+func TestAnimePageScraper_RestoreSuffix(t *testing.T) {
+	for _, c := range []struct {
+		prev *int
+		want string
+	}{{ptrTo(9999), "may be a duplicate (its previous mal_id restored)"}, {nil, "may be a duplicate (its mal_id cleared)"}} {
+		h := newAPHarness(t, map[string]string{fmabURL: "anime-5114-fmab.html"})
+		h.deps.Catalog = &fakeCatalog{foreignOnce: "anime-winner"}
+		h.anime.result.PreviousMalID = c.prev
+		h.anime.after = &anime.MalUpsert{MatchedBy: "external_id"}
+		if err := NewAnimePageScraper(h.deps).Handle(h.ctx, progress.Data{"url": fmabURL}); err != nil {
+			t.Fatal(err)
+		}
+		if !strings.Contains(h.log.String(), c.want) {
+			t.Errorf("prev %s: want %q in\n%s", intOrNil(c.prev), c.want, h.log.String())
+		}
+	}
+	if s := restoreSuffix(false, ptrTo(1)); s != "" {
+		t.Errorf("nothing changed, suffix %q", s)
+	}
+}
+
+// The first write moved the link off a third row; the scrape then moved
+// to the external_id's title. That third row is still reported, once.
+func TestAnimePageScraper_ForeignMatchKeepsTheFirstRepoint(t *testing.T) {
+	h := newAPHarness(t, map[string]string{fmabURL: "anime-5114-fmab.html"})
+	h.deps.Catalog = &fakeCatalog{foreignOnce: "anime-winner"}
+	h.anime.result.MatchedBy = "external_id"
+	h.anime.result.RepointedFrom = "anime-third"
+	h.anime.after = &anime.MalUpsert{MatchedBy: "external_id", RepointedFrom: "anime-1"}
+	if err := NewAnimePageScraper(h.deps).Handle(h.ctx, progress.Data{"url": fmabURL}); err != nil {
+		t.Fatal(err)
+	}
+	logs := h.log.String()
+	if !strings.Contains(logs, "from anime anime-third to anime anime-1 (matched by external_id) before the scrape moved to anime-winner; anime-third may be a duplicate") {
+		t.Errorf("first repoint not reported:\n%s", logs)
+	}
+	if n := strings.Count(logs, "anime-third may be a duplicate"); n != 1 {
+		t.Errorf("reported %d times", n)
+	}
+	if n := strings.Count(logs, "anime-1 may be a duplicate"); n != 1 {
+		t.Errorf("row left behind reported %d times:\n%s", n, logs)
+	}
+	if w := h.scope.Warnings(); len(w) != 0 {
 		t.Errorf("warnings = %q", w)
 	}
 }

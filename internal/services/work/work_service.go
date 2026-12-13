@@ -2,12 +2,14 @@ package work
 
 import (
 	"context"
+	"errors"
 	"strconv"
 
 	"github.com/weeb-vip/anime-scraper-go/internal/db/repositories/external_id"
 	linkrepo "github.com/weeb-vip/anime-scraper-go/internal/db/repositories/myanimelist_link"
 	workrepo "github.com/weeb-vip/anime-scraper-go/internal/db/repositories/work"
 	"github.com/weeb-vip/anime-scraper-go/internal/db/repositories/work_character_link"
+	"github.com/weeb-vip/anime-scraper-go/internal/db/types"
 )
 
 type WorkService struct {
@@ -42,13 +44,32 @@ func (s *WorkService) UpsertFromMyAnimeList(ctx context.Context, w *workrepo.Wor
 		return nil, err
 	}
 	if id == "" {
-		// Upsert, not Insert: it cleans the list columns the way the scrape
-		// always has. Nothing has this mal_id, so it inserts.
-		saved, err := s.Works.Upsert(ctx, &data)
-		if err != nil {
+		// Insert only: Created must mean this call made the row (a caller
+		// may delete it). Lists are cleaned as Upsert cleans them.
+		ins := data
+		if ins.Authors != nil {
+			ins.Authors = types.JSONList(types.CleanScrapedList(ins.Authors))
+		}
+		if ins.TitleSynonyms != nil {
+			ins.TitleSynonyms = types.JSONList(types.CleanScrapedList(ins.TitleSynonyms))
+		}
+		saved, err := s.Works.Insert(ctx, &ins)
+		if err == nil {
+			return &WorkUpsert{Work: saved, Created: true, MatchedBy: MatchedByNone}, nil
+		}
+		if !errors.Is(err, workrepo.ErrMalIDTaken) || data.MalID == nil {
 			return nil, err
 		}
-		return &WorkUpsert{Work: saved, Created: true, MatchedBy: MatchedByNone}, nil
+		// Another worker inserted this mal_id since the match: that work
+		// is the match, updated like any other.
+		holder, ferr := s.Works.FindByMalID(ctx, *data.MalID)
+		if ferr != nil {
+			return nil, ferr
+		}
+		if holder == nil {
+			return nil, err
+		}
+		id, by, row = holder.ID, MatchedByMalID, holder
 	}
 	res := &WorkUpsert{MatchedBy: by}
 	if row != nil {
@@ -187,7 +208,7 @@ func (s *WorkService) Create(ctx context.Context, w *workrepo.Work) (*workrepo.W
 	return s.Works.Insert(ctx, w)
 }
 
-func (s *WorkService) RestoreMalID(ctx context.Context, id string, malID int, prev *int) (bool, string, error) {
+func (s *WorkService) RestoreMalID(ctx context.Context, id string, malID int, prev *int) (workrepo.MalIDRestore, error) {
 	return s.Works.RestoreMalID(ctx, id, malID, prev)
 }
 

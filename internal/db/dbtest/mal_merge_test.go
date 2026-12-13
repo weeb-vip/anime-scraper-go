@@ -5,6 +5,7 @@ package dbtest
 import (
 	"bytes"
 	"context"
+	"fmt"
 	"io"
 	"os"
 	"path/filepath"
@@ -928,9 +929,9 @@ func TestMALMangaScrapeForeignMatchConvergesOnExternalIDTitle(t *testing.T) {
 		assert.Equal(t, 1, strings.Count(h.logs.String(), b.ID+" may be a duplicate"), "B reported once:\n%s", h.logs.String())
 
 		// RestoreMalID touches only a row still holding the given id.
-		changed, _, err := repo.RestoreMalID(ctx(), a.ID, 268, nil)
+		restore, err := repo.RestoreMalID(ctx(), a.ID, 268, nil)
 		require.NoError(t, err)
-		assert.False(t, changed)
+		assert.False(t, restore.Changed)
 		assert.Equal(t, int64(267), rawInt(t, `SELECT mal_id FROM work WHERE id = ?`, a.ID))
 	}
 }
@@ -1058,10 +1059,11 @@ func TestWorkRestoreMalIDNeverTakesAHeldID(t *testing.T) {
 	c, err := repo.Insert(ctx(), &work.Work{TitleEn: ptr("C"), MalID: ptr(9999)})
 	require.NoError(t, err)
 
-	restored, heldBy, err := repo.RestoreMalID(ctx(), b.ID, 267, ptr(9999))
+	r, err := repo.RestoreMalID(ctx(), b.ID, 267, ptr(9999))
 	require.NoError(t, err)
-	assert.True(t, restored)
-	assert.Equal(t, c.ID, heldBy)
+	assert.True(t, r.Changed)
+	assert.Equal(t, c.ID, r.HeldBy)
+	assert.Contains(t, r.Reason, "held by work "+c.ID)
 	assert.Nil(t, rawString(t, `SELECT mal_id::text FROM work WHERE id = ?`, b.ID))
 
 	// The race: another writer has given C 9999 but not committed, so the
@@ -1076,20 +1078,21 @@ func TestWorkRestoreMalIDNeverTakesAHeldID(t *testing.T) {
 		time.Sleep(300 * time.Millisecond)
 		other.Commit()
 	}()
-	restored, heldBy, err = repo.RestoreMalID(ctx(), b.ID, 267, ptr(9999))
+	r, err = repo.RestoreMalID(ctx(), b.ID, 267, ptr(9999))
 	require.NoError(t, err)
-	assert.True(t, restored)
-	assert.Equal(t, c.ID, heldBy)
+	assert.True(t, r.Changed)
+	assert.Equal(t, c.ID, r.HeldBy)
 	assert.Nil(t, rawString(t, `SELECT mal_id::text FROM work WHERE id = ?`, b.ID))
 	assert.Equal(t, int64(9999), rawInt(t, `SELECT mal_id FROM work WHERE id = ?`, c.ID))
 
 	// Free: restored as it was.
 	require.NoError(t, database.DB.Exec(`UPDATE work SET mal_id = NULL WHERE id = ?`, c.ID).Error)
 	require.NoError(t, database.DB.Exec(`UPDATE work SET mal_id = 267 WHERE id = ?`, b.ID).Error)
-	restored, heldBy, err = repo.RestoreMalID(ctx(), b.ID, 267, ptr(9999))
+	r, err = repo.RestoreMalID(ctx(), b.ID, 267, ptr(9999))
 	require.NoError(t, err)
-	assert.True(t, restored)
-	assert.Empty(t, heldBy)
+	assert.True(t, r.Changed)
+	assert.Empty(t, r.HeldBy)
+	assert.Empty(t, r.Reason)
 	assert.Equal(t, int64(9999), rawInt(t, `SELECT mal_id FROM work WHERE id = ?`, b.ID))
 }
 
@@ -1121,4 +1124,156 @@ func TestMALMangaScrapeRestoreFindsTheOldMalIDTaken(t *testing.T) {
 	assert.Nil(t, rawString(t, `SELECT mal_id::text FROM work WHERE id = ?`, b.ID))
 	assert.Equal(t, int64(9999), rawInt(t, `SELECT mal_id FROM work WHERE id = ?`, c.ID))
 	assert.Contains(t, h.logs.String(), "previous mal_id 9999 is held by work "+c.ID)
+}
+
+// A unique violation with no holder to be found is tried once more; a
+// second one leaves NULL with a reason, never an error. A trigger raises
+// the violation (failures times) in place of the other writer.
+func TestWorkRestoreMalIDRetriesAVanishedHolder(t *testing.T) {
+	repo := work.NewWorkRepository(database)
+	for _, c := range []struct {
+		failures int
+		want     *string
+	}{{1, ptr("9999")}, {2, nil}} {
+		reset(t)
+		b, err := repo.Insert(ctx(), &work.Work{TitleEn: ptr("B"), MalID: ptr(267)})
+		require.NoError(t, err)
+		// A sequence, not a counter row: nextval is not rolled back with
+		// the statement the trigger fails.
+		require.NoError(t, database.DB.Exec(`DROP SEQUENCE IF EXISTS test_fail_seq`).Error)
+		require.NoError(t, database.DB.Exec(`CREATE SEQUENCE test_fail_seq`).Error)
+		t.Cleanup(func() { database.DB.Exec(`DROP SEQUENCE IF EXISTS test_fail_seq`) })
+		require.NoError(t, database.DB.Exec(fmt.Sprintf(`CREATE OR REPLACE FUNCTION test_fail_9999() RETURNS trigger AS $$
+			BEGIN
+				IF NEW.mal_id = 9999 AND nextval('test_fail_seq') <= %d THEN
+					RAISE EXCEPTION 'taken' USING ERRCODE = 'unique_violation';
+				END IF;
+				RETURN NEW;
+			END $$ LANGUAGE plpgsql`, c.failures)).Error)
+		require.NoError(t, database.DB.Exec(`CREATE TRIGGER test_fail_9999 BEFORE UPDATE ON work FOR EACH ROW EXECUTE FUNCTION test_fail_9999()`).Error)
+
+		r, err := repo.RestoreMalID(ctx(), b.ID, 267, ptr(9999))
+		require.NoError(t, database.DB.Exec(`DROP FUNCTION test_fail_9999() CASCADE`).Error)
+		require.NoError(t, err)
+		assert.True(t, r.Changed)
+		assert.Empty(t, r.HeldBy)
+		assert.Equal(t, c.want, rawString(t, `SELECT mal_id::text FROM work WHERE id = ?`, b.ID), "%d failures", c.failures)
+		if c.want == nil {
+			assert.Contains(t, r.Reason, "taken twice")
+		} else {
+			assert.Empty(t, r.Reason)
+		}
+	}
+}
+
+// insertsFirst is a work repository where "another worker" inserts a work
+// with the same mal_id just before this scrape's insert.
+type insertsFirst struct {
+	work.Repository
+	rival *work.Work
+}
+
+func (r *insertsFirst) Insert(ctx context.Context, in *work.Work) (*work.Work, error) {
+	if r.rival == nil && in.MalID != nil {
+		var err error
+		if r.rival, err = r.Repository.Insert(ctx, &work.Work{TitleEn: ptr("Rival"), MalID: in.MalID}); err != nil {
+			return nil, err
+		}
+	}
+	return r.Repository.Insert(ctx, in)
+}
+
+func (r *insertsFirst) Upsert(ctx context.Context, in *work.Work, skip ...string) (*work.Work, error) {
+	if r.rival == nil && in.ID == "" && in.MalID != nil {
+		var err error
+		if r.rival, err = r.Repository.Insert(ctx, &work.Work{TitleEn: ptr("Rival"), MalID: in.MalID}); err != nil {
+			return nil, err
+		}
+	}
+	return r.Repository.Upsert(ctx, in, skip...)
+}
+
+// A work with the MAL id inserted by another worker between this scrape's
+// match and its write is a match, not this scrape's creation: it is never
+// deleted when the scrape then moves to the external_id's work.
+func TestMALMangaScrapeNeverDeletesAWorkInsertedMeanwhile(t *testing.T) {
+	const hellsing = "https://myanimelist.net/manga/267/Hellsing"
+	resetCatalog(t)
+	h := newMALHarness(t, map[string]string{hellsing: "manga-267-hellsing.html"})
+	repo := &insertsFirst{Repository: work.NewWorkRepository(database)}
+	svc := newWorkService().(*workservice.WorkService)
+	svc.Works = repo
+	h.works, h.deps.Works = svc, svc
+	a, err := repo.Repository.Insert(ctx(), &work.Work{TitleEn: ptr("Hellsing (sync)")})
+	require.NoError(t, err)
+	h.deps.Catalog = &racingCatalog{CatalogMerge: h.deps.Catalog, before: func() {
+		_, err := h.data.LinkExternalID(ctx(), &external_id.ExternalID{MediaKind: "work", Source: "myanimelist", SourceID: "267", MediaID: a.ID, MatchedBy: external_id.MatchedSource})
+		require.NoError(t, err)
+	}}
+	h.scrapeManga(t, hellsing)
+
+	require.NotNil(t, repo.rival)
+	assert.Equal(t, int64(1), rawInt(t, `SELECT count(*) FROM work WHERE id = ?`, repo.rival.ID), "the rival's work is never deleted")
+	assert.Equal(t, int64(2), rawInt(t, `SELECT count(*) FROM work`))
+	assert.Equal(t, int64(267), rawInt(t, `SELECT mal_id FROM work WHERE id = ?`, repo.rival.ID))
+	r, err := h.links.Resolve(ctx(), hellsing)
+	require.NoError(t, err)
+	assert.Equal(t, a.ID, r.RecordID)
+}
+
+// revivesFirst is an anime repository where "another worker" revives the
+// deleted id a link names just before this scrape writes it.
+type revivesFirst struct {
+	anime.Repository
+	id      string
+	revived bool
+}
+
+func (r *revivesFirst) revive(ctx context.Context, in *anime.Anime) error {
+	if r.revived || in.ID != r.id {
+		return nil
+	}
+	r.revived = true
+	_, err := r.Repository.InsertAt(ctx, &anime.Anime{ID: r.id, TitleEn: ptr("Revived elsewhere")})
+	return err
+}
+
+func (r *revivesFirst) InsertAt(ctx context.Context, in *anime.Anime) (*anime.Anime, error) {
+	if err := r.revive(ctx, in); err != nil {
+		return nil, err
+	}
+	return r.Repository.InsertAt(ctx, in)
+}
+
+func (r *revivesFirst) Upsert(ctx context.Context, in *anime.Anime, skip ...string) (*anime.Anime, error) {
+	if err := r.revive(ctx, in); err != nil {
+		return nil, err
+	}
+	return r.Repository.Upsert(ctx, in, skip...)
+}
+
+// The anime side: a deleted id the link names, revived by another worker
+// between this scrape's match and its write, is a match: never deleted.
+func TestMALScrapeNeverDeletesARowRevivedMeanwhile(t *testing.T) {
+	resetCatalog(t)
+	h := newMALHarness(t, map[string]string{fmabMalURL: "anime-5114-fmab.html"})
+	dead := uuid.NewString()
+	repo := &revivesFirst{Repository: anime.NewAnimeRepository(database), id: dead}
+	svc := newAnimeService().(*animeservice.AnimeService)
+	svc.Anime = repo
+	h.anime, h.deps.Anime = svc, svc
+	_, err := h.links.Record(ctx(), linkrepo.UpsertInput{Name: "FMA:B", Link: fmabMalURL, Type: linkrepo.RecordAnime, AnimeID: dead})
+	require.NoError(t, err)
+	a, err := repo.Repository.Insert(ctx(), &anime.Anime{TitleEn: ptr("FMA:B (sync)")})
+	require.NoError(t, err)
+	h.deps.Catalog = &racingCatalog{CatalogMerge: h.deps.Catalog, before: func() {
+		_, err := h.data.LinkExternalID(ctx(), &external_id.ExternalID{MediaKind: "anime", Source: "myanimelist", SourceID: "5114", MediaID: a.ID, MatchedBy: external_id.MatchedSource})
+		require.NoError(t, err)
+	}}
+	h.scrapeAnime(t, fmabMalURL)
+
+	assert.True(t, repo.revived)
+	assert.Equal(t, int64(1), rawInt(t, `SELECT count(*) FROM anime WHERE id = ?`, dead), "the revived row is never deleted")
+	assert.Nil(t, rawString(t, `SELECT mal_id::text FROM anime WHERE id = ?`, dead), "and keeps no MAL id")
+	assert.Equal(t, int64(5114), rawInt(t, `SELECT mal_id FROM anime WHERE id = ?`, a.ID))
 }

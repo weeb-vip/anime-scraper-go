@@ -112,7 +112,24 @@ func (s *AnimeService) UpsertFromMyAnimeList(ctx context.Context, in *animerepo.
 
 	var saved *animerepo.Anime
 	var previousMalID *int
+	if m.id != "" && m.created {
+		// A deleted row's id, re-inserted: insert only, so Created means
+		// this call made it. Another worker revived it first: then it is
+		// the match, updated like any other.
+		data.ID = m.id
+		saved, err = s.Anime.InsertAt(ctx, &data)
+		if errors.Is(err, animerepo.ErrIDTaken) {
+			if m.row, err = s.Anime.FindByID(ctx, m.id); err != nil {
+				return nil, err
+			}
+			m.created = false
+		} else if err != nil {
+			return nil, err
+		}
+	}
 	switch {
+	case m.created:
+		// inserted above
 	case m.id != "" && !m.created:
 		// The row as matching loaded it, before this write.
 		if m.row != nil {
@@ -120,9 +137,6 @@ func (s *AnimeService) UpsertFromMyAnimeList(ctx context.Context, in *animerepo.
 		}
 		data.ID = m.id
 		saved, err = s.Anime.Upsert(ctx, &data, skipOnUpdate...)
-	case m.id != "":
-		data.ID = m.id // a deleted row's id, re-inserted
-		saved, err = s.Anime.Upsert(ctx, &data)
 	default:
 		saved, err = s.Anime.Insert(ctx, &data)
 	}

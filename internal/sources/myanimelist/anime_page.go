@@ -82,6 +82,10 @@ func (s *animePageScraper) Handle(ctx context.Context, data progress.Data) error
 	// duplicate is a matched row the scrape left for the external_id's
 	// title, already reported as a possible duplicate.
 	duplicate := ""
+	// firstRepointed is the row the first write moved the MAL link off
+	// (to firstMatched), before the loop moved on from it; foreign is the
+	// title the loop moved to.
+	var firstRepointed, firstMatched, firstBy, foreign string
 	for attempt := 0; ; attempt++ {
 		if res, err = d.Anime.UpsertFromMyAnimeList(ctx, scraped, malURL, name, merged); err != nil {
 			return err
@@ -121,6 +125,7 @@ func (s *animePageScraper) Handle(ctx context.Context, data progress.Data) error
 		// recorded it between this scrape's match and its merge. Match
 		// again, which now finds that title by external_id, so every write
 		// below goes to it.
+		firstRepointed, firstMatched, firstBy, foreign = res.RepointedFrom, res.Anime.ID, res.MatchedBy, plan.Foreign
 		if res.Created {
 			// The row this scrape just inserted is a duplicate nothing else
 			// refers to yet.
@@ -138,16 +143,21 @@ func (s *animePageScraper) Handle(ctx context.Context, data progress.Data) error
 			if err != nil {
 				return err
 			}
-			cleared := ""
-			if restored {
-				cleared = " (its previous mal_id restored)"
-			}
+			cleared := restoreSuffix(restored, res.PreviousMalID)
 			d.Log.Info(ctx, "Anime %s for %s is the MyAnimeList id's title (external_id); the scrape matched anime %s by %s and moves to %s; %s may be a duplicate%s",
 				plan.Foreign, malURL, res.Anime.ID, res.MatchedBy, plan.Foreign, res.Anime.ID, cleared)
 			duplicate = res.Anime.ID
 		}
 	}
 	saved := res.Anime
+	// The first write's repoint, unless that row is already reported (the
+	// row left behind, or the final repoint below) or is the title the
+	// scrape converged on.
+	if firstRepointed != "" && firstRepointed != duplicate && firstRepointed != saved.ID &&
+		firstRepointed != foreign && firstRepointed != res.RepointedFrom {
+		d.Log.Info(ctx, "Repointed MyAnimeList link %s from anime %s to anime %s (matched by %s) before the scrape moved to %s; %s may be a duplicate",
+			malURL, firstRepointed, firstMatched, firstBy, saved.ID, firstRepointed)
+	}
 	// The row the loop left is reported once, there.
 	if res.RepointedFrom != "" && res.RepointedFrom != duplicate {
 		// Resolved here, so not a warning: external_id (the catalog's match)
