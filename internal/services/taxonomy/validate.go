@@ -47,7 +47,8 @@ func ParseSeed(b []byte) (seed.File, error) {
 
 // ValidKey reports whether key is in source's key format (internal/taxonomy
 // key.go): MAL "anime:<id>"/"manga:<id>", AniList "genre:<KeyFor(name)>" or
-// "tag:<id>", Kitsu "category:<id>", any other source KeyFor(name).
+// "tag:<id>", Kitsu "category:<id>", MangaUpdates "genre:<KeyFor(name)>" or
+// "category:<KeyFor(name)>", any other source KeyFor(name).
 func ValidKey(source, key string) error {
 	if key == "" {
 		return errors.New("empty key")
@@ -67,6 +68,12 @@ func ValidKey(source, key string) error {
 		}
 	case taxonomy.SourceKitsu:
 		ok = kitsuKey.MatchString(key)
+	case taxonomy.SourceMangaUpdate:
+		name, isGenre := strings.CutPrefix(key, "genre:")
+		if !isGenre {
+			name, isGenre = strings.CutPrefix(key, "category:")
+		}
+		ok = isGenre && name != "" && taxonomy.KeyFor(name) == name
 	default:
 		ok = taxonomy.KeyFor(key) == key
 	}
