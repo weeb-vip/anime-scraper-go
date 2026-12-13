@@ -42,3 +42,10 @@ func (r *FieldProvenanceRepository) SetLocked(ctx context.Context, kind, mediaID
 		SET "locked" = EXCLUDED."locked", "updated_at" = CURRENT_TIMESTAMP`,
 		kind, mediaID, field, source, locked).Error
 }
+
+func (r *FieldProvenanceRepository) ClearSource(ctx context.Context, kind, mediaID, source string) error {
+	return r.db.DB.WithContext(ctx).Exec(`
+		DELETE FROM "field_provenance"
+		WHERE "media_kind" = ? AND "media_id" = ? AND "source" = ? AND NOT "locked"`,
+		kind, mediaID, source).Error
+}

@@ -28,9 +28,10 @@ func load(t *testing.T) seed.File {
 var (
 	slugRe = regexp.MustCompile(`^[a-z0-9]+(-[a-z0-9]+)*$`)
 	keyRe  = map[string]*regexp.Regexp{
-		"myanimelist": regexp.MustCompile(`^(anime|manga):[1-9][0-9]*$`),
-		"anilist":     regexp.MustCompile(`^(genre:\S.*|tag:[1-9][0-9]*)$`),
-		"mangadex":    regexp.MustCompile(`^tag:[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$`),
+		"myanimelist":  regexp.MustCompile(`^(anime|manga):[1-9][0-9]*$`),
+		"anilist":      regexp.MustCompile(`^(genre:\S.*|tag:[1-9][0-9]*)$`),
+		"mangadex":     regexp.MustCompile(`^tag:[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$`),
+		"mangaupdates": regexp.MustCompile(`^genre:\S.*$`),
 	}
 	categories = map[string]bool{
 		string(taxonomy.CategoryGenre): true, string(taxonomy.CategoryTheme): true,
@@ -49,8 +50,8 @@ func checkKey(t *testing.T, where, source, key string, seen map[[2]string]string
 	if !re.MatchString(key) {
 		t.Errorf("%s: %s key %q has the wrong format", where, source, key)
 	}
-	if source == "anilist" && len(key) > 6 && key[:6] == "genre:" && taxonomy.KeyFor(key[6:]) != key[6:] {
-		t.Errorf("%s: anilist key %q is not KeyFor(name)", where, key)
+	if (source == "anilist" || source == "mangaupdates") && len(key) > 6 && key[:6] == "genre:" && taxonomy.KeyFor(key[6:]) != key[6:] {
+		t.Errorf("%s: %s key %q is not KeyFor(name)", where, source, key)
 	}
 	k := [2]string{source, key}
 	if prev, dup := seen[k]; dup {
@@ -174,6 +175,43 @@ func TestEverySourceTermIsCovered(t *testing.T) {
 	unmarshal(t, "sources/mangadex-tags.json", &md)
 	for _, tg := range md.Data {
 		want("mangadex", "tag:"+tg.ID, tg.Attributes.Name["en"])
+	}
+
+	for _, g := range mangaUpdatesGenres(t) {
+		want("mangaupdates", "genre:"+taxonomy.KeyFor(g.Genre), g.Genre)
+	}
+}
+
+type muGenre struct {
+	ID    int
+	Genre string
+}
+
+func mangaUpdatesGenres(t *testing.T) []muGenre {
+	t.Helper()
+	var genres []muGenre
+	unmarshal(t, "sources/mangaupdates-genres.json", &genres)
+	if len(genres) < 30 {
+		t.Fatalf("mangaupdates: only %d genres in sources", len(genres))
+	}
+	return genres
+}
+
+// MangaUpdates' sexual-content genres are adult here; its others are not.
+func TestMangaUpdatesAdultGenresAreAdult(t *testing.T) {
+	f := load(t)
+	adult := map[string]bool{}
+	for _, tg := range f.Tags {
+		for _, k := range tg.Aliases["mangaupdates"] {
+			adult[k] = tg.Adult
+		}
+	}
+	sexual := map[string]bool{"Adult": true, "Hentai": true, "Smut": true, "Lolicon": true, "Shotacon": true}
+	for _, g := range mangaUpdatesGenres(t) {
+		k := "genre:" + taxonomy.KeyFor(g.Genre)
+		if adult[k] != sexual[g.Genre] {
+			t.Errorf("mangaupdates %q: adult is %v, want %v", g.Genre, adult[k], sexual[g.Genre])
+		}
 	}
 }
 

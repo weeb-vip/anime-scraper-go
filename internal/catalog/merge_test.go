@@ -155,6 +155,27 @@ func TestMergeStaleSourceDemoted(t *testing.T) {
 	assert.Empty(t, plan.Stale)
 }
 
+// A retired id's stored record is not merged: the live source wins even
+// though the retired one is ahead of it in precedence.
+func TestMergeIgnoresARetiredIDsRecord(t *testing.T) {
+	mg, d, m, _ := newMerger()
+	m.rows["a1"] = Values{}
+	stored := animeRecord("1", "")
+	stored.Synopsis = ptr("Retired AniList synopsis")
+	raw, _ := json.Marshal(stored)
+	retired := now.Add(-time.Hour)
+	d.ids[key("anime", "anilist", "1")] = external_id.ExternalID{MediaKind: "anime", Source: "anilist", SourceID: "1", MediaID: "a1", RetiredAt: &retired}
+	d.records[key("anime", "anilist", "1")] = source_record.SourceRecord{
+		MediaKind: "anime", Source: "anilist", SourceID: "1", Record: string(raw), FetchedAt: now,
+	}
+	rec := &Record{
+		Ref:      Ref{Kind: taxonomy.MediaAnime, Source: taxonomy.SourceKitsu, SourceID: "k1"},
+		Synopsis: ptr("Live Kitsu synopsis"),
+	}
+	plan := mergeAndApply(t, mg, "a1", rec, false)
+	assert.Equal(t, "Live Kitsu synopsis", changed(plan)["synopsis"])
+}
+
 func TestMergePartialDates(t *testing.T) {
 	mg, _, m, _ := newMerger()
 
@@ -193,6 +214,10 @@ func TestMergeImageHighestResolution(t *testing.T) {
 	// through its provenance).
 	m.rows["a2"] = Values{FieldImage: Image{URL: "https://s4.anilist.co/big.jpg"}}
 	d.prov[key("anime", "a2", "image_url")] = provRow("a2", "image_url", "anilist")
+	// AniList still has a live record of a2 (without the image field).
+	alRaw, _ := json.Marshal(animeRecord("2", ""))
+	d.ids[key("anime", "anilist", "2")] = external_id.ExternalID{MediaKind: "anime", Source: "anilist", SourceID: "2", MediaID: "a2"}
+	d.records[key("anime", "anilist", "2")] = source_record.SourceRecord{MediaKind: "anime", Source: "anilist", SourceID: "2", Record: string(alRaw), FetchedAt: now}
 	rec2 := &Record{Ref: Ref{Kind: taxonomy.MediaAnime, Source: taxonomy.SourceKitsu, SourceID: "k"}, ImageURL: ptr("https://kitsu/small.jpg"), ImageWidth: ptr(100)}
 	plan = mergeAndApply(t, mg, "a2", rec2, false)
 	assert.NotContains(t, changed(plan), "image_url")

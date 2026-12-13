@@ -2,8 +2,10 @@ package catalog
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"strconv"
+	"strings"
 
 	"github.com/weeb-vip/anime-scraper-go/internal/db/repositories/external_id"
 	"github.com/weeb-vip/anime-scraper-go/internal/logger"
@@ -15,6 +17,8 @@ const (
 	MatchedByExternalID = "external_id"
 	MatchedByCrossRef   = "crossref"
 	MatchedByCreated    = "created"
+	// MatchedByNone: a match-only source's record matched none of ours.
+	MatchedByNone = "none"
 )
 
 // Match is the matcher's answer for one record.
@@ -26,13 +30,21 @@ type Match struct {
 	Via *Ref
 	// Links are the external_id rows the match writes.
 	Links []external_id.ExternalID
-	// Conflicts are crossrefs already matched to a different title: left
-	// alone and reported.
+	// Conflicts are crossrefs already matched to a different title, or a
+	// third-source id when the title already has another one for that
+	// source: left alone and reported.
 	Conflicts []string
+	// Replaced are the title's rows for a third source that this record's
+	// own earlier answer named, now replaced by the id it names instead
+	// (MangaDex's MangaUpdates link was edited).
+	Replaced []external_id.ExternalID
 }
 
 // Created says the record had no match and a new row is (or would be) made.
 func (m *Match) Created() bool { return m.By == MatchedByCreated }
+
+// Unmatched says a match-only source's record matched none of our titles.
+func (m *Match) Unmatched() bool { return m.By == MatchedByNone }
 
 // Matcher finds our title for a record, in order:
 //
@@ -40,7 +52,13 @@ func (m *Match) Created() bool { return m.By == MatchedByCreated }
 //  2. a crossref the record carries (AniList's idMal) is ours: through
 //     external_id, or for MAL ids the recorded myanimelist_link or the
 //     anime/work mal_id column;
-//  3. otherwise a new anime or work row is created.
+//  3. otherwise a new anime or work row is created (MatchExisting: nothing,
+//     for match-only sources).
+//
+// A crossref into a third source (not MAL) that is linked to nothing yet is
+// linked to the matched title: that is how MangaDex's MangaUpdates links
+// become the crosswalk the mangaupdates source syncs from. It is never done
+// for a title the record created, and never repoints an existing row.
 //
 // It never matches by title: two titles with the same name are common
 // (remakes, sequels sharing a name), and a wrong match merges two titles'
@@ -54,6 +72,24 @@ type Matcher struct {
 // Match resolves rec. With dryRun nothing is written: a title that would be
 // created comes back with an empty MediaID.
 func (m *Matcher) Match(ctx context.Context, rec *Record, dryRun bool) (*Match, error) {
+	return m.match(ctx, rec, dryRun, true, nil)
+}
+
+// MatchExisting is Match for a match-only source: a record that matches none
+// of our titles comes back as Unmatched and nothing is written.
+func (m *Matcher) MatchExisting(ctx context.Context, rec *Record, dryRun bool) (*Match, error) {
+	return m.match(ctx, rec, dryRun, false, nil)
+}
+
+// MatchExistingIn is MatchExisting that calls ours once the record is known
+// to be one of our titles, before anything is written or logged, and does
+// the writes and logs in the context it returns (the title's progress
+// item, so a conflict's Warn marks that item partial).
+func (m *Matcher) MatchExistingIn(ctx context.Context, rec *Record, dryRun bool, ours func() context.Context) (*Match, error) {
+	return m.match(ctx, rec, dryRun, false, ours)
+}
+
+func (m *Matcher) match(ctx context.Context, rec *Record, dryRun, create bool, ours func() context.Context) (*Match, error) {
 	kind := rec.Ref.Kind
 	out := &Match{}
 
@@ -61,7 +97,7 @@ func (m *Matcher) Match(ctx context.Context, rec *Record, dryRun bool) (*Match, 
 	if err != nil {
 		return nil, err
 	}
-	if own != nil {
+	if own != nil && !own.Retired() {
 		out.MediaID, out.By = own.MediaID, MatchedByExternalID
 		ref := rec.Ref
 		out.Via = &ref
@@ -82,6 +118,11 @@ func (m *Matcher) Match(ctx context.Context, rec *Record, dryRun bool) (*Match, 
 		e, err := m.Data.FindExternalID(ctx, string(kind), cr.Source, cr.SourceID)
 		if err != nil {
 			return nil, err
+		}
+		if e.Retired() {
+			// Retired as gone at its source: never linked again, and not
+			// a conflict either.
+			continue
 		}
 		if e != nil {
 			hits = append(hits, crossHit{ref: cr, mediaID: e.MediaID, linked: true})
@@ -112,6 +153,13 @@ func (m *Matcher) Match(ctx context.Context, rec *Record, dryRun bool) (*Match, 
 		}
 	}
 
+	if out.MediaID == "" && !create {
+		out.By = MatchedByNone
+		return out, nil
+	}
+	if ours != nil && out.MediaID != "" {
+		ctx = ours()
+	}
 	if out.MediaID == "" {
 		out.By = MatchedByCreated
 		if !dryRun {
@@ -127,6 +175,15 @@ func (m *Matcher) Match(ctx context.Context, rec *Record, dryRun bool) (*Match, 
 		MediaKind: string(kind), Source: rec.Ref.Source, SourceID: rec.Ref.SourceID,
 		MediaID: out.MediaID, URL: nonEmpty(rec.URL), MatchedBy: external_id.MatchedSource,
 	})
+	// A record whose crossrefs point at another title (the MAL link edited
+	// to a different work) is not trusted for the crosswalk: its third-
+	// source ids are neither linked nor allowed to replace ours.
+	disagrees := false
+	for _, h := range hits {
+		if h.mediaID != "" && h.mediaID != out.MediaID {
+			disagrees = true
+		}
+	}
 	for _, h := range hits {
 		var link bool
 		switch {
@@ -141,6 +198,49 @@ func (m *Matcher) Match(ctx context.Context, rec *Record, dryRun bool) (*Match, 
 		case out.Created() && h.ref.Source == taxonomy.SourceMyAnimeList:
 			// the new row carries this MAL id
 			link = true
+		case !out.Created() && h.ref.Source != taxonomy.SourceMyAnimeList:
+			// an id in a third source, not linked to anything yet, named by
+			// a record that matched one of ours (MangaDex's MangaUpdates
+			// link): the crosswalk. A title has one id per third source.
+			if disagrees {
+				out.Conflicts = append(out.Conflicts, fmt.Sprintf("%s also names %s; not linked to %s %s while its other crossrefs name another title",
+					refString(rec.Ref), refString(h.ref), kind, out.MediaID))
+				break
+			}
+			others, err := m.otherIDs(ctx, kind, out.MediaID, h.ref)
+			if err != nil {
+				return nil, err
+			}
+			if len(others) == 0 {
+				link = true
+				break
+			}
+			mine, err := m.namedBefore(ctx, rec.Ref, others)
+			if err != nil {
+				return nil, err
+			}
+			if mine {
+				// Another stored record of the title still naming the old
+				// id keeps it: then this is a disagreement, not an edit.
+				elsewhere, err := m.namedElsewhere(ctx, kind, out.MediaID, rec.Ref, others)
+				if err != nil {
+					return nil, err
+				}
+				mine = !elsewhere
+			}
+			if mine {
+				// This record named the old id last time: its link was
+				// edited, so the new one replaces it.
+				out.Replaced = append(out.Replaced, others...)
+				link = true
+				break
+			}
+			var ids []string
+			for _, o := range others {
+				ids = append(ids, o.SourceID)
+			}
+			out.Conflicts = append(out.Conflicts, fmt.Sprintf("%s names %s, but %s %s already has %s %s",
+				refString(rec.Ref), refString(h.ref), kind, out.MediaID, h.ref.Source, strings.Join(ids, ", ")))
 		}
 		if link {
 			out.Links = append(out.Links, external_id.ExternalID{
@@ -152,6 +252,12 @@ func (m *Matcher) Match(ctx context.Context, rec *Record, dryRun bool) (*Match, 
 
 	if dryRun {
 		return out, nil
+	}
+	for _, r := range out.Replaced {
+		if _, err := m.Data.RetireExternalID(ctx, r.MediaKind, r.Source, r.SourceID); err != nil {
+			return nil, err
+		}
+		m.Log.Info(ctx, "Replaced %s %s on %s %s: %s now names another", r.Source, r.SourceID, kind, out.MediaID, refString(rec.Ref))
 	}
 	for i := range out.Links {
 		if _, err := m.Data.LinkExternalID(ctx, &out.Links[i]); err != nil {
@@ -222,4 +328,69 @@ func nonEmpty(s string) *string {
 		return nil
 	}
 	return &s
+}
+
+// otherIDs is the title's external_id rows for ref's source under another id.
+func (m *Matcher) otherIDs(ctx context.Context, kind taxonomy.MediaKind, mediaID string, ref Ref) ([]external_id.ExternalID, error) {
+	rows, err := m.Data.ExternalIDs(ctx, string(kind), mediaID)
+	if err != nil {
+		return nil, err
+	}
+	var out []external_id.ExternalID
+	for _, r := range rows {
+		if r.Source == ref.Source && r.SourceID != ref.SourceID && !r.Retired() {
+			out = append(out, r)
+		}
+	}
+	return out, nil
+}
+
+// namedElsewhere says a stored record of the title, other than own's, names
+// one of rows as a crossref.
+func (m *Matcher) namedElsewhere(ctx context.Context, kind taxonomy.MediaKind, mediaID string, own Ref, rows []external_id.ExternalID) (bool, error) {
+	stored, err := m.Data.SourceRecordsForMedia(ctx, string(kind), mediaID)
+	if err != nil {
+		return false, err
+	}
+	for _, sr := range stored {
+		if sr.Source == own.Source && sr.SourceID == own.SourceID {
+			continue
+		}
+		var other Record
+		if json.Unmarshal([]byte(sr.Record), &other) != nil {
+			continue
+		}
+		for _, cr := range other.CrossRefs {
+			for _, r := range rows {
+				if cr.Source == r.Source && cr.SourceID == r.SourceID {
+					return true, nil
+				}
+			}
+		}
+	}
+	return false, nil
+}
+
+// namedBefore says the stored (previous) answer of the record's own source
+// id named every one of rows as a crossref: the same MangaDex manga
+// produced them. A missing or unreadable record names nothing.
+func (m *Matcher) namedBefore(ctx context.Context, own Ref, rows []external_id.ExternalID) (bool, error) {
+	sr, err := m.Data.SourceRecord(ctx, string(own.Kind), own.Source, own.SourceID)
+	if err != nil || sr == nil {
+		return false, err
+	}
+	var prev Record
+	if err := json.Unmarshal([]byte(sr.Record), &prev); err != nil {
+		return false, nil
+	}
+	named := map[string]bool{}
+	for _, cr := range prev.CrossRefs {
+		named[cr.Source+"/"+cr.SourceID] = true
+	}
+	for _, r := range rows {
+		if !named[r.Source+"/"+r.SourceID] {
+			return false, nil
+		}
+	}
+	return true, nil
 }
