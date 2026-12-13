@@ -57,9 +57,11 @@ type Repository interface {
 	FindByID(ctx context.Context, id string) (*Work, error)
 	FindByMalID(ctx context.Context, malID int) (*Work, error)
 	FindAllByType(ctx context.Context, t Type) ([]Work, error)
-	// Upsert is keyed on mal_id; nil fields are left. Authors and synonyms
-	// are cleaned of MAL's placeholders on the way in.
-	Upsert(ctx context.Context, in *Work) (*Work, error)
+	// Upsert is keyed on in.ID when that row exists, else on mal_id; nil
+	// fields are left, and skipOnUpdate columns are not written to an
+	// existing row. Authors and synonyms are cleaned of MAL's placeholders on
+	// the way in.
+	Upsert(ctx context.Context, in *Work, skipOnUpdate ...string) (*Work, error)
 	// Insert writes a new row with a fresh id; nil fields take the defaults.
 	Insert(ctx context.Context, in *Work) (*Work, error)
 	// UpdateColumns sets exactly cols on the row (and moves updated_at).

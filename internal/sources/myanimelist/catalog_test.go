@@ -1,0 +1,434 @@
+package myanimelist
+
+import (
+	"context"
+	"errors"
+	"reflect"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/weeb-vip/anime-scraper-go/internal/catalog"
+	linkrepo "github.com/weeb-vip/anime-scraper-go/internal/db/repositories/myanimelist_link"
+	"github.com/weeb-vip/anime-scraper-go/internal/logger"
+	"github.com/weeb-vip/anime-scraper-go/internal/progress"
+	"github.com/weeb-vip/anime-scraper-go/internal/services/anime"
+	"github.com/weeb-vip/anime-scraper-go/internal/taxonomy"
+)
+
+// Row ids are uuids: a link naming anything else names no row.
+const (
+	work25ID   = "25252525-2525-4525-8525-252525252525"
+	anime270ID = "27027027-0270-4270-8270-270270270270"
+)
+
+type fakeMergeCall struct {
+	mediaID string
+	rec     *catalog.Record
+	vals    catalog.Values
+	isNew   bool
+}
+
+type fakeSetField struct {
+	kind    taxonomy.MediaKind
+	mediaID string
+	source  string
+	field   catalog.Field
+	value   any
+}
+
+// fakeCatalog is catalog.ScrapeMerge as the handlers see it.
+type fakeCatalog struct {
+	merges   []fakeMergeCall
+	sets     []fakeSetField
+	mergeErr error
+	// setPlan is what SetField answers (nil: MAL's value is written).
+	setPlan *catalog.Plan
+	// foreignOnce makes the first Merge find the MAL id owned elsewhere.
+	foreignOnce string
+}
+
+func (c *fakeCatalog) MergedColumns(kind taxonomy.MediaKind) []string {
+	return catalog.MergedColumns(kind)
+}
+
+func (c *fakeCatalog) Merge(_ context.Context, mediaID string, rec *catalog.Record, vals catalog.Values, isNew bool) (*catalog.Plan, error) {
+	c.merges = append(c.merges, fakeMergeCall{mediaID, rec, vals, isNew})
+	if c.foreignOnce != "" && len(c.merges) == 1 {
+		return &catalog.Plan{Foreign: c.foreignOnce}, c.mergeErr
+	}
+	return &catalog.Plan{}, c.mergeErr
+}
+
+func (c *fakeCatalog) SetField(_ context.Context, kind taxonomy.MediaKind, mediaID, source string, f catalog.Field, v any) (*catalog.Plan, error) {
+	c.sets = append(c.sets, fakeSetField{kind, mediaID, source, f, v})
+	if c.setPlan != nil {
+		return c.setPlan, nil
+	}
+	col := catalog.Column(kind, f)
+	return &catalog.Plan{Changes: []catalog.Change{{Field: f, Column: col, New: v, Source: source}}}, nil
+}
+
+func TestAnimePageScraper_MergesThroughTheCatalog(t *testing.T) {
+	h := newAPHarness(t, map[string]string{fmabURL + "?q=1": "anime-5114-fmab.html"})
+	cat := &fakeCatalog{}
+	h.deps.Catalog = cat
+	h.anime.result.Created = true
+	h.links.resolved["https://myanimelist.net/manga/25/Fullmetal_Alchemist"] = &linkrepo.Resolved{Type: linkrepo.RecordManga, RecordID: work25ID}
+	h.works.live[work25ID] = true
+
+	if err := NewAnimePageScraper(h.deps).Handle(h.ctx, progress.Data{"url": fmabURL + "?q=1"}); err != nil {
+		t.Fatal(err)
+	}
+
+	up := h.anime.upserts[0]
+	if !reflect.DeepEqual(up.skip, catalog.MergedColumns(taxonomy.MediaAnime)) {
+		t.Errorf("skipped on update = %q, want the merged columns", up.skip)
+	}
+	if up.in.Ranking == nil || *up.in.Ranking != 2 || *up.in.Rating != "9.11" {
+		t.Errorf("non-merged columns still go to the upsert: %+v", up.in)
+	}
+
+	if len(cat.merges) != 1 {
+		t.Fatalf("merges = %d, want 1", len(cat.merges))
+	}
+	m := cat.merges[0]
+	if m.mediaID != "anime-1" || !m.isNew {
+		t.Errorf("merge into %q new=%v", m.mediaID, m.isNew)
+	}
+	wantRef := catalog.Ref{Kind: taxonomy.MediaAnime, Source: taxonomy.SourceMyAnimeList, SourceID: "5114"}
+	if m.rec.Ref != wantRef || m.rec.URL != fmabURL {
+		t.Errorf("record ref %+v url %q", m.rec.Ref, m.rec.URL)
+	}
+	if *m.rec.Status != "FINISHED" || *m.rec.Format != "TV" || *m.rec.Episodes != 64 || m.rec.DurationMin != nil {
+		t.Errorf("record = %+v", m.rec)
+	}
+	wantRel := []catalog.Relation{{Type: "source", Ref: catalog.Ref{Kind: taxonomy.MediaWork, Source: taxonomy.SourceMyAnimeList, SourceID: "25"}}}
+	if !reflect.DeepEqual(m.rec.Relations, wantRel) {
+		t.Errorf("relations = %+v", m.rec.Relations)
+	}
+	// The values are exactly what the column would have held.
+	if m.vals[catalog.FieldStatus] != "Finished Airing" || m.vals[catalog.FieldDuration] != "24 min. per ep." ||
+		m.vals[catalog.FieldEpisodes] != 64 || m.vals[catalog.FieldTitleEn] != "Fullmetal Alchemist: Brotherhood" {
+		t.Errorf("values = %+v", m.vals)
+	}
+	if d, _ := m.vals[catalog.FieldStartDate].(time.Time); !d.Equal(time.Date(2009, 4, 5, 0, 0, 0, 0, time.UTC)) {
+		t.Errorf("start date = %v", m.vals[catalog.FieldStartDate])
+	}
+	if img, _ := m.vals[catalog.FieldImage].(catalog.Image); img.URL == "" || img.Width != catalog.NominalImageWidth(taxonomy.SourceMyAnimeList) {
+		t.Errorf("image = %+v", m.vals[catalog.FieldImage])
+	}
+
+	// The source work goes through the catalog, not straight to the column.
+	wantSet := []fakeSetField{{taxonomy.MediaAnime, "anime-1", taxonomy.SourceMyAnimeList, catalog.FieldSourceWork, work25ID}}
+	if !reflect.DeepEqual(cat.sets, wantSet) {
+		t.Errorf("set fields = %+v", cat.sets)
+	}
+	if len(h.anime.sourceWork) != 0 {
+		t.Errorf("source work written directly: %v", h.anime.sourceWork)
+	}
+	if w := h.scope.Warnings(); len(w) != 0 {
+		t.Errorf("unexpected warnings: %q", w)
+	}
+}
+
+func TestAnimePageScraper_MergeFailureFailsTheItem(t *testing.T) {
+	h := newAPHarness(t, map[string]string{fmabURL: "anime-5114-fmab.html"})
+	h.deps.Catalog = &fakeCatalog{mergeErr: errors.New("db down")}
+	if err := NewAnimePageScraper(h.deps).Handle(h.ctx, progress.Data{"url": fmabURL}); err == nil {
+		t.Fatal("want the merge error")
+	}
+	if len(h.records.urls) != 0 {
+		t.Errorf("recorded a failed scrape: %q", h.records.urls)
+	}
+}
+
+func TestAnimePageScraper_RepointedLinkIsInfoNotWarn(t *testing.T) {
+	h := newAPHarness(t, map[string]string{fmabURL: "anime-5114-fmab.html"})
+	h.anime.result.RepointedFrom = "anime-old"
+	h.anime.result.MatchedBy = "external_id"
+	if err := NewAnimePageScraper(h.deps).Handle(h.ctx, progress.Data{"url": fmabURL}); err != nil {
+		t.Fatal(err)
+	}
+	if w := h.scope.Warnings(); len(w) != 0 {
+		t.Errorf("warnings = %q: a state the scraper resolves itself is not partial", w)
+	}
+	want := "INFO [ScraperCommandModule] [item:anime:5114] Repointed MyAnimeList link " + fmabURL + " from anime anime-old to anime anime-1 (matched by external_id)"
+	if !strings.Contains(h.log.String(), want) {
+		t.Errorf("log lacks %q:\n%s", want, h.log.String())
+	}
+}
+
+func TestMangaPageScraper_MergesThroughTheCatalog(t *testing.T) {
+	h := newMangaHarness(t, map[string]string{hellsingURL: "manga-267-hellsing.html"})
+	h.links.resolved["https://myanimelist.net/anime/270/Hellsing"] = &linkrepo.Resolved{Type: linkrepo.RecordAnime, RecordID: anime270ID}
+	h.anime.sources[anime270ID] = "Manga"
+	cat := &fakeCatalog{}
+	h.deps.Catalog = cat
+
+	if err := NewMangaPageScraper(h.deps).Handle(context.Background(), progress.Data{"url": hellsingURL}); err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(h.works.skipped, [][]string{catalog.MergedColumns(taxonomy.MediaWork)}) {
+		t.Errorf("skipped = %q", h.works.skipped)
+	}
+	if len(cat.merges) != 1 {
+		t.Fatalf("merges = %d", len(cat.merges))
+	}
+	m := cat.merges[0]
+	if m.mediaID != "work-1" || m.isNew || m.rec.Ref.SourceID != "267" || m.rec.Ref.Kind != taxonomy.MediaWork {
+		t.Errorf("merge = %+v", m)
+	}
+	if m.vals[catalog.FieldTitleRomaji] != "Hellsing" || m.vals[catalog.FieldStatus] == nil || *m.rec.Format != "MANGA" {
+		t.Errorf("values = %+v record = %+v", m.vals, m.rec)
+	}
+	if *m.rec.Status != catalog.StatusEnum(taxonomy.MediaWork, m.vals[catalog.FieldStatus].(string)) {
+		t.Errorf("record status %q vs value %q", *m.rec.Status, m.vals[catalog.FieldStatus])
+	}
+	// The adapted anime's source work goes through the catalog too.
+	if len(cat.sets) != 1 || cat.sets[0].mediaID != anime270ID || cat.sets[0].value != "work-1" || cat.sets[0].field != catalog.FieldSourceWork {
+		t.Errorf("set fields = %+v", cat.sets)
+	}
+	if len(h.anime.sourceWork) != 0 {
+		t.Errorf("source work written directly: %v", h.anime.sourceWork)
+	}
+	if !reflect.DeepEqual(h.works.ownLinks, []string{hellsingURL}) {
+		t.Errorf("own link recorded through RecordLink (URL-keyed): %q", h.works.ownLinks)
+	}
+}
+
+func TestMangaPageScraper_MalIDHeldElsewhereIsInfo(t *testing.T) {
+	h := newMangaHarness(t, map[string]string{hellsingURL: "manga-267-hellsing.html"})
+	h.works.heldBy = "work-old"
+	if err := NewMangaPageScraper(h.deps).Handle(context.Background(), progress.Data{"url": hellsingURL}); err != nil {
+		t.Fatal(err)
+	}
+	if w := h.log.at(logger.LevelWarn); len(w) != 0 {
+		t.Errorf("unexpected warnings: %q", w)
+	}
+	found := false
+	for _, m := range h.log.at(logger.LevelInfo) {
+		if strings.Contains(m, "held by work work-old") {
+			found = true
+		}
+	}
+	if !found {
+		t.Error("the mal_id holder is logged")
+	}
+}
+
+// The manga page records its own URL, which can be another slug form than
+// the href an anime page saw: the work is found by MAL id, the first link
+// whose work exists.
+func TestAnimePageScraper_SourceWorkByMalIDUnderAnotherSlug(t *testing.T) {
+	const dead = "dddddddd-dddd-4ddd-8ddd-dddddddddddd"
+	h := newAPHarness(t, map[string]string{fmabURL: "anime-5114-fmab.html"})
+	h.links.byMalID["manga/25"] = []linkrepo.Resolved{{RecordID: dead}, {RecordID: work25ID}}
+	h.works.live[work25ID] = true
+
+	if err := NewAnimePageScraper(h.deps).Handle(h.ctx, progress.Data{"url": fmabURL}); err != nil {
+		t.Fatal(err)
+	}
+	if h.anime.sourceWork["anime-1"] != work25ID {
+		t.Errorf("source work = %v", h.anime.sourceWork)
+	}
+	if len(h.links.recorded) != 0 {
+		t.Errorf("recorded %+v as unresolved", h.links.recorded)
+	}
+}
+
+// The exact link names a work since deleted: fall through to the MAL id.
+func TestAnimePageScraper_DeletedSourceWorkFallsThrough(t *testing.T) {
+	const gone = "dddddddd-dddd-4ddd-8ddd-dddddddddddd"
+	h := newAPHarness(t, map[string]string{fmabURL: "anime-5114-fmab.html"})
+	h.links.resolved["https://myanimelist.net/manga/25/Fullmetal_Alchemist"] = &linkrepo.Resolved{Type: linkrepo.RecordManga, RecordID: gone}
+	h.links.byMalID["manga/25"] = []linkrepo.Resolved{{RecordID: gone}, {RecordID: work25ID}}
+	h.works.live[work25ID] = true
+
+	if err := NewAnimePageScraper(h.deps).Handle(h.ctx, progress.Data{"url": fmabURL}); err != nil {
+		t.Fatal(err)
+	}
+	if h.anime.sourceWork["anime-1"] != work25ID {
+		t.Errorf("source work = %v, want the live work", h.anime.sourceWork)
+	}
+	if !strings.Contains(h.log.String(), "work "+gone+" no longer exists") {
+		t.Errorf("missing skip line:\n%s", h.log.String())
+	}
+}
+
+func TestMangaPageScraper_RepointedLinkIsInfo(t *testing.T) {
+	h := newMangaHarness(t, map[string]string{hellsingURL: "manga-267-hellsing.html"})
+	h.works.repointedFrom = "work-old"
+	if err := NewMangaPageScraper(h.deps).Handle(context.Background(), progress.Data{"url": hellsingURL}); err != nil {
+		t.Fatal(err)
+	}
+	if w := h.log.at(logger.LevelWarn); len(w) != 0 {
+		t.Errorf("warnings = %q", w)
+	}
+	if !strings.Contains(strings.Join(h.log.at(logger.LevelInfo), "\n"), "Repointed MyAnimeList link "+hellsingURL+" from work work-old to work work-1") {
+		t.Errorf("missing repoint line: %q", h.log.at(logger.LevelInfo))
+	}
+}
+
+func TestAnimePageScraper_NonUUIDSourceWorkIsSkipped(t *testing.T) {
+	h := newAPHarness(t, map[string]string{fmabURL: "anime-5114-fmab.html"})
+	h.links.resolved["https://myanimelist.net/manga/25/Fullmetal_Alchemist"] = &linkrepo.Resolved{Type: linkrepo.RecordManga, RecordID: "legacy-25"}
+
+	if err := NewAnimePageScraper(h.deps).Handle(h.ctx, progress.Data{"url": fmabURL}); err != nil {
+		t.Fatal(err)
+	}
+	if len(h.anime.sourceWork) != 0 {
+		t.Errorf("wrote a non-uuid source work: %v", h.anime.sourceWork)
+	}
+	if w := h.scope.Warnings(); len(w) != 0 {
+		t.Errorf("warnings = %q", w)
+	}
+	if !strings.Contains(h.log.String(), `it names "legacy-25", which is not a row id`) {
+		t.Errorf("missing skip line:\n%s", h.log.String())
+	}
+}
+
+func TestAnimePageScraper_SourceWorkLogFollowsThePlan(t *testing.T) {
+	h := newAPHarness(t, map[string]string{fmabURL: "anime-5114-fmab.html"})
+	h.links.resolved["https://myanimelist.net/manga/25/Fullmetal_Alchemist"] = &linkrepo.Resolved{Type: linkrepo.RecordManga, RecordID: work25ID}
+	h.works.live[work25ID] = true
+	cat := &fakeCatalog{setPlan: &catalog.Plan{}} // AniList's relation already there
+	h.deps.Catalog = cat
+	if err := NewAnimePageScraper(h.deps).Handle(h.ctx, progress.Data{"url": fmabURL}); err != nil {
+		t.Fatal(err)
+	}
+	logs := h.log.String()
+	if strings.Contains(logs, "Linked anime anime-1 to work") {
+		t.Errorf("claims a link the merge did not make:\n%s", logs)
+	}
+	if !strings.Contains(logs, "Anime anime-1 source work unchanged") {
+		t.Errorf("missing the unchanged line:\n%s", logs)
+	}
+
+	cat.setPlan = &catalog.Plan{Locked: []string{"source_work_id"}}
+	h.log.Reset()
+	if err := NewAnimePageScraper(h.deps).Handle(h.ctx, progress.Data{"url": fmabURL}); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(h.log.String(), "source work is locked") {
+		t.Errorf("missing the locked line:\n%s", h.log.String())
+	}
+}
+
+func TestAnimePageScraper_LogsThePageTitle(t *testing.T) {
+	h := newAPHarness(t, map[string]string{fmabURL: "anime-5114-fmab.html"})
+	h.anime.rowTitle = ptrTo("AniList's title")
+	if err := NewAnimePageScraper(h.deps).Handle(h.ctx, progress.Data{"url": fmabURL}); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(h.log.String(), "Queued episode scraping for Fullmetal Alchemist: Brotherhood") {
+		t.Errorf("log lines name the scraped title:\n%s", h.log.String())
+	}
+}
+
+func TestCollectorsRecordLinksByURL(t *testing.T) {
+	h := newAPHarness(t, map[string]string{
+		"https://myanimelist.net/topanime.php?limit=50":    "topanime-limit-50.html",
+		"https://myanimelist.net/anime/season/2025/summer": "season-2025-summer.html",
+	})
+	if err := NewRankingCollector(h.deps, linkrepo.RecordAnime).Handle(h.ctx, progress.Data{"url": "https://myanimelist.net/topanime.php?limit=50"}); err != nil {
+		t.Fatal(err)
+	}
+	if len(h.links.recorded) == 0 || h.links.byLink != len(h.links.recorded) {
+		t.Errorf("ranking: %d recorded, %d by URL", len(h.links.recorded), h.links.byLink)
+	}
+	n := len(h.links.recorded)
+	if err := NewSeasonCollector(h.deps).Handle(h.ctx, progress.Data{"url": "https://myanimelist.net/anime/season/2025/summer", "seasonYear": "SUMMER_2025"}); err != nil {
+		t.Fatal(err)
+	}
+	if len(h.links.recorded) == n || h.links.byLink != len(h.links.recorded) {
+		t.Errorf("season: %d recorded, %d by URL", len(h.links.recorded)-n, h.links.byLink-n)
+	}
+}
+
+// Two workers created a row for one new MAL id; this one lost: its row is
+// dropped and the scrape writes to the winner.
+func TestAnimePageScraper_LostCreateRaceDropsTheDuplicate(t *testing.T) {
+	h := newAPHarness(t, map[string]string{fmabURL: "anime-5114-fmab.html"})
+	cat := &fakeCatalog{foreignOnce: "anime-winner"}
+	h.deps.Catalog = cat
+	h.anime.result.Created = true
+	h.anime.after = &anime.MalUpsert{MatchedBy: "external_id"}
+
+	if err := NewAnimePageScraper(h.deps).Handle(h.ctx, progress.Data{"url": fmabURL}); err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(h.anime.deleted, []string{"anime-1"}) {
+		t.Errorf("deleted = %q, want the duplicate", h.anime.deleted)
+	}
+	if len(h.anime.upserts) != 2 || len(cat.merges) != 2 || cat.merges[1].mediaID != "anime-winner" || cat.merges[1].isNew {
+		t.Errorf("upserts %d, merges %+v", len(h.anime.upserts), cat.merges)
+	}
+	if len(h.queue.items) == 0 || h.queue.items[0]["id"] != "anime-winner" {
+		t.Errorf("follow-ups queued for %v", h.queue.items)
+	}
+	if w := h.scope.Warnings(); len(w) != 0 {
+		t.Errorf("warnings = %q", w)
+	}
+	// A matched (not created) row is never deleted.
+	h2 := newAPHarness(t, map[string]string{fmabURL: "anime-5114-fmab.html"})
+	h2.deps.Catalog = &fakeCatalog{foreignOnce: "other"}
+	if err := NewAnimePageScraper(h2.deps).Handle(h2.ctx, progress.Data{"url": fmabURL}); err != nil {
+		t.Fatal(err)
+	}
+	if len(h2.anime.deleted) != 0 {
+		t.Errorf("deleted a row it did not create: %q", h2.anime.deleted)
+	}
+}
+
+// The manga side resolves adaptations like the anime side: a dead exact
+// target falls through to the oldest live link for the MAL id.
+func TestMangaPageScraper_AdaptationByLiveMalID(t *testing.T) {
+	const dead = "dddddddd-dddd-4ddd-8ddd-dddddddddddd"
+	h := newMangaHarness(t, map[string]string{hellsingURL: "manga-267-hellsing.html"})
+	h.links.resolved["https://myanimelist.net/anime/270/Hellsing"] = &linkrepo.Resolved{Type: linkrepo.RecordAnime, RecordID: dead}
+	h.links.byMalID = map[string][]linkrepo.Resolved{"anime/270": {{RecordID: dead}, {RecordID: anime270ID}}}
+	h.anime.gone = map[string]bool{dead: true}
+	h.anime.sources[anime270ID] = "Manga"
+
+	if err := NewMangaPageScraper(h.deps).Handle(context.Background(), progress.Data{"url": hellsingURL}); err != nil {
+		t.Fatal(err)
+	}
+	if h.anime.sourceWork[anime270ID] != "work-1" {
+		t.Errorf("source work = %v", h.anime.sourceWork)
+	}
+	for _, id := range h.anime.asked {
+		if id == dead {
+			t.Error("asked a deleted anime for its source")
+		}
+	}
+}
+
+func TestCatalogMappingHelpers(t *testing.T) {
+	if id := animeMalID("https://myanimelist.net/anime/5114/Fullmetal"); id == nil || *id != 5114 {
+		t.Errorf("animeMalID = %v", id)
+	}
+	if animeMalID("https://myanimelist.net/manga/1") != nil {
+		t.Error("a manga URL is not an anime id")
+	}
+	if f := animeFormat(ptrTo("Movie")); *f != "MOVIE" {
+		t.Errorf("format = %q", *f)
+	}
+	if animeFormat(ptrTo("Unknown")) != nil {
+		t.Error("unknown type has no format")
+	}
+	if s := statusEnum(taxonomy.MediaWork, ptrTo("On Hiatus")); *s != "HIATUS" {
+		t.Errorf("status = %q", *s)
+	}
+	if statusEnum(taxonomy.MediaAnime, ptrTo("Something")) != nil {
+		t.Error("an unknown status has no enum")
+	}
+	if s := score(ptrTo(" 9.11 ")); *s != 9.11 {
+		t.Errorf("score = %v", *s)
+	}
+	if score(ptrTo("N/A")) != nil {
+		t.Error("N/A is no score")
+	}
+}
+
+func ptrTo[T any](v T) *T { return &v }

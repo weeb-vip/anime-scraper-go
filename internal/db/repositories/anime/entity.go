@@ -55,7 +55,12 @@ type Repository interface {
 	// every falsy value: nil, "", 0). With in.ID set it updates that row;
 	// otherwise it matches on title_en and title_jp (both when both are set,
 	// else whichever is), and inserts when nothing matches.
-	Upsert(ctx context.Context, in *Anime) (*Anime, error)
+	// skipOnUpdate columns are not written to an existing row.
+	Upsert(ctx context.Context, in *Anime, skipOnUpdate ...string) (*Anime, error)
+	// FindUnclaimedByTitle is the oldest anime with these titles (matched
+	// as Upsert matches) that has no mal_id, no external_id row and no anime
+	// link pointing at it, or nil.
+	FindUnclaimedByTitle(ctx context.Context, titleEn, titleJp *string) (*Anime, error)
 	SetSourceWork(ctx context.Context, animeID, workID string) error
 	// Source is the anime's source column ("Manga", "Light novel"), or "".
 	Source(ctx context.Context, animeID string) (string, error)

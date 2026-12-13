@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -17,11 +18,13 @@ import (
 	animerepo "github.com/weeb-vip/anime-scraper-go/internal/db/repositories/anime"
 	"github.com/weeb-vip/anime-scraper-go/internal/db/repositories/anime_season"
 	linkrepo "github.com/weeb-vip/anime-scraper-go/internal/db/repositories/myanimelist_link"
+	workrepo "github.com/weeb-vip/anime-scraper-go/internal/db/repositories/work"
 	"github.com/weeb-vip/anime-scraper-go/internal/fetch"
 	"github.com/weeb-vip/anime-scraper-go/internal/logger"
 	"github.com/weeb-vip/anime-scraper-go/internal/progress"
 	"github.com/weeb-vip/anime-scraper-go/internal/services/anime"
 	"github.com/weeb-vip/anime-scraper-go/internal/services/links"
+	"github.com/weeb-vip/anime-scraper-go/internal/services/work"
 )
 
 // The fakes below are prefixed "ap" so they cannot collide with the other
@@ -56,6 +59,7 @@ type apUpsert struct {
 	in     animerepo.Anime
 	malURL string
 	name   string
+	skip   []string
 }
 
 type apSeason struct {
@@ -71,13 +75,34 @@ type apAnime struct {
 	seasons    []apSeason
 	sourceWork map[string]string
 	seasonErr  error
+	// result is what UpsertFromMyAnimeList reports (Anime is filled in).
+	result anime.MalUpsert
+	// rowTitle is the saved row's title_en, when it is not the page's.
+	rowTitle *string
+	deleted  []string
+	// after, when set, replaces result after the first upsert.
+	after *anime.MalUpsert
 }
 
-func (a *apAnime) UpsertWithMyAnimeListLink(_ context.Context, in *animerepo.Anime, malURL, name string) (*animerepo.Anime, error) {
-	a.upserts = append(a.upserts, apUpsert{in: *in, malURL: malURL, name: name})
+func (a *apAnime) UpsertFromMyAnimeList(_ context.Context, in *animerepo.Anime, malURL, name string, skip []string) (*anime.MalUpsert, error) {
+	a.upserts = append(a.upserts, apUpsert{in: *in, malURL: malURL, name: name, skip: skip})
 	out := *in
 	out.ID = "anime-1"
-	return &out, nil
+	if a.rowTitle != nil {
+		out.TitleEn = a.rowTitle // the row keeps another source's title
+	}
+	res := a.result
+	if a.after != nil && len(a.upserts) > 1 {
+		res = *a.after
+		out.ID = "anime-winner"
+	}
+	res.Anime = &out
+	return &res, nil
+}
+
+func (a *apAnime) Delete(_ context.Context, id string) error {
+	a.deleted = append(a.deleted, id)
+	return nil
 }
 
 func (a *apAnime) SetSourceWork(_ context.Context, animeID, workID string) error {
@@ -97,8 +122,11 @@ type apLinks struct {
 	links.LinkServiceImpl
 	mu       sync.Mutex
 	recorded []linkrepo.UpsertInput
+	byLink   int
 	resolved map[string]*linkrepo.Resolved
-	failOn   string
+	// byMalID is MalIDTargets' answer, keyed "<type>/<id>".
+	byMalID map[string][]linkrepo.Resolved
+	failOn  string
 }
 
 func (l *apLinks) Record(_ context.Context, in linkrepo.UpsertInput) (*linkrepo.MyanimelistLink, error) {
@@ -111,8 +139,43 @@ func (l *apLinks) Record(_ context.Context, in linkrepo.UpsertInput) (*linkrepo.
 	return &linkrepo.MyanimelistLink{Link: in.Link, Name: in.Name, Type: in.Type}, nil
 }
 
+// RecordByLink is Record keyed on the URL; byLink says which was used.
+func (l *apLinks) RecordByLink(ctx context.Context, in linkrepo.UpsertInput) (*linkrepo.MyanimelistLink, error) {
+	l.mu.Lock()
+	l.byLink++
+	l.mu.Unlock()
+	return l.Record(ctx, in)
+}
+
+func (l *apLinks) LiveMalIDTarget(ctx context.Context, t linkrepo.RecordType, malID int, alive linkrepo.Alive) (string, error) {
+	for _, r := range l.byMalID[fmt.Sprintf("%s/%d", t, malID)] {
+		ok, err := alive(ctx, r.RecordID)
+		if err != nil || ok {
+			return r.RecordID, err
+		}
+	}
+	return "", nil
+}
+
+func (l *apLinks) MalIDTargets(_ context.Context, t linkrepo.RecordType, malID int) ([]linkrepo.Resolved, error) {
+	return l.byMalID[fmt.Sprintf("%s/%d", t, malID)], nil
+}
+
 func (l *apLinks) Resolve(_ context.Context, link string) (*linkrepo.Resolved, error) {
 	return l.resolved[link], nil
+}
+
+// apWorks is the work service: works that exist, by id.
+type apWorks struct {
+	work.WorkServiceImpl
+	live map[string]bool
+}
+
+func (w *apWorks) FindByID(_ context.Context, id string) (*workrepo.Work, error) {
+	if !w.live[id] {
+		return nil, nil
+	}
+	return &workrepo.Work{ID: id}, nil
 }
 
 type apRecords struct{ urls []string }
@@ -132,6 +195,7 @@ type apHarness struct {
 	loader  *apLoader
 	anime   *apAnime
 	links   *apLinks
+	works   *apWorks
 	records *apRecords
 	queue   *apQueue
 	log     *bytes.Buffer
@@ -143,7 +207,8 @@ func newAPHarness(t *testing.T, pages map[string]string, dataTypes ...string) *a
 	h := &apHarness{
 		loader:  &apLoader{t: t, pages: pages},
 		anime:   &apAnime{},
-		links:   &apLinks{resolved: map[string]*linkrepo.Resolved{}},
+		links:   &apLinks{resolved: map[string]*linkrepo.Resolved{}, byMalID: map[string][]linkrepo.Resolved{}},
+		works:   &apWorks{live: map[string]bool{}},
 		records: &apRecords{},
 		queue:   &apQueue{},
 		log:     &bytes.Buffer{},
@@ -154,6 +219,7 @@ func newAPHarness(t *testing.T, pages map[string]string, dataTypes ...string) *a
 		Queue:     h.queue,
 		Anime:     h.anime,
 		Links:     h.links,
+		Works:     h.works,
 		Records:   h.records,
 		Log:       logger.NewWithClock(logger.LevelDebug, h.log, func() time.Time { return time.Unix(0, 0) }),
 		DataTypes: NewDataTypes(dataTypes),
@@ -195,14 +261,20 @@ func TestAnimePageScraper_SavesQueuesAndRecords(t *testing.T) {
 	if !reflect.DeepEqual([]string(a.Genres), []string{"Action", "Adventure", "Drama", "Fantasy"}) {
 		t.Errorf("genres = %q", a.Genres)
 	}
-	if a.MalID != nil {
-		t.Errorf("mal_id is the service's to set, got %d", *a.MalID)
+	if a.MalID == nil || *a.MalID != 5114 {
+		t.Errorf("mal_id = %v, want 5114 from the URL", a.MalID)
+	}
+	if up.skip != nil {
+		t.Errorf("without a catalog every column is written, skipped %q", up.skip)
 	}
 
 	// Source work not scraped yet: kept as an unresolved manga link.
 	wantLink := linkrepo.UpsertInput{Name: "Fullmetal Alchemist", Link: "https://myanimelist.net/manga/25/Fullmetal_Alchemist", Type: linkrepo.RecordManga}
 	if !reflect.DeepEqual(h.links.recorded, []linkrepo.UpsertInput{wantLink}) {
 		t.Errorf("links recorded = %+v, want %+v", h.links.recorded, wantLink)
+	}
+	if h.links.byLink != 1 {
+		t.Errorf("the unresolved link is recorded keyed on its URL only (no name fallback)")
 	}
 
 	if !reflect.DeepEqual(h.anime.seasons, []apSeason{{"anime-1", "SPRING_2009", anime_season.StatusUnknown}}) {
@@ -241,13 +313,14 @@ func TestAnimePageScraper_SavesQueuesAndRecords(t *testing.T) {
 
 func TestAnimePageScraper_ResolvedSourceAndMainOnly(t *testing.T) {
 	h := newAPHarness(t, map[string]string{fmabURL: "anime-5114-fmab.html"}, DataMain)
-	h.links.resolved["https://myanimelist.net/manga/25/Fullmetal_Alchemist"] = &linkrepo.Resolved{Type: linkrepo.RecordManga, RecordID: "work-25"}
+	h.links.resolved["https://myanimelist.net/manga/25/Fullmetal_Alchemist"] = &linkrepo.Resolved{Type: linkrepo.RecordManga, RecordID: work25ID}
+	h.works.live[work25ID] = true
 	h.loader.partial = true
 
 	if err := NewAnimePageScraper(h.deps).Handle(h.ctx, progress.Data{"url": fmabURL}); err != nil {
 		t.Fatal(err)
 	}
-	if h.anime.sourceWork["anime-1"] != "work-25" {
+	if h.anime.sourceWork["anime-1"] != work25ID {
 		t.Errorf("source work = %v", h.anime.sourceWork)
 	}
 	if len(h.links.recorded) != 0 {

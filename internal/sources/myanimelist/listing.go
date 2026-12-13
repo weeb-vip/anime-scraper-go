@@ -69,7 +69,7 @@ func listingURL(href string) string {
 func recordListingLinks(ctx context.Context, d *Deps, links []parse.ListingLink, recordType linkrepo.RecordType) error {
 	var first error
 	for _, link := range links {
-		_, err := d.Links.Record(ctx, linkrepo.UpsertInput{
+		_, err := d.Links.RecordByLink(ctx, linkrepo.UpsertInput{
 			Name: link.Name,
 			Link: listingURL(link.Href),
 			Type: recordType,

@@ -35,6 +35,7 @@ import (
 	"github.com/weeb-vip/anime-scraper-go/internal/db/repositories/anime_episode"
 	"github.com/weeb-vip/anime-scraper-go/internal/db/repositories/anime_season"
 	"github.com/weeb-vip/anime-scraper-go/internal/db/repositories/anime_staff"
+	"github.com/weeb-vip/anime-scraper-go/internal/db/repositories/external_id"
 	linkrepo "github.com/weeb-vip/anime-scraper-go/internal/db/repositories/myanimelist_link"
 	workrepo "github.com/weeb-vip/anime-scraper-go/internal/db/repositories/work"
 	"github.com/weeb-vip/anime-scraper-go/internal/db/repositories/work_character_link"
@@ -159,8 +160,10 @@ func newService(t *testing.T) (scraper.ScraperServiceImpl, *memSink, *fixtureFet
 		anime_season.NewAnimeSeasonRepository(database),
 		linkrepo.NewMyanimelistLinkRepository(database),
 		anime_character_anime_link.NewAnimeCharacterAnimeLinkRepository(database),
+		external_id.NewExternalIDRepository(database),
 	)
-	workService := work.NewWorkService(workrepo.NewWorkRepository(database), work_character_link.NewWorkCharacterLinkRepository(database))
+	workService := work.NewWorkService(workrepo.NewWorkRepository(database), work_character_link.NewWorkCharacterLinkRepository(database),
+		linkrepo.NewMyanimelistLinkRepository(database), external_id.NewExternalIDRepository(database))
 	records := scrape_record.NewScrapeRecordService(filepath.Join(t.TempDir(), "scrape_record.txt"))
 
 	fetcher := &fixtureFetcher{hits: map[string]int{}}
