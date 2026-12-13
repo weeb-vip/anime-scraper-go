@@ -28,9 +28,16 @@ func newSyncCmd() *cobra.Command {
 
 type syncFlags struct {
 	kind, season, ids, updatedSince, endpoint string
-	limit, perMinute                          int
+	limit, perMinute, year                    int
 	dryRun, all, fromCatalog, includeMatched  bool
 }
+
+// --year bounds: AniList's start dates go back past 1900; announced titles
+// reach a few years ahead (the full walk's last year window, startWindows).
+const (
+	minYear       = 1900
+	maxYearsAhead = 3
+)
 
 func newSyncAniListCmd() *cobra.Command {
 	var f syncFlags
@@ -41,6 +48,7 @@ func newSyncAniListCmd() *cobra.Command {
   anime-scraper sync anilist --kind manga --ids 30002,30013
   anime-scraper sync anilist --updated-since 7d --limit 500 --dry-run
   anime-scraper sync anilist --kind manga --all
+  anime-scraper sync anilist --year 2027
   anime-scraper sync anilist --kind manga --from-catalog`,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			opts, err := f.options(time.Now())
@@ -109,6 +117,7 @@ func newSyncAniListCmd() *cobra.Command {
 	fl := cmd.Flags()
 	fl.StringVar(&f.kind, "kind", "anime", "anime or manga")
 	fl.StringVar(&f.season, "season", "", "a season to sync, e.g. WINTER_2027 (anime only)")
+	fl.IntVar(&f.year, "year", 0, "sync the titles of --kind that started in this year, e.g. 2027")
 	fl.StringVar(&f.ids, "ids", "", "comma-separated AniList ids to sync")
 	fl.StringVar(&f.updatedSince, "updated-since", "", "sync what AniList changed in this window (7d, 12h) or since a date (2026-12-01)")
 	fl.BoolVar(&f.all, "all", false, "sync every AniList title of --kind, walked by start date past AniList's 5,000-result cap")
@@ -133,13 +142,13 @@ func (f syncFlags) options(now time.Time) (catalog.SyncOptions, error) {
 		return opts, fmt.Errorf("--kind %q: want anime or manga", f.kind)
 	}
 	given := 0
-	for _, v := range []bool{f.season != "", f.ids != "", f.updatedSince != "", f.all, f.fromCatalog} {
+	for _, v := range []bool{f.season != "", f.year != 0, f.ids != "", f.updatedSince != "", f.all, f.fromCatalog} {
 		if v {
 			given++
 		}
 	}
 	if given != 1 {
-		return opts, errors.New("give exactly one of --season, --ids, --updated-since, --all or --from-catalog")
+		return opts, errors.New("give exactly one of --season, --year, --ids, --updated-since, --all or --from-catalog")
 	}
 	if f.includeMatched && !f.fromCatalog {
 		return opts, errors.New("--include-matched goes with --from-catalog")
@@ -153,6 +162,11 @@ func (f syncFlags) options(now time.Time) (catalog.SyncOptions, error) {
 	switch {
 	case f.all:
 		opts.Query.All = true
+	case f.year != 0:
+		if f.year < minYear || f.year > now.Year()+maxYearsAhead {
+			return opts, fmt.Errorf("--year %d: want %d to %d", f.year, minYear, now.Year()+maxYearsAhead)
+		}
+		opts.Query.Year = f.year
 	case f.fromCatalog:
 		// The MAL ids are read from the database once it is open.
 	case f.season != "":
@@ -217,6 +231,8 @@ func describeSync(f syncFlags, opts catalog.SyncOptions) string {
 		what += " updated since " + opts.Query.UpdatedSince.UTC().Format(time.RFC3339)
 	case opts.Query.All:
 		what = "every " + what + " (by start date)"
+	case opts.Query.Year != 0:
+		what += fmt.Sprintf(" starting in %d", opts.Query.Year)
 	case f.fromCatalog:
 		which := "not yet matched to AniList"
 		if f.includeMatched {

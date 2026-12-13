@@ -158,6 +158,7 @@ func (s *Source) Discover(ctx context.Context, q catalog.DiscoverQuery) ([]catal
 //   - q.UpdatedSince: the titles AniList changed since then, newest first,
 //     stopping at the first older one;
 //   - q.All: every title, by start date (see walkAll);
+//   - q.Year: the titles that started that year (see walkYear);
 //   - q.MalIDs: the titles AniList cross-references to those MAL ids.
 //
 // AniList answers no query past MaxResults titles (page 100 of 50): a season
@@ -171,6 +172,8 @@ func (s *Source) DiscoverRecords(ctx context.Context, q catalog.DiscoverQuery, f
 	switch {
 	case q.All:
 		err = s.walkAll(ctx, q.Kind, em)
+	case q.Year != 0:
+		err = s.walkYear(ctx, q.Kind, q.Year, em)
 	case len(q.MalIDs) > 0:
 		err = s.walkMalIDs(ctx, q.Kind, q.MalIDs, em)
 	case q.Season != "":
@@ -196,7 +199,7 @@ func (s *Source) DiscoverRecords(ctx context.Context, q catalog.DiscoverQuery, f
 				" (sync anilist --all walks everything)")
 		}
 	default:
-		return errors.New("anilist: discovery needs a season, an updated-since time, MAL ids or all")
+		return errors.New("anilist: discovery needs a season, a year, an updated-since time, MAL ids or all")
 	}
 	if errors.Is(err, errDone) {
 		return nil

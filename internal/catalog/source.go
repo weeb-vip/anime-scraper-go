@@ -35,6 +35,8 @@ type DiscoverQuery struct {
 	UpdatedSince *time.Time
 	// All asks for every title the source has.
 	All bool
+	// Year asks for the titles that started in that year; 0 for none.
+	Year int
 	// MalIDs asks for the titles the source cross-references to these
 	// MyAnimeList ids.
 	MalIDs []int
