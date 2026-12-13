@@ -131,3 +131,20 @@ func TestSourceTagsForNames(t *testing.T) {
 		t.Errorf("unknown = %q", unknown)
 	}
 }
+
+func TestSourceTagsForNamesHalvesDoubledNames(t *testing.T) {
+	tags, unknown := SourceTagsForNames(taxonomy.MediaAnime, []string{"ActionAction", "Slice of LifeSlice of Life", "Action", "NotAGenreNotAGenre"})
+	sol, _ := GenreKey(taxonomy.MediaAnime, "Slice of Life")
+	want := []taxonomy.SourceTag{
+		{Source: "myanimelist", Key: "anime:1", Name: "Action"},
+		{Source: "myanimelist", Key: sol, Name: "Slice of Life"},
+		{Source: "myanimelist", Key: taxonomy.KeyFor("NotAGenreNotAGenre"), Name: "NotAGenreNotAGenre"},
+	}
+	if !reflect.DeepEqual(tags, want) {
+		t.Errorf("tags = %+v, want %+v", tags, want)
+	}
+	// Only a doubled name whose half is a known genre is halved.
+	if !reflect.DeepEqual(unknown, []string{"NotAGenreNotAGenre"}) {
+		t.Errorf("unknown = %q", unknown)
+	}
+}
