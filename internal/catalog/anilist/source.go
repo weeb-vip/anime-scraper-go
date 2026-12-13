@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/weeb-vip/anime-scraper-go/internal/catalog"
 	"github.com/weeb-vip/anime-scraper-go/internal/taxonomy"
@@ -15,15 +16,31 @@ import (
 // PerPage is AniList's page size maximum.
 const PerPage = 50
 
+// MaxResults is the deepest AniList pages one query: page 100 at PerPage 50.
+// A deeper page is refused with HTTP 400 "Page depth exceeds maximum allowed
+// for API requests (5000 entries)" (testdata/page_depth_error.json, recorded
+// 2026-12-13), so a query with more titles than this can never be walked to
+// its end; pageInfo.total is no help either (it reads 5000 for any big set).
+const MaxResults = 5000
+
 // Source is AniList as a catalog.Source. It also implements
 // catalog.BatchFetcher (50 ids per request), catalog.RecordDiscoverer
 // (discovery pages carry the full Media) and catalog.PayloadFetcher.
 type Source struct {
 	Client  *Client
 	PerPage int
+	// MaxResults is AniList's result cap (the MaxResults constant; tests
+	// lower it).
+	MaxResults int
+	// Now is the clock the full walk's last year comes from.
+	Now func() time.Time
+
+	problems Problems
 }
 
-func NewSource(c *Client) *Source { return &Source{Client: c, PerPage: PerPage} }
+func NewSource(c *Client) *Source {
+	return &Source{Client: c, PerPage: PerPage, MaxResults: MaxResults, Now: time.Now}
+}
 
 var (
 	_ catalog.Source           = (*Source)(nil)
@@ -136,64 +153,55 @@ func (s *Source) Discover(ctx context.Context, q catalog.DiscoverQuery) ([]catal
 	return refs, err
 }
 
-// DiscoverRecords walks a season (q.Season, "WINTER_2027") or the titles
-// AniList changed since q.UpdatedSince (newest first, stopping at the first
-// older one), a page of PerPage at a time.
+// DiscoverRecords walks what q asks for, a page of PerPage at a time:
+//   - q.Season ("WINTER_2027"): that season's anime;
+//   - q.UpdatedSince: the titles AniList changed since then, newest first,
+//     stopping at the first older one;
+//   - q.All: every title, by start date (see walkAll);
+//   - q.MalIDs: the titles AniList cross-references to those MAL ids.
+//
+// AniList answers no query past MaxResults titles (page 100 of 50): a season
+// or updated-since walk that reaches it logs a Warn, since the rest are not
+// synced; the full walk splits the window instead.
 func (s *Source) DiscoverRecords(ctx context.Context, q catalog.DiscoverQuery, fn func(catalog.Fetched) error) error {
-	vars := map[string]any{"type": MediaType(q.Kind), "perPage": s.perPage()}
-	var query string
+	vars := map[string]any{"type": MediaType(q.Kind)}
+	s.problems = Problems{}
+	em := &emitter{ctx: ctx, src: s, fn: fn, limit: q.Limit}
+	var err error
 	switch {
+	case q.All:
+		err = s.walkAll(ctx, q.Kind, em)
+	case len(q.MalIDs) > 0:
+		err = s.walkMalIDs(ctx, q.Kind, q.MalIDs, em)
 	case q.Season != "":
-		season, year, err := ParseSeason(q.Season)
-		if err != nil {
-			return err
+		season, year, perr := ParseSeason(q.Season)
+		if perr != nil {
+			return perr
 		}
 		if q.Kind == taxonomy.MediaWork {
 			return errors.New("anilist: seasons are for anime only")
 		}
-		query = querySeason
 		vars["season"], vars["seasonYear"] = season, year
+		var capped bool
+		capped, err = s.walk(ctx, querySeason, vars, em.emit)
+		if capped {
+			s.capped(ctx, fmt.Sprintf("%s titles in %s", q.Kind, q.Season), "")
+		}
 	case q.UpdatedSince != nil:
-		query = queryUpdated
+		em.since = q.UpdatedSince
+		var capped bool
+		capped, err = s.walk(ctx, queryUpdated, vars, em.emit)
+		if capped {
+			s.capped(ctx, fmt.Sprintf("%s titles changed since %s", q.Kind, q.UpdatedSince.UTC().Format(time.RFC3339)),
+				" (sync anilist --all walks everything)")
+		}
 	default:
-		return errors.New("anilist: discovery needs a season or an updated-since time")
+		return errors.New("anilist: discovery needs a season, an updated-since time, MAL ids or all")
 	}
-
-	seen := 0
-	for pageNo := 1; ; pageNo++ {
-		vars["page"] = pageNo
-		data, err := s.Client.Query(ctx, query, vars)
-		if err != nil {
-			return err
-		}
-		var p page
-		if err := json.Unmarshal(data, &p); err != nil {
-			return err
-		}
-		for _, raw := range p.Page.Media {
-			var stamp struct {
-				UpdatedAt int64 `json:"updatedAt"`
-			}
-			_ = json.Unmarshal(raw, &stamp)
-			if q.Season == "" && q.UpdatedSince != nil && stamp.UpdatedAt < q.UpdatedSince.Unix() {
-				return nil
-			}
-			f, err := fetched(raw)
-			if err != nil {
-				return err
-			}
-			if err := fn(f); err != nil {
-				return err
-			}
-			seen++
-			if q.Limit > 0 && seen >= q.Limit {
-				return nil
-			}
-		}
-		if !p.Page.PageInfo.HasNextPage || len(p.Page.Media) == 0 {
-			return nil
-		}
+	if errors.Is(err, errDone) {
+		return nil
 	}
+	return err
 }
 
 // ParseSeason splits "WINTER_2027" into AniList's MediaSeason and year.

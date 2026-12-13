@@ -36,15 +36,37 @@ func (r *ExternalIDRepository) ForMedia(ctx context.Context, kind, mediaID strin
 	return out, err
 }
 
-func (r *ExternalIDRepository) RepointOrphaned(ctx context.Context, in *ExternalID) (bool, error) {
-	var table string
-	switch in.MediaKind {
+func mediaTable(kind string) (string, error) {
+	switch kind {
 	case "anime":
-		table = `"anime"`
+		return `"anime"`, nil
 	case "work":
-		table = `"work"`
-	default:
-		return false, fmt.Errorf("external_id: unknown media kind %q", in.MediaKind)
+		return `"work"`, nil
+	}
+	return "", fmt.Errorf("external_id: unknown media kind %q", kind)
+}
+
+func (r *ExternalIDRepository) MalIDs(ctx context.Context, kind, unmatchedBy string) ([]int, error) {
+	table, err := mediaTable(kind)
+	if err != nil {
+		return nil, err
+	}
+	q := `SELECT DISTINCT t."mal_id" FROM ` + table + ` t WHERE t."mal_id" IS NOT NULL`
+	var args []any
+	if unmatchedBy != "" {
+		q += ` AND NOT EXISTS (SELECT 1 FROM "external_id" e
+			WHERE e."media_kind" = ? AND e."source" = ? AND e."media_id" = t."id")`
+		args = append(args, kind, unmatchedBy)
+	}
+	var out []int
+	err = r.db.DB.WithContext(ctx).Raw(q+` ORDER BY t."mal_id"`, args...).Scan(&out).Error
+	return out, err
+}
+
+func (r *ExternalIDRepository) RepointOrphaned(ctx context.Context, in *ExternalID) (bool, error) {
+	table, err := mediaTable(in.MediaKind)
+	if err != nil {
+		return false, err
 	}
 	matchedBy := in.MatchedBy
 	if matchedBy == "" {

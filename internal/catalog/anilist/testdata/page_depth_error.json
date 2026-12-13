@@ -1,0 +1,19 @@
+{
+ "errors": [
+  {
+   "message": "Page depth exceeds maximum allowed for API requests (5000 entries)",
+   "status": 400,
+   "locations": [
+    {
+     "line": 3,
+     "column": 2
+    }
+   ]
+  }
+ ],
+ "data": {
+  "all": null,
+  "p100": null,
+  "p101": null
+ }
+}

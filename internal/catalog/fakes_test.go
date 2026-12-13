@@ -174,6 +174,9 @@ func (d *fakeData) RetireExternalID(_ context.Context, kind, source, sourceID st
 	return ok, nil
 }
 
+// MalIDs is not used by the catalog package.
+func (d *fakeData) MalIDs(context.Context, string, string) ([]int, error) { return nil, nil }
+
 // RepointOrphanedExternalID moves the row when its title is in d.deleted.
 func (d *fakeData) RepointOrphanedExternalID(_ context.Context, e *external_id.ExternalID) (bool, error) {
 	k := key(e.MediaKind, e.Source, e.SourceID)

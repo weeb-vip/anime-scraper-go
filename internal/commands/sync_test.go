@@ -36,15 +36,31 @@ func TestSyncFlags(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC), *opts.Query.UpdatedSince)
 
+	opts, err = syncFlags{kind: "manga", all: true}.options(now)
+	require.NoError(t, err)
+	assert.True(t, opts.Query.All)
+	assert.Equal(t, taxonomy.MediaWork, opts.Query.Kind)
+	assert.Equal(t, "every work (by start date)", describeSync(syncFlags{all: true}, opts))
+
+	opts, err = syncFlags{kind: "anime", fromCatalog: true, includeMatched: true}.options(now)
+	require.NoError(t, err)
+	assert.False(t, opts.Query.All)
+	assert.Nil(t, opts.Query.UpdatedSince)
+	opts.Query.MalIDs = []int{1, 5}
+	assert.Equal(t, "anime of ours by MAL id (2 ids, matched or not)", describeSync(syncFlags{fromCatalog: true, includeMatched: true}, opts))
+
 	for name, f := range map[string]syncFlags{
-		"no selector":    {kind: "anime"},
-		"two selectors":  {kind: "anime", season: "WINTER_2027", ids: "1"},
-		"bad kind":       {kind: "novel", ids: "1"},
-		"bad id":         {kind: "anime", ids: "1,x"},
-		"bad season":     {kind: "anime", season: "2027"},
-		"manga season":   {kind: "manga", season: "WINTER_2027"},
-		"bad since":      {kind: "anime", updatedSince: "soon"},
-		"negative limit": {kind: "anime", ids: "1", limit: -1},
+		"no selector":     {kind: "anime"},
+		"two selectors":   {kind: "anime", season: "WINTER_2027", ids: "1"},
+		"bad kind":        {kind: "novel", ids: "1"},
+		"bad id":          {kind: "anime", ids: "1,x"},
+		"bad season":      {kind: "anime", season: "2027"},
+		"manga season":    {kind: "manga", season: "WINTER_2027"},
+		"bad since":       {kind: "anime", updatedSince: "soon"},
+		"negative limit":  {kind: "anime", ids: "1", limit: -1},
+		"all and since":   {kind: "anime", all: true, updatedSince: "7d"},
+		"all and catalog": {kind: "anime", all: true, fromCatalog: true},
+		"stray include":   {kind: "anime", all: true, includeMatched: true},
 	} {
 		_, err := f.options(now)
 		assert.Error(t, err, name)

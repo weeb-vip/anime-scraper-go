@@ -82,6 +82,41 @@ func TestExternalIDRepository(t *testing.T) {
 	assert.Equal(t, "crossref", all[1].MatchedBy)
 }
 
+func TestExternalIDMalIDs(t *testing.T) {
+	resetCatalog(t)
+	svc := newAnimeService()
+	works := newWorkService()
+	data := newCatalogData()
+
+	matched, err := svc.Create(ctx(), &anime.Anime{TitleEn: ptr("Matched"), MalID: ptr(5114)})
+	require.NoError(t, err)
+	_, err = svc.Create(ctx(), &anime.Anime{TitleEn: ptr("Unmatched"), MalID: ptr(21)})
+	require.NoError(t, err)
+	_, err = svc.Create(ctx(), &anime.Anime{TitleEn: ptr("Duplicate"), MalID: ptr(21)})
+	require.NoError(t, err)
+	_, err = svc.Create(ctx(), &anime.Anime{TitleEn: ptr("No MAL id")})
+	require.NoError(t, err)
+	_, err = works.Create(ctx(), &work.Work{TitleEn: ptr("Berserk"), MalID: ptr(2)})
+	require.NoError(t, err)
+	_, err = data.LinkExternalID(ctx(), &external_id.ExternalID{MediaKind: "anime", Source: "anilist", SourceID: "5114", MediaID: matched.ID})
+	require.NoError(t, err)
+	// Another source's match does not count as AniList's.
+	_, err = data.LinkExternalID(ctx(), &external_id.ExternalID{MediaKind: "anime", Source: "mangadex", SourceID: "x", MediaID: matched.ID})
+	require.NoError(t, err)
+
+	all, err := data.MalIDs(ctx(), "anime", "")
+	require.NoError(t, err)
+	assert.Equal(t, []int{21, 5114}, all, "distinct, ascending")
+	unmatched, err := data.MalIDs(ctx(), "anime", "anilist")
+	require.NoError(t, err)
+	assert.Equal(t, []int{21}, unmatched)
+	manga, err := data.MalIDs(ctx(), "work", "anilist")
+	require.NoError(t, err)
+	assert.Equal(t, []int{2}, manga)
+	_, err = data.MalIDs(ctx(), "novel", "")
+	assert.Error(t, err)
+}
+
 func TestSourceRecordRepository(t *testing.T) {
 	resetCatalog(t)
 	repo := source_record.NewSourceRecordRepository(database)

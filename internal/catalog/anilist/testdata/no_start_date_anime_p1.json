@@ -1,0 +1,188 @@
+{
+ "data": {
+  "Page": {
+   "pageInfo": {
+    "hasNextPage": true
+   },
+   "media": [
+    {
+     "id": 5793,
+     "idMal": 5793,
+     "type": "ANIME",
+     "format": "TV",
+     "status": "CANCELLED",
+     "countryOfOrigin": "JP",
+     "isAdult": false,
+     "siteUrl": "https://anilist.co/anime/5793",
+     "updatedAt": 1796986227,
+     "season": null,
+     "seasonYear": null,
+     "title": {
+      "romaji": "ROBO CROSSER",
+      "english": null,
+      "native": "ROBO CROSSER"
+     },
+     "synonyms": [],
+     "description": null,
+     "startDate": {
+      "year": null,
+      "month": null,
+      "day": null
+     },
+     "endDate": {
+      "year": null,
+      "month": null,
+      "day": null
+     },
+     "episodes": 1,
+     "duration": null,
+     "chapters": null,
+     "volumes": null,
+     "coverImage": {
+      "extraLarge": "https://s4.anilist.co/file/anilistcdn/media/anime/cover/medium/5793.jpg",
+      "large": "https://s4.anilist.co/file/anilistcdn/media/anime/cover/medium/5793.jpg"
+     },
+     "averageScore": null,
+     "popularity": 74,
+     "genres": [
+      "Sci-Fi"
+     ],
+     "tags": [
+      {
+       "id": 314,
+       "name": "American Football",
+       "rank": 20,
+       "isMediaSpoiler": false,
+       "isGeneralSpoiler": false
+      }
+     ],
+     "relations": {
+      "edges": []
+     }
+    },
+    {
+     "id": 6504,
+     "idMal": null,
+     "type": "ANIME",
+     "format": "TV",
+     "status": "NOT_YET_RELEASED",
+     "countryOfOrigin": "JP",
+     "isAdult": false,
+     "siteUrl": "https://anilist.co/anime/6504",
+     "updatedAt": 1797177688,
+     "season": null,
+     "seasonYear": null,
+     "title": {
+      "romaji": "Despera",
+      "english": null,
+      "native": "ですぺら"
+     },
+     "synonyms": [],
+     "description": null,
+     "startDate": {
+      "year": null,
+      "month": null,
+      "day": null
+     },
+     "endDate": {
+      "year": null,
+      "month": null,
+      "day": null
+     },
+     "episodes": null,
+     "duration": null,
+     "chapters": null,
+     "volumes": null,
+     "coverImage": {
+      "extraLarge": "https://s4.anilist.co/file/anilistcdn/media/anime/cover/large/bx6504-hZ8PYSEFN8l7.jpg",
+      "large": "https://s4.anilist.co/file/anilistcdn/media/anime/cover/medium/bx6504-hZ8PYSEFN8l7.jpg"
+     },
+     "averageScore": null,
+     "popularity": 3575,
+     "genres": [
+      "Drama",
+      "Sci-Fi"
+     ],
+     "tags": [
+      {
+       "id": 95,
+       "name": "Steampunk",
+       "rank": 73,
+       "isMediaSpoiler": false,
+       "isGeneralSpoiler": false
+      },
+      {
+       "id": 25,
+       "name": "Historical",
+       "rank": 20,
+       "isMediaSpoiler": false,
+       "isGeneralSpoiler": false
+      }
+     ],
+     "relations": {
+      "edges": []
+     }
+    },
+    {
+     "id": 6585,
+     "idMal": null,
+     "type": "ANIME",
+     "format": "MOVIE",
+     "status": "CANCELLED",
+     "countryOfOrigin": "JP",
+     "isAdult": false,
+     "siteUrl": "https://anilist.co/anime/6585",
+     "updatedAt": 1796986177,
+     "season": null,
+     "seasonYear": null,
+     "title": {
+      "romaji": "Yume Miru Kikai",
+      "english": "The Dream Machine",
+      "native": "夢みる機械"
+     },
+     "synonyms": [
+      "Yumemiru Kikai"
+     ],
+     "description": null,
+     "startDate": {
+      "year": null,
+      "month": null,
+      "day": null
+     },
+     "endDate": {
+      "year": null,
+      "month": null,
+      "day": null
+     },
+     "episodes": 1,
+     "duration": null,
+     "chapters": null,
+     "volumes": null,
+     "coverImage": {
+      "extraLarge": "https://s4.anilist.co/file/anilistcdn/media/anime/cover/medium/6585.jpg",
+      "large": "https://s4.anilist.co/file/anilistcdn/media/anime/cover/medium/6585.jpg"
+     },
+     "averageScore": null,
+     "popularity": 565,
+     "genres": [
+      "Adventure",
+      "Fantasy",
+      "Sci-Fi"
+     ],
+     "tags": [
+      {
+       "id": 175,
+       "name": "Robots",
+       "rank": 90,
+       "isMediaSpoiler": false,
+       "isGeneralSpoiler": false
+      }
+     ],
+     "relations": {
+      "edges": []
+     }
+    }
+   ]
+  }
+ }
+}

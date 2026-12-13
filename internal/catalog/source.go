@@ -33,6 +33,11 @@ type DiscoverQuery struct {
 	Season string
 	// UpdatedSince asks for titles the source changed after this time.
 	UpdatedSince *time.Time
+	// All asks for every title the source has.
+	All bool
+	// MalIDs asks for the titles the source cross-references to these
+	// MyAnimeList ids.
+	MalIDs []int
 	// Limit caps the refs returned; 0 = the source's default.
 	Limit int
 }
