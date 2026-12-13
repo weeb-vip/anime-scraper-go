@@ -23,6 +23,7 @@ import (
 	"github.com/weeb-vip/anime-scraper-go/internal/services/links"
 	"github.com/weeb-vip/anime-scraper-go/internal/services/scrape_record"
 	"github.com/weeb-vip/anime-scraper-go/internal/services/work"
+	"github.com/weeb-vip/anime-scraper-go/internal/taxonomy"
 )
 
 // app is the DI root: database → repositories → services → scraper.
@@ -33,6 +34,10 @@ type app struct {
 	anime   anime.AnimeServiceImpl
 	scraper scraper.ScraperServiceImpl
 	dedupe  deduplicate.DeduplicateServiceImpl
+	// tags is the tag taxonomy. Nil until the taxonomy service is wired in
+	// newApp (it should also go into scraper.Services.Tags); backfill-tags
+	// refuses to write without it.
+	tags taxonomy.Tagger
 }
 
 // newAppHook lets tests swap the wiring.
