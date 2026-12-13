@@ -34,6 +34,9 @@ type CatalogDataServiceImpl interface {
 	Provenance(ctx context.Context, kind, mediaID string) ([]field_provenance.FieldProvenance, error)
 	// SetProvenance records source for field unless the field is locked.
 	SetProvenance(ctx context.Context, kind, mediaID, field, source string) error
+	// SetProvenances is SetProvenance for several fields of one title
+	// (field to source), in one statement.
+	SetProvenances(ctx context.Context, kind, mediaID string, sources map[string]string) error
 	// LockField locks (or unlocks) a field against merges.
 	LockField(ctx context.Context, kind, mediaID, field, source string, locked bool) error
 }
@@ -86,6 +89,11 @@ func (s *CatalogDataService) Provenance(ctx context.Context, kind, mediaID strin
 
 func (s *CatalogDataService) SetProvenance(ctx context.Context, kind, mediaID, field, source string) error {
 	_, err := s.ProvRepo.Set(ctx, kind, mediaID, field, source)
+	return err
+}
+
+func (s *CatalogDataService) SetProvenances(ctx context.Context, kind, mediaID string, sources map[string]string) error {
+	_, err := s.ProvRepo.SetMany(ctx, kind, mediaID, sources)
 	return err
 }
 

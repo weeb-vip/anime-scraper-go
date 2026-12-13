@@ -95,7 +95,12 @@ func newApp(ctx context.Context) (*app, error) {
 	records := scrape_record.NewScrapeRecordService(cfg.AppConfig.ScrapeRecordFile)
 	tags := taxonomysvc.NewTaxonomyService(taxonomysvc.NewStore(database))
 	media := &catalog.ServiceMedia{Anime: animeService, Works: workService, Links: links}
+	// One transaction (one commit) per title's catalog write.
+	catalogTx := catalog.TxOn(database)
 	pipeline := catalog.NewPipeline(catalogData, media, tags, log.Named("CatalogSync"))
+	pipeline.Tx = catalogTx
+	scrapeMerge := catalog.NewScrapeMerge(catalogData, media, log.Named("CatalogMerge"))
+	scrapeMerge.Tx = catalogTx
 	seedLog := log.Named("TaxonomyService")
 
 	runs := scraper.NewRunFactory(cfg.ProgressConfig, scraper.Services{
@@ -105,7 +110,7 @@ func newApp(ctx context.Context) (*app, error) {
 		Records: records,
 		Tags:    tags,
 		// MAL scrapes merge the catalog's columns by precedence.
-		Catalog: catalog.NewScrapeMerge(catalogData, media, log.Named("CatalogMerge")),
+		Catalog: scrapeMerge,
 		SeedTags: func(ctx context.Context) error {
 			res, err := tags.LoadSeed(ctx)
 			if err == nil {

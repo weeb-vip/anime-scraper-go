@@ -25,6 +25,10 @@ type ScrapeMerge struct {
 	Merger *Merger
 	Store  *Store
 	Log    logger.Logger
+	// Tx, when set, runs each Merge and SetField in one transaction
+	// (TxOn): one commit, and a failure leaves no half-merged title. Nil
+	// writes through Data and Merger directly.
+	Tx Tx
 }
 
 // NewScrapeMerge wires a ScrapeMerge. Its merger has no Tagger: scrapers
@@ -67,6 +71,22 @@ func (s *ScrapeMerge) MergedColumns(kind taxonomy.MediaKind) []string {
 // would join it to the wrong one. Plan.Foreign names that title: the
 // scraper matches by external_id first, so scraping again converges on it.
 func (s *ScrapeMerge) Merge(ctx context.Context, mediaID string, rec *Record, vals Values, isNew bool) (*Plan, error) {
+	var plan *Plan
+	err := inTx(ctx, s.Tx, s.repos(), func(r Repos) error {
+		var err error
+		plan, err = s.on(r).merge(ctx, mediaID, rec, vals, isNew)
+		return err
+	})
+	if err != nil {
+		return nil, err
+	}
+	if plan.Foreign == "" {
+		s.logPlan(ctx, rec.Ref, plan)
+	}
+	return plan, nil
+}
+
+func (s *ScrapeMerge) merge(ctx context.Context, mediaID string, rec *Record, vals Values, isNew bool) (*Plan, error) {
 	kind := rec.Ref.Kind
 	owner, err := s.link(ctx, mediaID, rec)
 	if err != nil {
@@ -85,7 +105,6 @@ func (s *ScrapeMerge) Merge(ctx context.Context, mediaID string, rec *Record, va
 	if err := s.Store.Save(ctx, Fetched{Record: rec}); err != nil {
 		return nil, err
 	}
-	s.logPlan(ctx, rec.Ref, plan)
 	return plan, nil
 }
 
@@ -93,15 +112,34 @@ func (s *ScrapeMerge) Merge(ctx context.Context, mediaID string, rec *Record, va
 // field alone: what a scraper does when it learns one fact about a title
 // from another page (the manga page naming the anime adapted from it).
 func (s *ScrapeMerge) SetField(ctx context.Context, kind taxonomy.MediaKind, mediaID, source string, f Field, v any) (*Plan, error) {
-	plan, err := s.Merger.PlanValues(ctx, kind, mediaID, Candidate{Source: source, Values: Values{f: v}, Only: []Field{f}}, false)
+	var plan *Plan
+	err := inTx(ctx, s.Tx, s.repos(), func(r Repos) error {
+		m := s.Merger.on(r)
+		var err error
+		if plan, err = m.PlanValues(ctx, kind, mediaID, Candidate{Source: source, Values: Values{f: v}, Only: []Field{f}}, false); err != nil {
+			return err
+		}
+		return m.ApplyColumns(ctx, plan)
+	})
 	if err != nil {
-		return nil, err
-	}
-	if err := s.Merger.ApplyColumns(ctx, plan); err != nil {
 		return nil, err
 	}
 	s.logPlan(ctx, Ref{Kind: kind, Source: source}, plan)
 	return plan, nil
+}
+
+// repos are the ScrapeMerge's own (outside a transaction).
+func (s *ScrapeMerge) repos() Repos {
+	return Repos{Data: s.Data, Media: s.Merger.Media}
+}
+
+// on is s with its data, merger and store on r.
+func (s *ScrapeMerge) on(r Repos) *ScrapeMerge {
+	c := *s
+	c.Data = r.Data
+	c.Merger = s.Merger.on(r)
+	c.Store = &Store{Data: r.Data}
+	return &c
 }
 
 // link records the external_id row for rec.Ref on mediaID. It returns the

@@ -121,6 +121,13 @@ anime-scraper taxonomy retag                             # re-derive media_tag f
   never write a `work.mal_id` another work holds (unique index).
   States the scraper resolves itself (link repointed, mal_id held elsewhere)
   are Info, not Warn.
+- A title's catalog write is one transaction (`catalog.TxOn`, set as
+  `Pipeline.Tx` and `ScrapeMerge.Tx` in `app.go`): the AniList sync's whole
+  title (match, created row, external_id, columns, field_provenance, tags,
+  source_record) and each `ScrapeMerge.Merge`/`SetField`. Inside it, write
+  through the `catalog.Repos` handed to the closure, never the outer
+  services (they would commit on their own). field_provenance is written in
+  one statement per title (`SetProvenances`).
 - Queued `progress.Data` keys (`url`, `id`, `type`, `seasonYear`, `title`,
   `characterName`, `malCharacterId`, `givenName`, `familyName`, ...) are part of
   the retry contract with scraper-api.

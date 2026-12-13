@@ -79,6 +79,9 @@ func newMALHarness(t *testing.T, pages map[string]string) *malHarness {
 	log := logger.New(logger.LevelDebug, h.logs)
 	media := &catalog.ServiceMedia{Anime: h.anime, Works: h.works, Links: h.links}
 	h.catalog = catalog.NewPipeline(h.data, media, nil, logger.New(logger.LevelError, io.Discard))
+	h.catalog.Tx = catalog.TxOn(database)
+	merge := catalog.NewScrapeMerge(h.data, media, log.Named("CatalogMerge"))
+	merge.Tx = catalog.TxOn(database)
 	h.deps = &myanimelist.Deps{
 		Loader:    &fixtureLoader{t: t, pages: pages},
 		Queue:     nopQueue{},
@@ -88,7 +91,7 @@ func newMALHarness(t *testing.T, pages map[string]string) *malHarness {
 		Records:   scrape_record.NewScrapeRecordService(filepath.Join(t.TempDir(), "scrape_record.txt")),
 		Log:       log,
 		DataTypes: myanimelist.NewDataTypes([]string{myanimelist.DataMain}),
-		Catalog:   catalog.NewScrapeMerge(h.data, media, log.Named("CatalogMerge")),
+		Catalog:   merge,
 	}
 	return h
 }

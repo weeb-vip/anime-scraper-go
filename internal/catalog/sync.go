@@ -41,6 +41,9 @@ type Syncer struct {
 	// Progress, when set, hears about each title (the admin panel's
 	// per-item progress events).
 	Progress TitleProgress
+	// Tx, when set, runs each title's sync in one transaction (TxOn).
+	// Nil writes through Store, Matcher and Merger directly.
+	Tx Tx
 }
 
 // TitleProgress follows a sync title by title.
@@ -168,33 +171,75 @@ func (s *Syncer) fetch(ctx context.Context, ref Ref) (Fetched, error) {
 	return Fetched{Record: rec}, nil
 }
 
+// syncOne syncs one title. Everything it reads and writes (the match and a
+// created row, external_id, the columns, field_provenance, tags,
+// source_record) is one transaction when the Syncer has a Tx: one commit
+// per title, and a title that fails leaves nothing behind.
 func (s *Syncer) syncOne(ctx context.Context, f Fetched, dryRun bool, sum *Summary) error {
+	if dryRun {
+		_, err := s.syncTitle(ctx, f, true, sum)
+		return err
+	}
+	var synced func()
+	err := inTx(ctx, s.Tx, s.repos(), func(r Repos) error {
+		var err error
+		synced, err = s.on(r).syncTitle(ctx, f, false, sum)
+		return err
+	})
+	if err != nil {
+		return err
+	}
+	if synced != nil {
+		synced()
+	}
+	return nil
+}
+
+// repos are the Syncer's own (outside a transaction).
+func (s *Syncer) repos() Repos {
+	return Repos{Data: s.Store.Data, Media: s.Matcher.Media, Tagger: s.Merger.Tagger}
+}
+
+// on is s with its store, matcher and merger on r.
+func (s *Syncer) on(r Repos) *Syncer {
+	c := *s
+	c.Store = &Store{Data: r.Data}
+	m := *s.Matcher
+	m.Data, m.Media = r.Data, r.Media
+	c.Matcher = &m
+	c.Merger = s.Merger.on(r)
+	return &c
+}
+
+// syncTitle is syncOne's work. It returns what to log once the title is
+// committed (nil for nothing).
+func (s *Syncer) syncTitle(ctx context.Context, f Fetched, dryRun bool, sum *Summary) (func(), error) {
 	rec := f.Record
 	unchanged, _, err := s.Store.Unchanged(ctx, f)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	if unchanged {
 		// Skipped only when the title was matched before: an earlier run
 		// that stored the record but failed to match is finished now.
 		own, err := s.Store.Data.FindExternalID(ctx, string(rec.Ref.Kind), rec.Ref.Source, rec.Ref.SourceID)
 		if err != nil {
-			return err
+			return nil, err
 		}
 		if own != nil {
 			sum.Unchanged++
 			s.Log.Debug(ctx, "Unchanged since the last sync: %s (%s %s)", refString(rec.Ref), rec.Ref.Kind, own.MediaID)
-			return nil
+			return nil, nil
 		}
 	}
 
 	match, err := s.Matcher.Match(ctx, rec, dryRun)
 	if err != nil {
-		return fmt.Errorf("matching: %w", err)
+		return nil, fmt.Errorf("matching: %w", err)
 	}
 	plan, err := s.Merger.Plan(ctx, rec.Ref.Kind, match.MediaID, rec, match.Created())
 	if err != nil {
-		return fmt.Errorf("merging: %w", err)
+		return nil, fmt.Errorf("merging: %w", err)
 	}
 	if match.Created() {
 		sum.Created++
@@ -207,19 +252,20 @@ func (s *Syncer) syncOne(ctx context.Context, f Fetched, dryRun bool, sum *Summa
 
 	if dryRun {
 		s.logPlan(ctx, rec, match, plan)
-		return nil
+		return nil, nil
 	}
 	if err := s.Merger.Apply(ctx, plan, rec); err != nil {
-		return fmt.Errorf("merging: %w", err)
+		return nil, fmt.Errorf("merging: %w", err)
 	}
 	// Stored last: a run that fails above stores nothing, so the next run
 	// does not skip the title as unchanged.
 	if err := s.Store.Save(ctx, f); err != nil {
-		return fmt.Errorf("storing: %w", err)
+		return nil, fmt.Errorf("storing: %w", err)
 	}
-	s.Log.Info(ctx, "Synced %s %q: %s %s (%s), %d fields changed",
-		refString(rec.Ref), titleOf(rec), rec.Ref.Kind, match.MediaID, howMatched(match), len(plan.Changes))
-	return nil
+	return func() {
+		s.Log.Info(ctx, "Synced %s %q: %s %s (%s), %d fields changed",
+			refString(rec.Ref), titleOf(rec), rec.Ref.Kind, match.MediaID, howMatched(match), len(plan.Changes))
+	}, nil
 }
 
 func (s *Syncer) logPlan(ctx context.Context, rec *Record, match *Match, plan *Plan) {
@@ -275,6 +321,8 @@ type Pipeline struct {
 	Matcher *Matcher
 	Merger  *Merger
 	Log     logger.Logger
+	// Tx is each title's transaction (TxOn); nil for none.
+	Tx Tx
 }
 
 // NewPipeline wires the pipeline. tagger may be nil (tags are then skipped).
@@ -289,5 +337,5 @@ func NewPipeline(data Data, media MediaStore, tagger taxonomy.Tagger, log logger
 
 // Syncer is the pipeline running src.
 func (p *Pipeline) Syncer(src Source) *Syncer {
-	return &Syncer{Source: src, Store: p.Store, Matcher: p.Matcher, Merger: p.Merger, Log: p.Log}
+	return &Syncer{Source: src, Store: p.Store, Matcher: p.Matcher, Merger: p.Merger, Log: p.Log, Tx: p.Tx}
 }
