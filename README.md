@@ -1,0 +1,180 @@
+# anime-scraper-go
+
+The Go port of [`weeb-vip/anime_scraper`](https://github.com/weeb-vip/anime_scraper)
+(NestJS + Puppeteer). It scrapes MyAnimeList (rankings, season pages, "just
+added", anime and manga pages, cast lists, episodes, characters and staff) into
+Postgres, and publishes a progress event per scraped item to NATS JetStream.
+
+It keeps the Node scraper's commands, flags, environment variables, database
+writes and progress events, so the same CronJobs, ConfigMaps and admin-panel
+triggers can run either implementation.
+
+On top of the port it adds:
+
+- **A tag taxonomy.** Tags from MyAnimeList, AniList and MangaDex are
+  normalised to one canonical tag list through aliases. The starting list is
+  [`internal/taxonomy/seed/tags.yaml`](internal/taxonomy/seed/tags.yaml), loaded
+  insert-only at the start of every run. Source terms with no alias go to an
+  `unmapped_tag` review queue.
+- **AniList sync.** `sync anilist` fetches titles from AniList's GraphQL API,
+  matches them to existing rows by external id (never by title) and merges
+  them field by field. Which source wins each field is defined in one place,
+  [`internal/catalog/precedence.go`](internal/catalog/precedence.go).
+
+## Quick start
+
+Requires Go (see `go.mod`) and Postgres. Build and test with `GOWORK=off`
+(the module is often checked out under a parent directory with a `go.work`):
+
+```bash
+GOWORK=off go build -o anime-scraper ./cmd/main.go
+GOWORK=off go test ./...
+GOWORK=off go test -tags integration ./internal/db/... ./internal/scraper/   # needs Docker
+```
+
+The integration tests start Postgres in Docker; the end-to-end scraper test
+serves MAL from the parsers' saved pages, so nothing hits the real site.
+
+Run locally against a Postgres you control:
+
+```bash
+export PGHOST=localhost PGDATABASE=anime PGUSERNAME=postgres PGPASSWORD=...
+./anime-scraper migrate up
+FETCH_MODE=http ./anime-scraper seasonal -s WINTER_2027 -l 1
+```
+
+`FETCH_MODE=browser` (the default) needs Chromium. Set
+`PUPPETEER_EXECUTABLE_PATH`, or leave it empty and rod finds or downloads one.
+
+### Configuration
+
+All settings come from the environment (`config/config.go`). The names are the
+Node scraper's.
+
+| Variable | Default | Meaning |
+| --- | --- | --- |
+| `PGHOST` | `localhost` | Postgres host |
+| `PGPORT` | `5432` | Postgres port |
+| `PGUSERNAME` | `postgres` | Postgres user |
+| `PGPASSWORD` | (a local dev value) | Postgres password |
+| `PGDATABASE` | `anime` | Database name |
+| `PGSSLMODE` | `disable` | Postgres SSL mode |
+| `PGMIGRATIONSTABLE` | `anime_scraper_go_migrations` | golang-migrate's bookkeeping table |
+| `FETCH_MODE` | `browser` | `browser` (headless Chromium via rod) or `http` (plain GET) |
+| `FETCH_RPS` | `1` | Page loads per second per host, across all workers; `0` is no cap |
+| `FETCH_USER_AGENT` | `weeb-vip-anime-scraper/1.0 (+https://weeb.vip)` | User agent for the http fetcher |
+| `PUPPETEER_EXECUTABLE_PATH` | (empty) | Chromium binary for the browser fetcher |
+| `NATSURL` | (empty) | NATS server for progress events |
+| `SCRAPE_RUN` | (empty) | Run id; events go to `<prefix>.<run>.items` |
+| `SCRAPE_SUBJECT_PREFIX` | `scrape.runs` | Subject prefix for progress events |
+| `SCRAPE_RECORD_FILE` | `scrape_record.txt` | Scraped URLs are appended here so a crawl can resume |
+| `LOG_LEVEL` | `debug` | `debug`, `info`, `warn` or `error` |
+| `ENV` | `local` | Environment name |
+
+Progress events are off unless both `NATSURL` and `SCRAPE_RUN` are set.
+
+## Commands
+
+`-h` is `--headless`, not help; help is `--help`. `-l/--limit` is concurrency
+(pages loaded at once), not a cap on items. The Node CLI's two-letter flags
+`-cs`, `-cl` and `-ch` are accepted and rewritten to `--csite`, `--climit` and
+`--cheadless`. `-D/--data` takes a comma-separated subset of `main`,
+`characters`, `episodes`; `main` is always scraped.
+
+| Command | What it does | Example |
+| --- | --- | --- |
+| `collect` | Walk MAL's anime ranking and record links to scrape later | `anime-scraper collect -s myanimelist -l 5 -h` |
+| `collect manga` | Walk MAL's manga ranking, including unadapted manga (`--pages`, default 1700) | `anime-scraper collect manga --headless --pages 100` |
+| `scrape` | Scrape anime pages: every recorded link, only new ones (`-n`, `-d` days), URL arguments, or a JSON file of URLs (`-f`, with `-e` to exclude) | `anime-scraper scrape -s myanimelist -n -d 7 -h -l 1` |
+| `scrape new` | Record links from MAL's "just added" pages | `anime-scraper scrape new --csite myanimelist --climit 1 --cheadless` |
+| `scrape manga` | Scrape manga pages into works (default: every recorded manga link) | `anime-scraper scrape manga --headless` |
+| `seasonal` | Scrape one season's anime (default concurrency 50) | `anime-scraper seasonal -s SUMMER_2025 -h -l 1 -D main,episodes` |
+| `year` | Re-scrape every anime airing in a year, or `current` (the default) | `anime-scraper year current -h -l 1` |
+| `items` | Scrape specific pages of any kind; each argument is a MAL URL or a JSON object with the URL and its original queue data. This is what an admin-panel retry runs | `anime-scraper items -h -l 1 https://myanimelist.net/anime/5114` |
+| `deduplicate` | Deduplicate the data | `anime-scraper deduplicate` |
+| `validate` | Report anime with no MyAnimeList link | `anime-scraper validate` |
+| `migrate up` / `migrate down` | Apply or roll back the embedded schema migrations | `anime-scraper migrate up` |
+| `taxonomy load` | Insert tags and aliases from `tags.yaml` that the database lacks | `anime-scraper taxonomy load` |
+| `taxonomy retag` | Re-derive every title's tags from its source tags and the aliases | `anime-scraper taxonomy retag` |
+| `backfill-tags` | One-off: record each anime's stored MAL genres as MyAnimeList source tags (`--dry-run`, `--limit`) | `anime-scraper backfill-tags --dry-run` |
+| `sync anilist` | Fetch titles from AniList, match and merge them field by field | `anime-scraper sync anilist --season WINTER_2027` |
+
+`sync anilist` takes exactly one of `--season` (anime only), `--ids` (comma
+separated AniList ids) or `--updated-since` (`7d`, `12h`, or a date such as
+`2026-12-01`), plus `--kind anime|manga`, `--limit N`, `--dry-run` and
+`--per-minute` (default 25, at most 60).
+
+`-s anidb` is accepted for compatibility but does nothing; the Node scraper's
+AniDB path never stored anything either.
+
+## Architecture
+
+```mermaid
+flowchart LR
+  cli[commands] --> scraper
+  cli --> catalog
+  cli --> taxsvc[services/taxonomy]
+  scraper --> crawler --> loader[sources/myanimelist loader] --> fetch
+  loader --> parse[sources/myanimelist/parse]
+  scraper --> services
+  scraper --> progress --> nats[(NATS JetStream)]
+  catalog --> anilist[catalog/anilist] --> api[AniList GraphQL]
+  catalog --> services
+  services --> repos[db/repositories] --> pg[(Postgres)]
+  taxsvc --> repos
+```
+
+| Path | Role |
+| --- | --- |
+| `cmd/main.go` | Entry point |
+| `internal/commands/` | Cobra CLI; `app.go` wires database, repositories, services and scraper |
+| `internal/scraper/` | One method per kind of scrape; `run.go` builds a run (fetcher, crawler, tracker, progress sink) |
+| `internal/crawler/` | Worker pool: FIFO queue, 3 retries at the back of the queue, 5-minute task timeout, 404s not retried |
+| `internal/fetch/` | `Fetcher` interface: `BrowserFetcher` (rod, headless Chromium) and `HTTPFetcher`, wrapped in a per-host rate limiter |
+| `internal/sources/myanimelist/` | One handler per kind of MAL page; `loader.go` loads pages and backs off; `parse/` holds pure goquery parsers with fixtures |
+| `internal/progress/` | Per-item events to NATS JetStream; the JSON is a contract with scraper-api |
+| `internal/services/` | Anime, work (manga), links, scrape record, deduplicate, catalog data and taxonomy services. Only services use repositories |
+| `internal/db/repositories/` | One package per table: entity, repository interface, gorm implementation |
+| `internal/taxonomy/` | The tag contract and key formats; `seed/tags.yaml` and the source term lists it was built from |
+| `internal/catalog/` | Multi-source catalog: `Source` contract, source records, matcher, field-precedence merger, `Syncer`; `anilist/` is the AniList client |
+| `db/migrations/` | The schema, as idempotent golang-migrate migrations embedded in the binary |
+
+The migrations reproduce the schema the Node scraper's TypeORM migrations
+built and are written to be idempotent, so on a database TypeORM already
+migrated they only record themselves in `PGMIGRATIONSTABLE`.
+
+Title tags (`media_tag`) are only ever derived by the SQL functions
+`retag_media`, `retag_source_key` and `retag_all`, from source tags and
+`tag_alias`.
+
+## Being a good citizen
+
+The scraper is meant to be gentle with the sites it reads:
+
+- Page loads are capped at `FETCH_RPS` per host (default one a second), shared
+  across all workers.
+- MyAnimeList's "temporarily restricting site connections" page, or any error
+  status other than 404, pauses every worker in the run. The pause starts at
+  35 seconds and doubles with each refusal in a row; six in a row stop the run.
+- The restriction page is backed off from, never submitted. There is no
+  stealth plugin, fingerprint masking or CAPTCHA solving, and none should be
+  added.
+- The AniList client defaults to 25 requests a minute (under AniList's
+  degraded limit of 30, and capped at 60 against the normal 90), lowers its
+  rate when `X-RateLimit-Limit` says the budget is smaller, honours
+  `Retry-After` on 429, and stops the run on the sixth refusal in a row.
+
+## Deployment
+
+The Docker image (Go binary plus Alpine's Chromium, under tini) is
+`harbor.floret.dev/weeb-vip/anime-scraper-go`. On every push to `main`, CI runs
+`go vet` and `go test -race`, builds the image, and semantic-release cuts a
+version from the conventional-commit history and pushes the versioned and
+`latest` tags. PR titles must follow Conventional Commits, since the squash
+commit takes the PR title.
+
+A release bumps the image tag in a GitOps repository, where the scraper runs as
+Kubernetes CronJobs (for example a weekly `scrape new` + `scrape -n` pass, and
+a `year current` re-scrape). Each sync first runs `anime-scraper migrate up` as a
+Job with the same image, so a release's schema is in place before its first
+scrape.
