@@ -1,0 +1,144 @@
+package catalog
+
+import (
+	"context"
+	"testing"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+	"github.com/weeb-vip/anime-scraper-go/internal/db/repositories/external_id"
+	"github.com/weeb-vip/anime-scraper-go/internal/taxonomy"
+)
+
+// mangaDexRecord is a MangaDex manga naming a MAL id and a MangaUpdates id.
+func mangaDexRecord(id string, malID, muID string) *Record {
+	rec := &Record{
+		Ref:    Ref{Kind: taxonomy.MediaWork, Source: taxonomy.SourceMangaDex, SourceID: id},
+		Titles: []Title{{Lang: "romaji", Text: "Title " + id}},
+		Status: ptr("RELEASING"),
+		Tags:   []taxonomy.SourceTag{{Source: taxonomy.SourceMangaDex, Key: "tag:x", Name: "X"}},
+	}
+	if malID != "" {
+		rec.CrossRefs = append(rec.CrossRefs, Ref{Kind: taxonomy.MediaWork, Source: taxonomy.SourceMyAnimeList, SourceID: malID})
+	}
+	if muID != "" {
+		rec.CrossRefs = append(rec.CrossRefs, Ref{Kind: taxonomy.MediaWork, Source: taxonomy.SourceMangaUpdate, SourceID: muID})
+	}
+	return rec
+}
+
+func TestMatchExistingLinksTheCrosswalk(t *testing.T) {
+	mt, d, m := newMatcher()
+	m.malIDs[13] = "w1"
+
+	got, err := mt.MatchExisting(context.Background(), mangaDexRecord("md-1", "13", "55099564912"), false)
+	require.NoError(t, err)
+	assert.Equal(t, "w1", got.MediaID)
+	assert.Equal(t, MatchedByCrossRef, got.By)
+	assert.Empty(t, m.created)
+
+	mu := d.ids[key("work", "mangaupdates", "55099564912")]
+	assert.Equal(t, "w1", mu.MediaID, "the MangaUpdates id is linked to the work")
+	assert.Equal(t, external_id.MatchedCrossRef, mu.MatchedBy)
+	assert.Equal(t, "w1", d.ids[key("work", "mangadex", "md-1")].MediaID)
+	assert.Equal(t, "w1", d.ids[key("work", "myanimelist", "13")].MediaID)
+}
+
+func TestMatchExistingNeverCreates(t *testing.T) {
+	mt, d, m := newMatcher()
+
+	got, err := mt.MatchExisting(context.Background(), mangaDexRecord("md-2", "999", "55099564912"), false)
+	require.NoError(t, err)
+	assert.True(t, got.Unmatched())
+	assert.Empty(t, got.MediaID)
+	assert.Empty(t, m.created)
+	assert.Zero(t, d.writes, "nothing is linked for a title that is not ours")
+
+	// No MAL id at all: titles alone never match.
+	got, err = mt.MatchExisting(context.Background(), mangaDexRecord("md-3", "", "55099564912"), false)
+	require.NoError(t, err)
+	assert.True(t, got.Unmatched())
+}
+
+func TestCrosswalkNeverRepointsAndReportsConflicts(t *testing.T) {
+	mt, d, m := newMatcher()
+	m.malIDs[13] = "w1"
+	d.ids[key("work", "mangaupdates", "55099564912")] = external_id.ExternalID{MediaKind: "work", Source: "mangaupdates", SourceID: "55099564912", MediaID: "w2"}
+
+	got, err := mt.MatchExisting(context.Background(), mangaDexRecord("md-1", "13", "55099564912"), false)
+	require.NoError(t, err)
+	// The MangaUpdates link is a crossref too: the first crossref that is
+	// ours wins (MAL, listed first), the other is a conflict.
+	assert.Equal(t, "w1", got.MediaID)
+	require.Len(t, got.Conflicts, 1)
+	assert.Contains(t, got.Conflicts[0], "mangaupdates:work:55099564912 is work w2")
+	assert.Equal(t, "w2", d.ids[key("work", "mangaupdates", "55099564912")].MediaID, "never repointed")
+}
+
+func TestCreatedTitlesDoNotLinkThirdSourceCrossRefs(t *testing.T) {
+	mt, d, _ := newMatcher()
+	rec := mangaDexRecord("md-9", "77", "55099564912")
+	got, err := mt.Match(context.Background(), rec, false)
+	require.NoError(t, err)
+	assert.True(t, got.Created())
+	_, linked := d.ids[key("work", "mangaupdates", "55099564912")]
+	assert.False(t, linked, "only a match to an existing title links a third source")
+}
+
+// matchOnlySource is a fakeSource that is match-only.
+type matchOnlySource struct{ fakeSource }
+
+func (s *matchOnlySource) Name() string { return taxonomy.SourceMangaDex }
+func (s *matchOnlySource) Kinds() []taxonomy.MediaKind {
+	return []taxonomy.MediaKind{taxonomy.MediaWork}
+}
+func (s *matchOnlySource) MatchOnly() bool { return true }
+
+func TestSyncMatchOnlySkipsTitlesNotOurs(t *testing.T) {
+	src := &matchOnlySource{fakeSource{records: map[string]*Record{
+		"1": mangaDexRecord("1", "13", "55099564912"),
+		"2": mangaDexRecord("2", "999", "11111111111"),
+	}}}
+	s, d, m := newSyncer(src, quietLog())
+	m.malIDs[13] = "w1"
+	m.rows["w1"] = Values{FieldStatus: "Finished"}
+
+	sum, err := s.Run(context.Background(), SyncOptions{Query: DiscoverQuery{Kind: taxonomy.MediaWork}, IDs: []string{"1", "2"}})
+	require.NoError(t, err)
+	assert.Equal(t, Summary{Seen: 2, Matched: 1, Unmatched: 1}, sum)
+	assert.Contains(t, sum.String(), "1 not ours (skipped)")
+	assert.Empty(t, m.created)
+	assert.Empty(t, m.updates["w1"], "MangaDex is in no precedence list: it never wins a field")
+	_, stored := d.records[key("work", "mangadex", "2")]
+	assert.False(t, stored, "a title not ours is not stored")
+	_, stored = d.records[key("work", "mangadex", "1")]
+	assert.True(t, stored)
+
+	ids, err := d.SourceIDs(context.Background(), "work", "mangaupdates", 0)
+	require.NoError(t, err)
+	assert.Equal(t, []string{"55099564912"}, ids)
+}
+
+func TestMangaUpdatesWinsWorkPublication(t *testing.T) {
+	mt, d, m := newMatcher()
+	m.rows["w1"] = Values{FieldStatus: "Publishing", FieldVolumes: 100, FieldChapters: 1000}
+	d.ids[key("work", "mangaupdates", "55099564912")] = external_id.ExternalID{MediaKind: "work", Source: "mangaupdates", SourceID: "55099564912", MediaID: "w1"}
+	rec := &Record{
+		Ref:     Ref{Kind: taxonomy.MediaWork, Source: taxonomy.SourceMangaUpdate, SourceID: "55099564912"},
+		Status:  ptr("HIATUS"),
+		Volumes: ptr(116),
+	}
+	match, err := mt.MatchExisting(context.Background(), rec, false)
+	require.NoError(t, err)
+	assert.Equal(t, MatchedByExternalID, match.By)
+
+	mg := &Merger{Data: d, Media: m, Log: quietLog()}
+	plan, err := mg.Plan(context.Background(), taxonomy.MediaWork, "w1", rec, false)
+	require.NoError(t, err)
+	got := map[string]any{}
+	for _, c := range plan.Changes {
+		got[c.Column] = c.New
+		assert.Equal(t, "mangaupdates", c.Source)
+	}
+	assert.Equal(t, map[string]any{"status": "On Hiatus", "volumes": 116}, got, "chapters: MangaUpdates does not say, MAL's stays")
+}

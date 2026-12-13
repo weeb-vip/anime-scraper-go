@@ -18,6 +18,10 @@ type CatalogDataServiceImpl interface {
 	// LinkExternalID inserts the row unless that source id is already
 	// matched; it never repoints one. It reports whether it inserted.
 	LinkExternalID(ctx context.Context, e *external_id.ExternalID) (bool, error)
+	// SourceIDs is every id of source matched to one of our titles, stalest
+	// source_record first (limit 0: all). Sources without a listing of
+	// their own (MangaUpdates) sync these.
+	SourceIDs(ctx context.Context, kind, source string, limit int) ([]string, error)
 
 	SourceRecord(ctx context.Context, kind, source, sourceID string) (*source_record.SourceRecord, error)
 	SaveSourceRecord(ctx context.Context, r *source_record.SourceRecord) error
@@ -52,6 +56,10 @@ func (s *CatalogDataService) ExternalIDs(ctx context.Context, kind, mediaID stri
 
 func (s *CatalogDataService) LinkExternalID(ctx context.Context, e *external_id.ExternalID) (bool, error) {
 	return s.IDRepo.Insert(ctx, e)
+}
+
+func (s *CatalogDataService) SourceIDs(ctx context.Context, kind, source string, limit int) ([]string, error) {
+	return s.IDRepo.SourceIDs(ctx, kind, source, limit)
 }
 
 func (s *CatalogDataService) SourceRecord(ctx context.Context, kind, source, sourceID string) (*source_record.SourceRecord, error) {

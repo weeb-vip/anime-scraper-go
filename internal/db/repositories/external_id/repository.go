@@ -47,3 +47,21 @@ func (r *ExternalIDRepository) Insert(ctx context.Context, in *ExternalID) (bool
 		in.MediaKind, in.Source, in.SourceID, in.MediaID, in.URL, matchedBy)
 	return res.RowsAffected == 1, res.Error
 }
+
+func (r *ExternalIDRepository) SourceIDs(ctx context.Context, kind, source string, limit int) ([]string, error) {
+	q := `
+		SELECT e.source_id
+		FROM "external_id" e
+		LEFT JOIN "source_record" r
+			ON r.media_kind = e.media_kind AND r.source = e.source AND r.source_id = e.source_id
+		WHERE e.media_kind = ? AND e.source = ?
+		ORDER BY r.fetched_at ASC NULLS FIRST, e.source_id`
+	args := []any{kind, source}
+	if limit > 0 {
+		q += " LIMIT ?"
+		args = append(args, limit)
+	}
+	var out []string
+	err := r.db.DB.WithContext(ctx).Raw(q, args...).Scan(&out).Error
+	return out, err
+}

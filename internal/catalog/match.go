@@ -15,6 +15,8 @@ const (
 	MatchedByExternalID = "external_id"
 	MatchedByCrossRef   = "crossref"
 	MatchedByCreated    = "created"
+	// MatchedByNone: a match-only source's record matched none of ours.
+	MatchedByNone = "none"
 )
 
 // Match is the matcher's answer for one record.
@@ -34,13 +36,22 @@ type Match struct {
 // Created says the record had no match and a new row is (or would be) made.
 func (m *Match) Created() bool { return m.By == MatchedByCreated }
 
+// Unmatched says a match-only source's record matched none of our titles.
+func (m *Match) Unmatched() bool { return m.By == MatchedByNone }
+
 // Matcher finds our title for a record, in order:
 //
 //  1. external_id already holds the record's own ref;
 //  2. a crossref the record carries (AniList's idMal) is ours: through
 //     external_id, or for MAL ids the recorded myanimelist_link or the
 //     anime/work mal_id column;
-//  3. otherwise a new anime or work row is created.
+//  3. otherwise a new anime or work row is created (MatchExisting: nothing,
+//     for match-only sources).
+//
+// A crossref into a third source (not MAL) that is linked to nothing yet is
+// linked to the matched title: that is how MangaDex's MangaUpdates links
+// become the crosswalk the mangaupdates source syncs from. It is never done
+// for a title the record created, and never repoints an existing row.
 //
 // It never matches by title: two titles with the same name are common
 // (remakes, sequels sharing a name), and a wrong match merges two titles'
@@ -54,6 +65,16 @@ type Matcher struct {
 // Match resolves rec. With dryRun nothing is written: a title that would be
 // created comes back with an empty MediaID.
 func (m *Matcher) Match(ctx context.Context, rec *Record, dryRun bool) (*Match, error) {
+	return m.match(ctx, rec, dryRun, true)
+}
+
+// MatchExisting is Match for a match-only source: a record that matches none
+// of our titles comes back as Unmatched and nothing is written.
+func (m *Matcher) MatchExisting(ctx context.Context, rec *Record, dryRun bool) (*Match, error) {
+	return m.match(ctx, rec, dryRun, false)
+}
+
+func (m *Matcher) match(ctx context.Context, rec *Record, dryRun, create bool) (*Match, error) {
 	kind := rec.Ref.Kind
 	out := &Match{}
 
@@ -112,6 +133,10 @@ func (m *Matcher) Match(ctx context.Context, rec *Record, dryRun bool) (*Match, 
 		}
 	}
 
+	if out.MediaID == "" && !create {
+		out.By = MatchedByNone
+		return out, nil
+	}
 	if out.MediaID == "" {
 		out.By = MatchedByCreated
 		if !dryRun {
@@ -140,6 +165,11 @@ func (m *Matcher) Match(ctx context.Context, rec *Record, dryRun bool) (*Match, 
 			link = true
 		case out.Created() && h.ref.Source == taxonomy.SourceMyAnimeList:
 			// the new row carries this MAL id
+			link = true
+		case !out.Created() && h.ref.Source != taxonomy.SourceMyAnimeList:
+			// an id in a third source, not linked to anything yet, named by
+			// a record that matched one of ours (MangaDex's MangaUpdates
+			// link): the crosswalk
 			link = true
 		}
 		if link {

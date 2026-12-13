@@ -23,11 +23,17 @@ type SyncOptions struct {
 // Summary counts a run's titles.
 type Summary struct {
 	Seen, Unchanged, Created, Matched, Changed, Failed int
+	// Unmatched are a match-only source's records that matched none of ours.
+	Unmatched int
 }
 
 func (s Summary) String() string {
-	return fmt.Sprintf("%d seen: %d created, %d matched (%d with changes), %d unchanged, %d failed",
+	out := fmt.Sprintf("%d seen: %d created, %d matched (%d with changes), %d unchanged, %d failed",
 		s.Seen, s.Created, s.Matched, s.Changed, s.Unchanged, s.Failed)
+	if s.Unmatched > 0 {
+		out += fmt.Sprintf(", %d not ours (skipped)", s.Unmatched)
+	}
+	return out
 }
 
 // Syncer runs one source through the pipeline: discover, fetch, store,
@@ -170,9 +176,16 @@ func (s *Syncer) syncOne(ctx context.Context, f Fetched, dryRun bool, sum *Summa
 		}
 	}
 
-	match, err := s.Matcher.Match(ctx, rec, dryRun)
+	match, err := s.match(ctx, rec, dryRun)
 	if err != nil {
 		return fmt.Errorf("matching: %w", err)
+	}
+	if match.Unmatched() {
+		// Not one of ours: nothing is stored (a catalog like MangaDex lists
+		// far more than we carry).
+		sum.Unmatched++
+		s.Log.Debug(ctx, "Not one of ours, skipped: %s %q", refString(rec.Ref), titleOf(rec))
+		return nil
 	}
 	plan, err := s.Merger.Plan(ctx, rec.Ref.Kind, match.MediaID, rec, match.Created())
 	if err != nil {
@@ -202,6 +215,13 @@ func (s *Syncer) syncOne(ctx context.Context, f Fetched, dryRun bool, sum *Summa
 	s.Log.Info(ctx, "Synced %s %q: %s %s (%s), %d fields changed",
 		refString(rec.Ref), titleOf(rec), rec.Ref.Kind, match.MediaID, howMatched(match), len(plan.Changes))
 	return nil
+}
+
+func (s *Syncer) match(ctx context.Context, rec *Record, dryRun bool) (*Match, error) {
+	if mo, ok := s.Source.(MatchOnly); ok && mo.MatchOnly() {
+		return s.Matcher.MatchExisting(ctx, rec, dryRun)
+	}
+	return s.Matcher.Match(ctx, rec, dryRun)
 }
 
 func (s *Syncer) logPlan(ctx context.Context, rec *Record, match *Match, plan *Plan) {

@@ -59,6 +59,20 @@ func (d *fakeData) LinkExternalID(_ context.Context, e *external_id.ExternalID) 
 	return true, nil
 }
 
+func (d *fakeData) SourceIDs(_ context.Context, kind, source string, limit int) ([]string, error) {
+	var out []string
+	for _, e := range d.ids {
+		if e.MediaKind == kind && e.Source == source {
+			out = append(out, e.SourceID)
+		}
+	}
+	sort.Strings(out)
+	if limit > 0 && len(out) > limit {
+		out = out[:limit]
+	}
+	return out, nil
+}
+
 func (d *fakeData) SourceRecord(_ context.Context, kind, source, id string) (*source_record.SourceRecord, error) {
 	if r, ok := d.records[key(kind, source, id)]; ok {
 		return &r, nil

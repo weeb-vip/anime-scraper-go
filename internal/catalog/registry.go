@@ -32,6 +32,14 @@ type PayloadFetcher interface {
 	FetchPayload(ctx context.Context, ref Ref) (Fetched, error)
 }
 
+// MatchOnly is a Source whose records only update titles we already have:
+// a record that matches none of ours is skipped (counted as unmatched), never
+// created. For sources that are not a catalog of their own (MangaUpdates)
+// or that list far more than we carry (MangaDex).
+type MatchOnly interface {
+	MatchOnly() bool
+}
+
 // Registry is the sources by name.
 type Registry struct {
 	sources map[string]Source

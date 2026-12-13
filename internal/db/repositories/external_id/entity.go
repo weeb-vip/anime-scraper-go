@@ -38,4 +38,8 @@ type Repository interface {
 	// Insert adds the row unless (kind, source, source_id) is already there;
 	// an existing row is never repointed. It reports whether it inserted.
 	Insert(ctx context.Context, in *ExternalID) (bool, error)
+	// SourceIDs is every id of source matched to one of our titles of kind,
+	// the ones whose source_record is oldest (or missing) first; limit 0 is
+	// all of them.
+	SourceIDs(ctx context.Context, kind, source string, limit int) ([]string, error)
 }
