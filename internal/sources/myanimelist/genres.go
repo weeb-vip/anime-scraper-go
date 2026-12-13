@@ -82,6 +82,15 @@ func SourceTagsForNames(kind taxonomy.MediaKind, names []string) (tags []taxonom
 		}
 		key, known := GenreKey(kind, name)
 		if !known {
+			// The Node scraper stored some genres twice over ("ActionAction")
+			// before its parser halved them; the live parser does that too.
+			if half, ok := doubledName(name); ok {
+				if k, ok := GenreKey(kind, half); ok {
+					name, key, known = half, k, true
+				}
+			}
+		}
+		if !known {
 			key = taxonomy.KeyFor(name)
 		}
 		if seen[key] {
@@ -265,4 +274,16 @@ var mangaGenres = []Genre{
 	{41, "Seinen", SectionDemographic},
 	{25, "Shoujo", SectionDemographic},
 	{27, "Shounen", SectionDemographic},
+}
+
+// doubledName is the first half of a name that is the same string twice.
+func doubledName(name string) (string, bool) {
+	if len(name) < 2 || len(name)%2 != 0 {
+		return "", false
+	}
+	half := name[:len(name)/2]
+	if half != name[len(name)/2:] {
+		return "", false
+	}
+	return half, true
 }
