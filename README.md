@@ -102,7 +102,9 @@ Progress events are off unless both `NATSURL` and `SCRAPE_RUN` are set.
 `sync anilist` takes exactly one of `--season` (anime only), `--ids` (comma
 separated AniList ids) or `--updated-since` (`7d`, `12h`, or a date such as
 `2026-12-01`), plus `--kind anime|manga`, `--limit N`, `--dry-run` and
-`--per-minute` (default 25, at most 60).
+`--per-minute` (default 25, at most 60). Like a scrape, it sends a progress
+event per title (kind `anilist`, id `anilist:<AniList id>`) when `NATSURL` and
+`SCRAPE_RUN` are set, so the admin panel's run page follows it title by title.
 
 ### MAL scrapes and the catalog
 

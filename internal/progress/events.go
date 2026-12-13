@@ -27,6 +27,7 @@ const (
 	KindManga     Kind = "manga"      // a manga page; queues its character list
 	KindMangaCast Kind = "manga_cast" // a manga's characters page
 	KindListing   Kind = "listing"    // a ranking or "just added" page read by collect
+	KindAniList   Kind = "anilist"    // a title synced from AniList (sync anilist); not retried as items
 	KindPage      Kind = "page"       // anything not recognised above
 )
 

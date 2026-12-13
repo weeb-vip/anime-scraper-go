@@ -67,7 +67,8 @@ anime-scraper taxonomy retag                             # re-derive media_tag f
   `ScrapeMerge`: the MAL handlers' way into the same merger (see Rules).
 - `internal/progress/` — per-item events to NATS JetStream
   (`scrape.runs.<run>.items`). The JSON is a contract with scraper-api's
-  `scrape_progress` — change both together.
+  `scrape_progress` — change both together. `sync anilist` sends the same
+  events, one item per title (kind `anilist`), through `catalog.TitleProgress`.
 - `internal/logger/` — the log line format the admin panel parses
   (`[Scraper] - yy-MM-dd HH:mm:ss\tLEVEL [Service] [item:<id>] msg`). A Warn
   logged during a task makes that item "partial".
