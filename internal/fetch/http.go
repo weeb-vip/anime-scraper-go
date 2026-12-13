@@ -48,11 +48,12 @@ func (f *HTTPFetcher) Fetch(ctx context.Context, url string, opts Options) (*Pag
 	}
 	defer resp.Body.Close()
 
-	if resp.StatusCode == http.StatusNotFound {
-		return nil, fmt.Errorf("%w: %s", ErrNotFound, url)
-	}
-	if resp.StatusCode == http.StatusTooManyRequests || resp.StatusCode >= 500 {
-		return nil, &StatusError{Status: resp.StatusCode, URL: url, RetryAfter: retryAfter(resp)}
+	if err := statusErr(url, resp.StatusCode); err != nil {
+		var se *StatusError
+		if errors.As(err, &se) {
+			se.RetryAfter = retryAfter(resp)
+		}
+		return nil, err
 	}
 
 	doc, err := goquery.NewDocumentFromReader(resp.Body)
@@ -67,7 +68,8 @@ func (f *HTTPFetcher) Close() error {
 	return nil
 }
 
-// StatusError is a response the server wants retried later: 429 or 5xx.
+// StatusError is an error response other than 404: the site refusing us
+// (403, 405, 429) or failing (5xx). Either way the page is not there to read.
 type StatusError struct {
 	Status     int
 	URL        string
@@ -90,4 +92,17 @@ func retryAfter(resp *http.Response) time.Duration {
 		return time.Until(t)
 	}
 	return 0
+}
+
+// statusErr maps an HTTP status to the fetch error for it: nil for a page
+// (or an unknown status, 0), ErrNotFound for 404, a StatusError otherwise.
+func statusErr(url string, status int) error {
+	switch {
+	case status < 400:
+		return nil
+	case status == http.StatusNotFound:
+		return fmt.Errorf("%w: %s", ErrNotFound, url)
+	default:
+		return &StatusError{Status: status, URL: url}
+	}
 }

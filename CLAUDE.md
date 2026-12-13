@@ -71,6 +71,11 @@ anime-scraper migrate up|down                            # new: golang-migrate
 
 - MAL's "temporarily restricting connections" page is backed off from, never
   submitted. Don't add stealth plugins, fingerprint masking or CAPTCHA solving.
+- A refusal (that page, or any error status but 404) pauses every worker in the
+  run (`loader.go`, 35s doubling); 6 in a row stop the run (`crawler.Fatal`).
+  Both fetchers must turn error statuses into `fetch.StatusError`: an error
+  page read as an empty one loops the whole queue against MAL.
+- Page loads are capped at `FETCH_RPS` per host (default 1/s) across workers.
 - Keep log levels as they are: Warn vs Info/Debug changes an item's outcome.
 - Queued `progress.Data` keys (`url`, `id`, `type`, `seasonYear`, `title`,
   `characterName`, `malCharacterId`, `givenName`, `familyName`, ...) are part of

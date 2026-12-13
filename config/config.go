@@ -60,8 +60,10 @@ type FetchConfig struct {
 	Mode string `default:"browser" env:"FETCH_MODE"`
 	// UserAgent for the http fetcher. The browser sends Chromium's own.
 	UserAgent string `default:"weeb-vip-anime-scraper/1.0 (+https://weeb.vip)" env:"FETCH_USER_AGENT"`
-	// RequestsPerSecond caps page loads per host across all workers. 0 = no cap.
-	RequestsPerSecond float64 `default:"0" env:"FETCH_RPS"`
+	// RequestsPerSecond caps page loads per host across all workers; 0 means
+	// no cap. One a second is about what the Node scraper managed with one
+	// browser context, and MAL tolerated that.
+	RequestsPerSecond float64 `default:"1" env:"FETCH_RPS"`
 }
 
 func LoadConfig() (*Config, error) {

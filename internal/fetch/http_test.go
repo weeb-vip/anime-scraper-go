@@ -24,6 +24,9 @@ func TestHTTPFetcher(t *testing.T) {
 		case "/busy":
 			w.Header().Set("Retry-After", "7")
 			w.WriteHeader(http.StatusTooManyRequests)
+		case "/blocked":
+			w.WriteHeader(http.StatusMethodNotAllowed)
+			_, _ = w.Write([]byte(`<html><body>Access denied</body></html>`))
 		case "/slow":
 			time.Sleep(300 * time.Millisecond)
 		}
@@ -46,6 +49,10 @@ func TestHTTPFetcher(t *testing.T) {
 	require.ErrorAs(t, err, &status)
 	assert.Equal(t, 429, status.Status)
 	assert.Equal(t, 7*time.Second, status.RetryAfter)
+
+	_, err = f.Fetch(ctx, srv.URL+"/blocked", Options{})
+	require.ErrorAs(t, err, &status, "a block page is an error, not an empty page")
+	assert.Equal(t, 405, status.Status)
 
 	_, err = f.Fetch(ctx, srv.URL+"/slow", Options{LoadTimeout: 20 * time.Millisecond})
 	require.Error(t, err)

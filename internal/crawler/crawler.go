@@ -52,6 +52,8 @@ type Tracker interface {
 	Start(ctx context.Context, q *progress.QueuedItem, worker int) (context.Context, *progress.ItemScope)
 	Finish(q *progress.QueuedItem, scope *progress.ItemScope)
 	Fail(q *progress.QueuedItem, err error, willRetry bool)
+	// Drop fails a queued item that will not run because the run stopped.
+	Drop(q *progress.QueuedItem, err error)
 }
 
 // Options size the crawler.
@@ -83,6 +85,8 @@ type Crawler struct {
 	wg      sync.WaitGroup
 	ctx     context.Context
 	cancel  context.CancelFunc
+	// stopErr is the Fatal error that stopped the run, if one did.
+	stopErr error
 }
 
 func New(router Router, tracker Tracker, opts Options) *Crawler {
@@ -124,6 +128,12 @@ func (c *Crawler) Start(ctx context.Context) {
 // Queue adds a page. The tracker may decline it (a voice actor already queued
 // in this run), in which case nothing happens.
 func (c *Crawler) Queue(ctx context.Context, data progress.Data) {
+	c.mu.Lock()
+	closed := c.closed
+	c.mu.Unlock()
+	if closed {
+		return
+	}
 	item := c.tracker.Enqueue(ctx, data)
 	if item == nil {
 		return
@@ -145,6 +155,30 @@ func (c *Crawler) Idle() {
 	for len(c.queue) > 0 || c.busy > 0 {
 		c.cond.Wait()
 	}
+}
+
+// Err is the Fatal error that stopped the run early, or nil.
+func (c *Crawler) Err() error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.stopErr
+}
+
+// stopLocked ends the run after a Fatal error: nothing more is queued, every
+// queued page is failed without running, and workers stop once their current
+// page returns.
+func (c *Crawler) stopLocked(err error) {
+	if c.stopErr != nil {
+		return
+	}
+	c.stopErr = err
+	c.closed = true
+	reason := fmt.Errorf("not run, the run stopped: %w", err)
+	for _, j := range c.queue {
+		c.tracker.Drop(j.item, reason)
+	}
+	c.queue = nil
+	c.cond.Broadcast()
 }
 
 // Close stops the workers once they finish their current item.
@@ -180,7 +214,10 @@ func (c *Crawler) worker(id int) {
 		err := c.run(id, j)
 
 		c.mu.Lock()
-		if err != nil {
+		if err != nil && isFatal(err) {
+			c.tracker.Fail(j.item, err, false)
+			c.stopLocked(err)
+		} else if err != nil {
 			willRetry := j.tries < c.opts.RetryLimit && !c.closed && !permanent(err)
 			c.tracker.Fail(j.item, err, willRetry)
 			if willRetry {
@@ -244,6 +281,25 @@ func Permanent(err error) error {
 		return nil
 	}
 	return permanentError{err}
+}
+
+type fatalError struct{ err error }
+
+func (f fatalError) Error() string { return f.err.Error() }
+func (f fatalError) Unwrap() error { return f.err }
+
+// Fatal marks an error that ends the whole run, not just the item: the site
+// is refusing us, and loading more pages would only hit it harder.
+func Fatal(err error) error {
+	if err == nil {
+		return nil
+	}
+	return fatalError{err}
+}
+
+func isFatal(err error) bool {
+	var f fatalError
+	return errors.As(err, &f)
 }
 
 func permanent(err error) bool {
