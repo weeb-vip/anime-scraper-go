@@ -3,10 +3,10 @@ package myanimelist
 import (
 	"context"
 	"fmt"
+	"slices"
 
 	"github.com/PuerkitoBio/goquery"
 
-	"github.com/weeb-vip/anime-scraper-go/internal/catalog"
 	"github.com/weeb-vip/anime-scraper-go/internal/crawler"
 	animerepo "github.com/weeb-vip/anime-scraper-go/internal/db/repositories/anime"
 	"github.com/weeb-vip/anime-scraper-go/internal/db/repositories/anime_season"
@@ -14,7 +14,6 @@ import (
 	"github.com/weeb-vip/anime-scraper-go/internal/db/types"
 	"github.com/weeb-vip/anime-scraper-go/internal/fetch"
 	"github.com/weeb-vip/anime-scraper-go/internal/progress"
-	"github.com/weeb-vip/anime-scraper-go/internal/services/anime"
 	"github.com/weeb-vip/anime-scraper-go/internal/sources/myanimelist/parse"
 	"github.com/weeb-vip/anime-scraper-go/internal/taxonomy"
 )
@@ -68,113 +67,56 @@ func (s *animePageScraper) Handle(ctx context.Context, data progress.Data) error
 	if scraped.MalID != nil {
 		merged = mergedColumns(d, taxonomy.MediaAnime)
 	}
+	// With a merge, mal_id waits for it too: written only once the catalog
+	// confirms this row is the MAL id's title.
+	skip := merged
+	if len(merged) > 0 {
+		skip = append(slices.Clip(merged), "mal_id")
+	}
+	res, err := d.Anime.UpsertFromMyAnimeList(ctx, scraped, malURL, name, skip)
+	if err != nil {
+		return err
+	}
+	saved := res.Anime
+	d.Log.Debug(ctx, "Anime %s for %s: %s", saved.ID, malURL, res.MatchedBy)
+
 	source := ""
 	if parsed.Source != nil {
 		source = *parsed.Source
 	}
-	var rec *catalog.Record
-	var vals catalog.Values
 	if len(merged) > 0 {
 		adaptedFrom := parse.PickSourceAdaptation(parse.ReadAdaptations(page.Doc), source)
-		rec, vals = animeCatalog(malURL, scraped, adaptedFrom)
-	}
-	var res *anime.MalUpsert
-	// duplicate is a matched row the scrape left for the external_id's
-	// title, already reported as a possible duplicate.
-	duplicate := ""
-	// firstRepointed is the row the first write moved the MAL link off
-	// (to firstMatched), before the loop moved on from it; foreign is the
-	// title the loop moved to.
-	var firstRepointed, firstMatched, firstBy, foreign string
-	for attempt := 0; ; attempt++ {
-		if res, err = d.Anime.UpsertFromMyAnimeList(ctx, scraped, malURL, name, merged); err != nil {
-			return err
-		}
-		if rec == nil {
-			break
-		}
-		plan, err := d.Catalog.Merge(ctx, res.Anime.ID, rec, vals, res.Created)
+		rec, vals := animeCatalog(malURL, scraped, adaptedFrom)
+		plan, err := d.Catalog.Merge(ctx, saved.ID, rec, vals, res.Created)
 		if err != nil {
 			return err
 		}
-		if plan.Foreign == "" {
-			break
+		if plan.Foreign != "" {
+			// external_id gives the MAL id to another live title, recorded
+			// since this scrape's match (which tries external_id first).
+			// Nothing more is written here: a row this scrape created is
+			// dropped (its MAL link moves to that title), a matched one is
+			// left as it is, and the item fails so its retry matches that
+			// title by external_id.
+			if res.Created {
+				if err := d.Anime.DeleteCreated(ctx, saved.ID, plan.Foreign); err != nil {
+					return err
+				}
+			}
+			return foreignError("anime", *scraped.MalID, plan.Foreign, saved.ID, res.Created)
 		}
-		if attempt > 0 {
-			// Matched again and still not the external_id's title: undo
-			// this write's identity (a created row goes, a matched one gets
-			// its mal_id back) and leave the item for a clean retry, so
-			// retries never pile up rows.
-			// A revived row (a deleted row's id a link still names) is
-			// deleted alone: the links naming it predate this scrape.
-			if res.Revived {
-				if err := d.Anime.Delete(ctx, res.Anime.ID); err != nil {
-					return err
-				}
-			} else if res.Created {
-				if err := d.Anime.DeleteCreated(ctx, res.Anime.ID); err != nil {
-					return err
-				}
-			} else if _, err := d.Anime.RestoreMalID(ctx, res.Anime.ID, *scraped.MalID, res.PreviousMalID); err != nil {
+		if saved.MalID == nil || *saved.MalID != *scraped.MalID {
+			if err := d.Anime.UpdateFields(ctx, saved.ID, map[string]any{"mal_id": *scraped.MalID}); err != nil {
 				return err
 			}
-			// This write moved the MAL link off a live row: put it back.
-			if res.RepointedFrom != "" {
-				if _, err := d.Links.RecordByLink(ctx, linkrepo.UpsertInput{Name: name, Link: malURL, Type: linkrepo.RecordAnime, AnimeID: res.RepointedFrom}); err != nil {
-					return err
-				}
-			}
-			return fmt.Errorf("MyAnimeList id for %s belongs to anime %s, but the scrape matched anime %s", malURL, plan.Foreign, res.Anime.ID)
-		}
-		// external_id names another live title. The service matches by
-		// external_id first, so this is the race window: another worker
-		// recorded it between this scrape's match and its merge. Match
-		// again, which now finds that title by external_id, so every write
-		// below goes to it.
-		firstRepointed, firstMatched, firstBy, foreign = res.RepointedFrom, res.Anime.ID, res.MatchedBy, plan.Foreign
-		if res.Created {
-			// The row this scrape just inserted is a duplicate nothing else
-			// refers to yet.
-			if err := d.Anime.Delete(ctx, res.Anime.ID); err != nil {
-				return err
-			}
-			d.Log.Info(ctx, "Anime %s for %s was created by another scrape first; dropped the duplicate %s", plan.Foreign, malURL, res.Anime.ID)
-		} else {
-			// A matched row is kept, but the write above gave it this MAL
-			// id: put back the mal_id it had, or mal_id lookups keep
-			// finding it. The MAL link moves to the external_id's title on
-			// the next match. Its other non-merged columns from that write
-			// stay until its own page is scraped.
-			restored, err := d.Anime.RestoreMalID(ctx, res.Anime.ID, *scraped.MalID, res.PreviousMalID)
-			if err != nil {
-				return err
-			}
-			cleared := restoreSuffix(restored, res.PreviousMalID)
-			d.Log.Info(ctx, "Anime %s for %s is the MyAnimeList id's title (external_id); the scrape matched anime %s by %s and moves to %s; %s may be a duplicate%s",
-				plan.Foreign, malURL, res.Anime.ID, res.MatchedBy, plan.Foreign, res.Anime.ID, cleared)
-			duplicate = res.Anime.ID
 		}
 	}
-	saved := res.Anime
-	// The first write's repoint, unless that row is already reported (the
-	// row left behind, or the final repoint below) or is the title the
-	// scrape converged on.
-	if firstRepointed != "" && firstRepointed != duplicate && firstRepointed != saved.ID &&
-		firstRepointed != foreign && firstRepointed != res.RepointedFrom {
-		d.Log.Info(ctx, "Repointed MyAnimeList link %s from anime %s to anime %s (matched by %s) before the scrape moved to %s; %s may be a duplicate",
-			malURL, firstRepointed, firstMatched, firstBy, saved.ID, firstRepointed)
-	}
-	// The row the loop left is reported once, there.
-	if res.RepointedFrom != "" && res.RepointedFrom != duplicate {
+	if res.RepointedFrom != "" {
 		// Resolved here, so not a warning: external_id (the catalog's match)
 		// wins and the link follows it. The other row is likely a duplicate.
-		// Logged for the final match only: a row dropped above is no
-		// duplicate of anything.
 		d.Log.Info(ctx, "Repointed MyAnimeList link %s from anime %s to anime %s (matched by %s); %s may be a duplicate",
 			malURL, res.RepointedFrom, saved.ID, res.MatchedBy, res.RepointedFrom)
 	}
-	d.Log.Debug(ctx, "Anime %s for %s: %s", saved.ID, malURL, res.MatchedBy)
-
 	// The page's title, as the log lines always named it: the row's
 	// title_en can be another source's after the merge.
 	titleEn := scraped.TitleEn
@@ -309,4 +251,14 @@ func orNull(p *string) string {
 		return "null"
 	}
 	return *p
+}
+
+// foreignError fails a MAL page whose MAL id the catalog gives to another
+// title: the crawler's retry matches that title by external_id first.
+func foreignError(kind string, malID int, owner, rowID string, created bool) error {
+	what := fmt.Sprintf("%s %s (matched) left as it was", kind, rowID)
+	if created {
+		what = fmt.Sprintf("dropped the %s %s this scrape created", kind, rowID)
+	}
+	return fmt.Errorf("MAL %s %d belongs to %s %s; %s; retry will scrape onto it", kind, malID, kind, owner, what)
 }

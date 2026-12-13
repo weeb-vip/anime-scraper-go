@@ -70,22 +70,8 @@ type Repository interface {
 	Insert(ctx context.Context, in *Work) (*Work, error)
 	// UpdateColumns sets exactly cols on the row (and moves updated_at).
 	UpdateColumns(ctx context.Context, id string, cols map[string]any) error
-	// RestoreMalID sets the work's mal_id back to prev (nil: NULL), only
-	// while it is malID. prev equal to malID changes nothing. mal_id is
-	// unique: when another work holds prev (found first, or a unique
-	// violation in a race) the work gets NULL instead, HeldBy names that
-	// work and Reason says why. A violation with no holder to be found is
-	// retried once, then NULL with a Reason. Never an error for any of it.
-	RestoreMalID(ctx context.Context, id string, malID int, prev *int) (MalIDRestore, error)
-}
-
-// MalIDRestore is what RestoreMalID did.
-type MalIDRestore struct {
-	// Changed: the work's mal_id was rewritten (to prev, or to NULL).
-	Changed bool
-	// HeldBy is the work holding prev, when the work got NULL for it.
-	HeldBy string
-	// Reason, when set, says why the work was left with no mal_id instead
-	// of prev; for an Info line.
-	Reason string
+	// ClaimMalID gives the work mal_id unless another work holds it
+	// (unique): then heldBy names that work and nothing is written, also
+	// when it is taken in a race (a unique violation on the index).
+	ClaimMalID(ctx context.Context, id string, malID int) (heldBy string, err error)
 }

@@ -49,18 +49,6 @@ func (r *AnimeRepository) Insert(ctx context.Context, in *Anime) (*Anime, error)
 	return &out, nil
 }
 
-func (r *AnimeRepository) RestoreMalID(ctx context.Context, id string, malID int, prev *int) (bool, error) {
-	if prev != nil && *prev == malID {
-		return false, nil
-	}
-	var v any
-	if prev != nil {
-		v = *prev
-	}
-	n, err := rowsql.Update(ctx, r.db.DB, table, map[string]any{"mal_id": v}, true, nil, "id = ? AND mal_id = ?", id, malID)
-	return n > 0, err
-}
-
 func (r *AnimeRepository) InsertAt(ctx context.Context, in *Anime) (*Anime, error) {
 	if in.ID == "" {
 		return nil, errors.New("anime: InsertAt needs an id")

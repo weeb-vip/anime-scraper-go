@@ -128,44 +128,21 @@ func (r *WorkRepository) Insert(ctx context.Context, in *Work) (*Work, error) {
 	return &out, nil
 }
 
-func (r *WorkRepository) RestoreMalID(ctx context.Context, id string, malID int, prev *int) (MalIDRestore, error) {
-	var out MalIDRestore
-	if prev != nil && *prev == malID {
-		return out, nil
-	}
-	set := func(v any) error {
-		n, err := rowsql.Update(ctx, r.db.DB, table, map[string]any{"mal_id": v}, true, nil, "id = ? AND mal_id = ?", id, malID)
-		out.Changed = n > 0
-		return err
-	}
-	if prev == nil {
-		err := set(nil)
-		return out, err
-	}
-	holder, err := r.FindByMalID(ctx, *prev)
-	if err != nil {
-		return out, err
-	}
-	// A unique violation whose holder cannot be found (it let go of the
-	// id again) is tried once more; a second one leaves NULL.
-	for try := 0; holder == nil || holder.ID == id; try++ {
-		if try == 2 {
-			out.Reason = fmt.Sprintf("its previous mal_id %d was taken twice while restoring it (unique violation, no holder found)", *prev)
-			err := set(nil)
-			return out, err
+func (r *WorkRepository) ClaimMalID(ctx context.Context, id string, malID int) (string, error) {
+	holder, err := r.FindByMalID(ctx, malID)
+	if err != nil || holder != nil {
+		if holder == nil || holder.ID == id {
+			return "", err
 		}
-		err := set(*prev)
-		if c, ok := rowsql.UniqueConstraint(err); !ok || !isMalIDIndex(c) {
-			return out, err
-		}
-		if holder, err = r.FindByMalID(ctx, *prev); err != nil {
-			return out, err
+		return holder.ID, nil
+	}
+	err = r.UpdateColumns(ctx, id, map[string]any{"mal_id": malID})
+	if c, ok := rowsql.UniqueConstraint(err); ok && isMalIDIndex(c) {
+		if holder, ferr := r.FindByMalID(ctx, malID); ferr == nil && holder != nil {
+			return holder.ID, nil
 		}
 	}
-	out.HeldBy = holder.ID
-	out.Reason = fmt.Sprintf("its previous mal_id %d is held by work %s", *prev, holder.ID)
-	err = set(nil)
-	return out, err
+	return "", err
 }
 
 // isMalIDIndex says a unique constraint is work.mal_id's

@@ -5,17 +5,16 @@ import (
 	"errors"
 	"fmt"
 	"regexp"
+	"slices"
 	"strings"
 
 	"github.com/PuerkitoBio/goquery"
 
-	"github.com/weeb-vip/anime-scraper-go/internal/catalog"
 	"github.com/weeb-vip/anime-scraper-go/internal/crawler"
 	linkrepo "github.com/weeb-vip/anime-scraper-go/internal/db/repositories/myanimelist_link"
 	workrepo "github.com/weeb-vip/anime-scraper-go/internal/db/repositories/work"
 	"github.com/weeb-vip/anime-scraper-go/internal/fetch"
 	"github.com/weeb-vip/anime-scraper-go/internal/progress"
-	"github.com/weeb-vip/anime-scraper-go/internal/services/work"
 	"github.com/weeb-vip/anime-scraper-go/internal/sources/myanimelist/parse"
 	"github.com/weeb-vip/anime-scraper-go/internal/taxonomy"
 )
@@ -124,83 +123,44 @@ func (s *mangaPageScraper) Handle(ctx context.Context, data progress.Data) error
 	if scraped.MalID != nil {
 		merged = mergedColumns(d, taxonomy.MediaWork)
 	}
-	var rec *catalog.Record
-	var vals catalog.Values
+	// With a merge, mal_id (unique) waits for it too: claimed only once the
+	// catalog confirms this work is the MAL id's title, so no other work is
+	// left holding it and nothing finds a work this scrape may yet drop.
+	skip := merged
 	if len(merged) > 0 {
-		rec, vals = workCatalog(sanitizedURL, scraped)
+		skip = append(slices.Clip(merged), "mal_id")
 	}
-	var res *work.WorkUpsert
-	// duplicate is a matched work the scrape left for the external_id's
-	// title, already reported as a possible duplicate.
-	duplicate := ""
-	// firstHeldBy is the work that held the MAL id when the first write
-	// went to firstMatched (which the loop then left).
-	var firstHeldBy, firstMatched, firstBy string
-	for attempt := 0; ; attempt++ {
-		var err error
-		if res, err = d.Works.UpsertFromMyAnimeList(ctx, scraped, sanitizedURL, merged); err != nil {
-			return err
-		}
-		if rec == nil {
-			break
-		}
-		plan, err := d.Catalog.Merge(ctx, res.Work.ID, rec, vals, res.Created)
-		if err != nil {
-			return err
-		}
-		if plan.Foreign == "" {
-			break
-		}
-		if attempt > 0 {
-			// Undo this write's identity and leave the item for a clean
-			// retry, as on the anime page. No link is recorded yet.
-			if res.Created {
-				if err := d.Works.Delete(ctx, res.Work.ID); err != nil {
-					return err
-				}
-			} else if _, err := restoreWorkMalID(ctx, d, res, *scraped.MalID); err != nil {
-				return err
-			}
-			return fmt.Errorf("MyAnimeList id for %s belongs to work %s, but the scrape matched work %s", sanitizedURL, plan.Foreign, res.Work.ID)
-		}
-		// external_id names another live work, recorded since the
-		// service's match (which tries external_id first): match again (by
-		// external_id now) so the link, authors, tags and adaptations go to
-		// it, as on the anime page.
-		if res.Created {
-			if err := d.Works.Delete(ctx, res.Work.ID); err != nil {
-				return err
-			}
-			d.Log.Info(ctx, "Work %s for %s was created by another scrape first; dropped the duplicate %s", plan.Foreign, sanitizedURL, res.Work.ID)
-		} else {
-			// A matched work is kept, but the write above may have given
-			// it this mal_id (unique): put back the one it had, so the
-			// external_id's work takes it on the next match instead of
-			// finding it held.
-			cleared, err := restoreWorkMalID(ctx, d, res, *scraped.MalID)
-			if err != nil {
-				return err
-			}
-			if res.MalIDHeldBy != "" {
-				firstHeldBy, firstMatched, firstBy = res.MalIDHeldBy, res.Work.ID, res.MatchedBy
-			}
-			d.Log.Info(ctx, "Work %s for %s is the MyAnimeList id's title (external_id); the scrape matched work %s by %s and moves to %s; %s may be a duplicate%s",
-				plan.Foreign, sanitizedURL, res.Work.ID, res.MatchedBy, plan.Foreign, res.Work.ID, cleared)
-			duplicate = res.Work.ID
-		}
+	res, err := d.Works.UpsertFromMyAnimeList(ctx, scraped, sanitizedURL, skip)
+	if err != nil {
+		return err
 	}
 	w := res.Work
 	d.Log.Debug(ctx, "Work %s for %s: %s", w.ID, sanitizedURL, res.MatchedBy)
-	// The work the loop left is reported once, there.
-	// Skipped when it is the work the scrape moved to (which holds the id
-	// rightly) or the one the final match reports below.
-	if firstHeldBy != "" && firstHeldBy != duplicate && firstHeldBy != w.ID && firstHeldBy != res.MalIDHeldBy {
-		d.Log.Info(ctx, "MAL id of %s is held by work %s; work %s (matched by %s) was updated without it before the scrape moved to %s; %s may be a duplicate",
-			sanitizedURL, firstHeldBy, firstMatched, firstBy, w.ID, firstHeldBy)
+	heldBy := res.MalIDHeldBy
+	if len(merged) > 0 {
+		rec, vals := workCatalog(sanitizedURL, scraped)
+		plan, err := d.Catalog.Merge(ctx, w.ID, rec, vals, res.Created)
+		if err != nil {
+			return err
+		}
+		if plan.Foreign != "" {
+			// As on the anime page: a work this scrape created is dropped
+			// (nothing refers to it yet: its link and mal_id are not
+			// written), a matched one is left, and the item fails.
+			if res.Created {
+				if err := d.Works.Delete(ctx, w.ID); err != nil {
+					return err
+				}
+			}
+			return foreignError("work", *scraped.MalID, plan.Foreign, w.ID, res.Created)
+		}
+		if heldBy, err = d.Works.ClaimMalID(ctx, w.ID, *scraped.MalID); err != nil {
+			return err
+		}
 	}
-	if res.MalIDHeldBy != "" && res.MalIDHeldBy != duplicate {
+	if heldBy != "" {
 		d.Log.Info(ctx, "MAL id of %s is held by work %s; work %s (matched by %s) updated without it; %s may be a duplicate",
-			sanitizedURL, res.MalIDHeldBy, w.ID, res.MatchedBy, res.MalIDHeldBy)
+			sanitizedURL, heldBy, w.ID, res.MatchedBy, heldBy)
 	}
 
 	name := mangaString(titleEn)
@@ -216,7 +176,7 @@ func (s *mangaPageScraper) Handle(ctx context.Context, data progress.Data) error
 	if err != nil {
 		return err
 	}
-	if repointed != "" && repointed != duplicate {
+	if repointed != "" {
 		d.Log.Info(ctx, "Repointed MyAnimeList link %s from work %s to work %s (matched by %s); %s may be a duplicate",
 			sanitizedURL, repointed, w.ID, res.MatchedBy, repointed)
 	}
@@ -354,33 +314,4 @@ func mangaString(s *string) string {
 		return ""
 	}
 	return *s
-}
-
-// restoreWorkMalID gives a matched work back the mal_id it had before the
-// scrape wrote malID to it, and returns the suffix for the line reporting
-// the work. When that id cannot be restored (another work holds it by now:
-// work.mal_id is unique) the work is left with none, which the scraper
-// resolves itself: logged at Info with the reason, and no suffix.
-func restoreWorkMalID(ctx context.Context, d *Deps, res *work.WorkUpsert, malID int) (string, error) {
-	r, err := d.Works.RestoreMalID(ctx, res.Work.ID, malID, res.PreviousMalID)
-	if err != nil {
-		return "", err
-	}
-	if r.Reason != "" {
-		d.Log.Info(ctx, "Work %s is left without a mal_id: %s", res.Work.ID, r.Reason)
-		return "", nil
-	}
-	return restoreSuffix(r.Changed, res.PreviousMalID), nil
-}
-
-// restoreSuffix says what giving a row its mal_id back did.
-func restoreSuffix(changed bool, prev *int) string {
-	switch {
-	case !changed:
-		return ""
-	case prev == nil:
-		return " (its mal_id cleared)"
-	default:
-		return " (its previous mal_id restored)"
-	}
 }

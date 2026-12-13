@@ -100,36 +100,22 @@ type mangaFakeWorks struct {
 	repointedFrom string
 	linked        [][4]string
 	linkErr       error
-	// created marks the first upsert as a new row; afterID is the id later
-	// upserts return.
-	created bool
-	afterID string
-	deleted []string
-	// createdAll marks every upsert as a new row.
-	createdAll bool
-	// heldByFirst is the first upsert's MalIDHeldBy (heldBy is every one's).
-	heldByFirst string
-	// previous is the PreviousMalID every matched upsert reports.
-	previous *int
-	// restored is every RestoreMalID call, "<id>/<malID>/<prev or nil>".
-	restored []string
-	// restoreHeldBy is the work RestoreMalID says holds prev by now.
-	restoreHeldBy string
-}
-
-func (w *mangaFakeWorks) RestoreMalID(_ context.Context, id string, malID int, prev *int) (workrepo.MalIDRestore, error) {
-	w.restored = append(w.restored, fmt.Sprintf("%s/%d/%s", id, malID, intOrNil(prev)))
-	r := workrepo.MalIDRestore{Changed: true}
-	if w.restoreHeldBy != "" {
-		r.HeldBy = w.restoreHeldBy
-		r.Reason = fmt.Sprintf("its previous mal_id %d is held by work %s", *prev, w.restoreHeldBy)
-	}
-	return r, nil
+	// created marks the upsert as a new work; deleted and claimed record
+	// Delete and ClaimMalID ("<id>/<malID>"), which answers claimHeldBy.
+	created     bool
+	deleted     []string
+	claimed     []string
+	claimHeldBy string
 }
 
 func (w *mangaFakeWorks) Delete(_ context.Context, id string) error {
 	w.deleted = append(w.deleted, id)
 	return nil
+}
+
+func (w *mangaFakeWorks) ClaimMalID(_ context.Context, id string, malID int) (string, error) {
+	w.claimed = append(w.claimed, fmt.Sprintf("%s/%d", id, malID))
+	return w.claimHeldBy, nil
 }
 
 func (w *mangaFakeWorks) Upsert(_ context.Context, in *workrepo.Work) (*workrepo.Work, error) {
@@ -145,17 +131,7 @@ func (w *mangaFakeWorks) UpsertFromMyAnimeList(ctx context.Context, in *workrepo
 	if err != nil {
 		return nil, err
 	}
-	res := &work.WorkUpsert{Work: saved, MatchedBy: work.MatchedByMalID, MalIDHeldBy: w.heldBy, Created: w.createdAll || w.created && len(w.skipped) == 1}
-	if w.heldByFirst != "" && len(w.skipped) == 1 {
-		res.MalIDHeldBy = w.heldByFirst
-	}
-	if !res.Created {
-		res.PreviousMalID = w.previous
-	}
-	if w.afterID != "" && len(w.skipped) > 1 {
-		saved.ID, res.MatchedBy = w.afterID, work.MatchedByExternalID
-	}
-	return res, nil
+	return &work.WorkUpsert{Work: saved, MatchedBy: work.MatchedByMalID, MalIDHeldBy: w.heldBy, Created: w.created}, nil
 }
 
 // RecordLink is the work's own MAL link, recorded through links so the

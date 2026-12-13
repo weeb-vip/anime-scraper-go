@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -79,13 +80,10 @@ type apAnime struct {
 	result anime.MalUpsert
 	// rowTitle is the saved row's title_en, when it is not the page's.
 	rowTitle *string
-	deleted  []string
-	// restored is every RestoreMalID call, "<id>/<malID>/<prev or nil>".
-	restored []string
-	// dropped is every DeleteCreated call.
+	// dropped is every DeleteCreated call, "<id>-><owner>".
 	dropped []string
-	// after, when set, replaces result after the first upsert.
-	after *anime.MalUpsert
+	// fields is every UpdateFields call, by id.
+	fields map[string]map[string]any
 }
 
 func (a *apAnime) UpsertFromMyAnimeList(_ context.Context, in *animerepo.Anime, malURL, name string, skip []string) (*anime.MalUpsert, error) {
@@ -95,34 +93,24 @@ func (a *apAnime) UpsertFromMyAnimeList(_ context.Context, in *animerepo.Anime, 
 	if a.rowTitle != nil {
 		out.TitleEn = a.rowTitle // the row keeps another source's title
 	}
-	res := a.result
-	if a.after != nil && len(a.upserts) > 1 {
-		res = *a.after
-		out.ID = "anime-winner"
+	if slices.Contains(skip, "mal_id") {
+		out.MalID = nil // left for the caller to write after the merge
 	}
+	res := a.result
 	res.Anime = &out
 	return &res, nil
 }
 
-func (a *apAnime) RestoreMalID(_ context.Context, id string, malID int, prev *int) (bool, error) {
-	a.restored = append(a.restored, fmt.Sprintf("%s/%d/%s", id, malID, intOrNil(prev)))
-	return true, nil
-}
-
-func (a *apAnime) DeleteCreated(_ context.Context, id string) error {
-	a.dropped = append(a.dropped, id)
+func (a *apAnime) DeleteCreated(_ context.Context, id, owner string) error {
+	a.dropped = append(a.dropped, id+"->"+owner)
 	return nil
 }
 
-func intOrNil(p *int) string {
-	if p == nil {
-		return "nil"
+func (a *apAnime) UpdateFields(_ context.Context, id string, cols map[string]any) error {
+	if a.fields == nil {
+		a.fields = map[string]map[string]any{}
 	}
-	return fmt.Sprint(*p)
-}
-
-func (a *apAnime) Delete(_ context.Context, id string) error {
-	a.deleted = append(a.deleted, id)
+	a.fields[id] = cols
 	return nil
 }
 

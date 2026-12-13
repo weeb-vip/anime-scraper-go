@@ -148,33 +148,18 @@ the owner of the row:
   recorded on every scrape (`matched_by = source`). An existing row is only
   repointed when the title it names has been deleted; when it names another
   live title (another worker or a sync recorded it between this scrape's
-  match and its merge), no merged column or provenance is written to the
-  matched row: the scrape matches again, now by `external_id`, and writes
-  everything (merged columns, links, tags, characters, source work) to that
-  title, logging the other row once at Info as a likely duplicate. A row
-  the scrape had just created is deleted first. A matched row is kept and
-  gives back the MAL identity the first write put on it: its `mal_id` is
-  restored to what it was before, so the `external_id` title takes it
-  unless the matched row already held it (then it stays, as described for
-  `work.mal_id` above), and the MAL link moves on. Only the identity is returned: the other
-  non-merged columns that one write put on it (ranking, members, ...) stay
-  until its own page is scraped. Anime and manga both do this. If the
-  second match still disagrees, that write is undone too and the item
-  fails and is retried: a created row is deleted (links naming it are
-  detached, each column only where it names that row, and kept as
-  unresolved URLs; a row revived under a deleted id a link still names is
-  deleted and its links left alone), a matched row gets its `mal_id`
-  back, and a MAL link that write moved off another live row is put back
-  on it. A `work.mal_id` another work has taken meanwhile is never
-  restored: the work is left with none and the reason (the holder) is
-  logged at Info. A row counts as created only when this scrape inserted
-  it: a work with the MAL id, or an anime revived under a link's deleted
-  id, that another worker inserted first is a match and is never deleted.
-  A `url_slug` collision (two inserts picking the same free slug) is not
-  that: the insert is retried once, and a second collision fails the item
-  for the crawler to retry. Merged
-  strings are trimmed, as MAL's stored record reads back, so a MAL-owned
-  column does not flip between scrape and sync.
+  match and its merge), the scrape writes nothing more and the item fails;
+  its retry matches that title by `external_id` first. A row this scrape
+  created is deleted (its MAL link moves to that title); a matched row is
+  left as it is. `mal_id` is written only after the merge confirms the
+  title, so a matched row never takes the MAL id, and a work this scrape
+  may yet delete cannot be found by `mal_id` meanwhile. The page's other
+  non-merged columns (ranking, members, ...) are written before the merge
+  and stay on a matched row until its own page is scraped. A row counts as
+  created only when this scrape inserted it; a `url_slug` collision (two
+  inserts picking the same free slug) is retried once, then fails the item.
+  Merged strings are trimmed, as MAL's stored record reads back, so a
+  MAL-owned column does not flip between scrape and sync.
 
 `-s anidb` is accepted for compatibility but does nothing; the Node scraper's
 AniDB path never stored anything either.

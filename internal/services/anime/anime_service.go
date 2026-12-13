@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"regexp"
+	"slices"
 	"strconv"
 
 	"github.com/weeb-vip/anime-scraper-go/internal/db"
@@ -31,8 +32,7 @@ type AnimeService struct {
 	// ExternalIDs is the catalog's external_id, read to match a MAL scrape
 	// by id. Nil skips that step.
 	ExternalIDs external_id.Repository
-	// Tx runs multi-table writes (DeleteCreated) in one transaction. Nil
-	// runs them on Anime and Links without one.
+	// Tx runs DeleteCreated in one transaction. Nil runs it without one.
 	Tx Tx
 }
 
@@ -95,9 +95,12 @@ func (s *AnimeService) UpsertWithMyAnimeListLink(ctx context.Context, in *animer
 // names no row.
 //
 // skipOnUpdate columns are not written to a row that already exists (the
-// caller merges them by precedence); a new row gets every column. The MAL
-// link (keyed on its URL only) is then pointed at the row; when it pointed
-// at another live row, RepointedFrom says which.
+// caller merges them by precedence); a new row gets every column, except
+// mal_id when skipOnUpdate lists it (the caller sets it once the catalog
+// confirms the row is the MAL id's title). A new row is only ever inserted,
+// never upserted: Created means this call made it. The MAL link (keyed on
+// its URL only) is then pointed at the row; when it pointed at another
+// live row, RepointedFrom says which.
 func (s *AnimeService) UpsertFromMyAnimeList(ctx context.Context, in *animerepo.Anime, malURL, name string, skipOnUpdate []string) (*MalUpsert, error) {
 	if malURL == "" {
 		return nil, errors.New("MyAnimeList URL is required for all anime entries")
@@ -117,45 +120,41 @@ func (s *AnimeService) UpsertFromMyAnimeList(ctx context.Context, in *animerepo.
 		return nil, err
 	}
 
+	insert := data
+	if slices.Contains(skipOnUpdate, "mal_id") {
+		insert.MalID = nil
+	}
 	var saved *animerepo.Anime
-	var previousMalID *int
 	if m.id != "" && m.created {
-		// A deleted row's id, re-inserted: insert only, so Created means
-		// this call made it. Another worker revived it first: then it is
-		// the match, updated like any other.
-		data.ID = m.id
-		saved, err = s.Anime.InsertAt(ctx, &data)
+		// A deleted row's id that a link still names, re-inserted as the
+		// Node scraper did. Insert only: if another worker revived it
+		// first, it is a match like any other.
+		insert.ID = m.id
+		saved, err = s.Anime.InsertAt(ctx, &insert)
 		if errors.Is(err, animerepo.ErrIDTaken) {
-			if m.row, err = s.Anime.FindByID(ctx, m.id); err != nil {
-				return nil, err
+			alive, aerr := s.exists(ctx, m.id)
+			if aerr != nil {
+				return nil, aerr
 			}
-			if m.row == nil {
-				// Taken and gone again: fail the item (the crawler retries
-				// it) rather than write a row nobody can say who made.
-				return nil, fmt.Errorf("anime %s was revived and deleted again while the scrape of %s revived it", m.id, malURL)
+			if !alive {
+				return nil, fmt.Errorf("anime %s for %s was revived and deleted again meanwhile", m.id, malURL)
 			}
-			m.created = false
-		} else if err != nil {
-			return nil, err
+			m.created, err = false, nil
 		}
 	}
 	switch {
 	case m.created:
 		// inserted above
-	case m.id != "" && !m.created:
-		// The row as matching loaded it, before this write.
-		if m.row != nil {
-			previousMalID = m.row.MalID
-		}
+	case m.id != "":
 		data.ID = m.id
 		saved, err = s.Anime.Upsert(ctx, &data, skipOnUpdate...)
 	default:
-		saved, err = s.Anime.Insert(ctx, &data)
+		saved, err = s.Anime.Insert(ctx, &insert)
 	}
 	if err != nil {
 		return nil, err
 	}
-	res := &MalUpsert{Anime: saved, Created: m.created || m.id == "", Revived: m.created, MatchedBy: m.by, PreviousMalID: previousMalID}
+	res := &MalUpsert{Anime: saved, Created: m.created || m.id == "", MatchedBy: m.by}
 
 	if m.linkRecordID == saved.ID && (m.linkAnimeID == "" || m.linkAnimeID == saved.ID) {
 		// Already resolves here, record_id and anime_id both. A legacy
@@ -196,48 +195,20 @@ type malMatch struct {
 	linkAlive  bool
 	// linkRecordID and linkAnimeID are the exact link's ids as stored.
 	linkRecordID, linkAnimeID string
-	// row is the matched row as loaded while matching (nil when created).
-	row *animerepo.Anime
 }
 
 func (s *AnimeService) matchMyAnimeList(ctx context.Context, malID int, malURL string, data *animerepo.Anime) (malMatch, error) {
-	m, err := s.matchRow(ctx, malID, malURL, data)
-	if err == nil && m.id != "" && !m.created && m.row == nil {
-		m.row = m.seen[m.id]
-	}
-	return m.malMatch, err
-}
-
-// loadedMatch is a malMatch with every row loaded on the way, by id.
-type loadedMatch struct {
-	malMatch
-	seen map[string]*animerepo.Anime
-}
-
-func (s *AnimeService) matchRow(ctx context.Context, malID int, malURL string, data *animerepo.Anime) (loadedMatch, error) {
-	lm := loadedMatch{seen: map[string]*animerepo.Anime{}}
-	m := &lm.malMatch
-	// exists, keeping what it loaded.
-	exists := func(ctx context.Context, id string) (bool, error) {
-		if !linkrepo.IsRowID(id) {
-			return false, nil
-		}
-		a, err := s.Anime.FindByID(ctx, id)
-		if a != nil {
-			lm.seen[id] = a
-		}
-		return a != nil, err
-	}
+	var m malMatch
 
 	if malID != 0 && s.ExternalIDs != nil {
 		e, err := s.ExternalIDs.Find(ctx, "anime", "myanimelist", strconv.Itoa(malID))
 		if err != nil {
-			return lm, err
+			return m, err
 		}
 		if e != nil {
-			ok, err := exists(ctx, e.MediaID)
+			ok, err := s.exists(ctx, e.MediaID)
 			if err != nil {
-				return lm, err
+				return m, err
 			}
 			if ok {
 				m.id, m.by = e.MediaID, MatchedByExternalID
@@ -247,7 +218,7 @@ func (s *AnimeService) matchRow(ctx context.Context, malID int, malURL string, d
 
 	link, err := s.Links.FindByLink(ctx, malURL)
 	if err != nil {
-		return lm, err
+		return m, err
 	}
 	m.linkTarget = link.RowTarget()
 	if link != nil && link.RecordID != nil {
@@ -257,49 +228,49 @@ func (s *AnimeService) matchRow(ctx context.Context, malID int, malURL string, d
 		m.linkAnimeID = *link.AnimeID
 	}
 	if m.linkTarget != "" {
-		if m.linkAlive, err = exists(ctx, m.linkTarget); err != nil {
-			return lm, err
+		if m.linkAlive, err = s.exists(ctx, m.linkTarget); err != nil {
+			return m, err
 		}
 	}
 	if m.id != "" {
-		return lm, nil
+		return m, nil
 	}
 	if m.linkAlive {
 		m.id, m.by = m.linkTarget, MatchedByLink
-		return lm, nil
+		return m, nil
 	}
 	if malID != 0 {
-		id, err := linkrepo.FirstLive(ctx, s.Links, linkrepo.RecordAnime, malID, exists)
+		id, err := linkrepo.FirstLive(ctx, s.Links, linkrepo.RecordAnime, malID, s.exists)
 		if err != nil {
-			return lm, err
+			return m, err
 		}
 		if id != "" {
 			m.id, m.by = id, MatchedByLink
-			return lm, nil
+			return m, nil
 		}
 		a, err := s.Anime.FindByMalID(ctx, malID)
 		if err != nil {
-			return lm, err
+			return m, err
 		}
 		if a != nil {
-			m.id, m.by, m.row = a.ID, MatchedByMalID, a
-			return lm, nil
+			m.id, m.by = a.ID, MatchedByMalID
+			return m, nil
 		}
 	}
 	if m.linkTarget != "" {
 		m.id, m.by, m.created = m.linkTarget, MatchedByLink, true
-		return lm, nil
+		return m, nil
 	}
 	a, err := s.Anime.FindUnclaimedByTitle(ctx, data.TitleEn, data.TitleJp)
 	if err != nil {
-		return lm, err
+		return m, err
 	}
 	if a != nil {
-		m.id, m.by, m.row = a.ID, MatchedByTitle, a
-		return lm, nil
+		m.id, m.by = a.ID, MatchedByTitle
+		return m, nil
 	}
 	m.by = MatchedByNone
-	return lm, nil
+	return m, nil
 }
 
 // exists says id names an anime; an id that is not a uuid names none.
@@ -418,15 +389,12 @@ func (s *AnimeService) Create(ctx context.Context, in *animerepo.Anime) (*animer
 	return s.Anime.Insert(ctx, in)
 }
 
-func (s *AnimeService) RestoreMalID(ctx context.Context, id string, malID int, prev *int) (bool, error) {
-	return s.Anime.RestoreMalID(ctx, id, malID, prev)
-}
-
-// DeleteCreated detaches the links naming the row, then deletes it, in
-// one transaction when the service has one (Tx).
-func (s *AnimeService) DeleteCreated(ctx context.Context, id string) error {
+// DeleteCreated removes a row this scrape just created and points the MAL
+// links naming it at owner instead, in one transaction when the service
+// has one (Tx).
+func (s *AnimeService) DeleteCreated(ctx context.Context, id, owner string) error {
 	run := func(a animerepo.Repository, l linkrepo.Repository) error {
-		if _, err := l.Detach(ctx, id); err != nil {
+		if _, err := l.Repoint(ctx, id, owner); err != nil {
 			return err
 		}
 		return a.Delete(ctx, id)
