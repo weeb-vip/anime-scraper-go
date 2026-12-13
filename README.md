@@ -113,9 +113,12 @@ separated AniList ids) or `--updated-since` (`7d`, `12h`, or a date such as
 event per title (kind `anilist`, id `anilist:<AniList id>`) when `NATSURL` and
 `SCRAPE_RUN` are set, so the admin panel's run page follows it title by title.
 `sync mangadex` and `sync mangaupdates` do the same (kinds `mangadex` and
-`mangaupdates`, ids `mangadex:<uuid>` and `mangaupdates:<decimal id>`). A
-MangaDex manga that is not ours still shows as a finished item (logged at
-Debug as skipped).
+`mangaupdates`, ids `mangadex:<uuid>` and `mangaupdates:<decimal id>`), but
+only for titles that are ours: these sources never create, so a record that
+matches none of our titles sends no item events at all. It is logged at
+Debug and counted in the run's summary line ("N not ours (skipped)"). A title
+that fails before the sync knows whether it is ours is still reported, as
+failed.
 
 ### MAL scrapes and the catalog
 

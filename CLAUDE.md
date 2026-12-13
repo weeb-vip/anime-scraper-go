@@ -80,7 +80,8 @@ anime-scraper taxonomy retag                             # re-derive media_tag f
   `scrape_progress` — change both together. `sync anilist`, `sync mangadex`
   and `sync mangaupdates` send the same events, one item per title (kinds
   `anilist`, `mangadex`, `mangaupdates`; id `<kind>:<source id>`), through
-  `catalog.TitleProgress`.
+  `catalog.TitleProgress`. A match-only source starts a title's item only
+  once it is known to be ours: titles skipped as not ours send no events.
 - `internal/logger/` — the log line format the admin panel parses
   (`[Scraper] - yy-MM-dd HH:mm:ss\tLEVEL [Service] [item:<id>] msg`). A Warn
   logged during a task makes that item "partial".

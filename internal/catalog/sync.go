@@ -66,11 +66,23 @@ func (s *Syncer) Run(ctx context.Context, opts SyncOptions) (Summary, error) {
 			return errLimit
 		}
 		sum.Seen++
-		tctx, done := ctx, func(error) {}
-		if s.Progress != nil {
-			tctx, done = s.Progress.Begin(ctx, f.Record)
+		// The title's progress item starts once the sync knows the title is
+		// ours (see syncOne); a title skipped as not ours sends none.
+		tctx, done, started := ctx, func(error) {}, false
+		begin := func() context.Context {
+			if !started {
+				started = true
+				if s.Progress != nil {
+					tctx, done = s.Progress.Begin(ctx, f.Record)
+				}
+			}
+			return tctx
 		}
-		err := s.syncOne(tctx, f, opts.DryRun, &sum)
+		err := s.syncOne(ctx, f, opts.DryRun, &sum, begin)
+		if !started && err == nil {
+			return nil
+		}
+		begin() // a title that failed before it was known not to be ours
 		if err != nil && ctx.Err() != nil {
 			done(ctx.Err())
 			return ctx.Err()
@@ -174,8 +186,17 @@ func (s *Syncer) fetch(ctx context.Context, ref Ref) (Fetched, error) {
 	return Fetched{Record: rec}, nil
 }
 
-func (s *Syncer) syncOne(ctx context.Context, f Fetched, dryRun bool, sum *Summary) error {
+// syncOne syncs one fetched title. begin starts the title's progress item
+// and returns the context to log in: at once for a source that creates
+// titles (every title is acted on), and for a match-only source only once
+// the title is known to be ours, so the many records of a catalog like
+// MangaDex that are not ours send no item at all.
+func (s *Syncer) syncOne(ctx context.Context, f Fetched, dryRun bool, sum *Summary, begin func() context.Context) error {
 	rec := f.Record
+	matchOnly := s.matchOnly()
+	if !matchOnly {
+		ctx = begin()
+	}
 	unchanged, _, err := s.Store.Unchanged(ctx, f)
 	if err != nil {
 		return err
@@ -188,6 +209,9 @@ func (s *Syncer) syncOne(ctx context.Context, f Fetched, dryRun bool, sum *Summa
 			return err
 		}
 		if own != nil {
+			if matchOnly {
+				ctx = begin()
+			}
 			sum.Unchanged++
 			s.Log.Debug(ctx, "Unchanged since the last sync: %s (%s %s)", refString(rec.Ref), rec.Ref.Kind, own.MediaID)
 			return nil
@@ -204,6 +228,9 @@ func (s *Syncer) syncOne(ctx context.Context, f Fetched, dryRun bool, sum *Summa
 		sum.Unmatched++
 		s.Log.Debug(ctx, "Not one of ours, skipped: %s %q", refString(rec.Ref), titleOf(rec))
 		return nil
+	}
+	if matchOnly {
+		ctx = begin()
 	}
 	plan, err := s.Merger.Plan(ctx, rec.Ref.Kind, match.MediaID, rec, match.Created())
 	if err != nil {
@@ -235,8 +262,13 @@ func (s *Syncer) syncOne(ctx context.Context, f Fetched, dryRun bool, sum *Summa
 	return nil
 }
 
+func (s *Syncer) matchOnly() bool {
+	mo, ok := s.Source.(MatchOnly)
+	return ok && mo.MatchOnly()
+}
+
 func (s *Syncer) match(ctx context.Context, rec *Record, dryRun bool) (*Match, error) {
-	if mo, ok := s.Source.(MatchOnly); ok && mo.MatchOnly() {
+	if s.matchOnly() {
 		return s.Matcher.MatchExisting(ctx, rec, dryRun)
 	}
 	return s.Matcher.Match(ctx, rec, dryRun)

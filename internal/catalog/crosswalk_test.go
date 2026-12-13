@@ -2,6 +2,7 @@ package catalog
 
 import (
 	"context"
+	"errors"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -141,4 +142,51 @@ func TestMangaUpdatesWinsWorkPublication(t *testing.T) {
 		assert.Equal(t, "mangaupdates", c.Source)
 	}
 	assert.Equal(t, map[string]any{"status": "On Hiatus", "volumes": 116}, got, "chapters: MangaUpdates does not say, MAL's stays")
+}
+
+// A match-only walk starts a progress item only for a title that is ours:
+// three titles, one ours, exactly one item. A second run's unchanged title
+// is still ours and still reported.
+func TestSyncMatchOnlyReportsOnlyOurTitles(t *testing.T) {
+	src := &matchOnlySource{fakeSource{records: map[string]*Record{
+		"1": mangaDexRecord("1", "13", "55099564912"),
+		"2": mangaDexRecord("2", "999", ""),
+		"3": mangaDexRecord("3", "", ""),
+	}}}
+	s, _, m := newSyncer(src, quietLog())
+	m.malIDs[13] = "w1"
+	m.rows["w1"] = Values{FieldStatus: "Finished"}
+	p := &recordingProgress{}
+	s.Progress = p
+
+	sum, err := s.Run(context.Background(), SyncOptions{Query: DiscoverQuery{Kind: taxonomy.MediaWork}})
+	require.NoError(t, err)
+	assert.Equal(t, Summary{Seen: 3, Matched: 1, Unmatched: 2}, sum)
+	assert.Contains(t, sum.String(), "2 not ours (skipped)")
+	assert.Equal(t, []string{"1"}, p.begun)
+	assert.Equal(t, map[string]error{"1": nil}, p.ended)
+
+	p2 := &recordingProgress{}
+	s.Progress = p2
+	sum, err = s.Run(context.Background(), SyncOptions{Query: DiscoverQuery{Kind: taxonomy.MediaWork}})
+	require.NoError(t, err)
+	assert.Equal(t, 1, sum.Unchanged)
+	assert.Equal(t, []string{"1"}, p2.begun)
+}
+
+// A match-only title that fails before it is known not to be ours is still
+// reported (as failed), so failures never go missing.
+func TestSyncMatchOnlyReportsFailures(t *testing.T) {
+	src := &matchOnlySource{fakeSource{records: map[string]*Record{"1": mangaDexRecord("1", "13", "")}}}
+	d, m := newFakeData(), newFakeMedia()
+	m.malIDErr = errors.New("db down")
+	s := NewPipeline(d, m, nil, quietLog()).Syncer(src)
+	p := &recordingProgress{}
+	s.Progress = p
+
+	sum, err := s.Run(context.Background(), SyncOptions{Query: DiscoverQuery{Kind: taxonomy.MediaWork}})
+	require.NoError(t, err)
+	assert.Equal(t, 1, sum.Failed)
+	assert.Equal(t, []string{"1"}, p.begun)
+	require.Error(t, p.ended["1"])
 }

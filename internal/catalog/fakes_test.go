@@ -153,6 +153,8 @@ type fakeMedia struct {
 	created []Seed
 	updates map[string]map[string]any
 	next    int
+	// malIDErr fails FindByMalID.
+	malIDErr error
 }
 
 func newFakeMedia() *fakeMedia {
@@ -160,7 +162,7 @@ func newFakeMedia() *fakeMedia {
 }
 
 func (m *fakeMedia) FindByMalID(_ context.Context, _ taxonomy.MediaKind, malID int) (string, error) {
-	return m.malIDs[malID], nil
+	return m.malIDs[malID], m.malIDErr
 }
 
 func (m *fakeMedia) Current(_ context.Context, _ taxonomy.MediaKind, id string) (Values, error) {
