@@ -214,6 +214,10 @@ func TestMergeImageHighestResolution(t *testing.T) {
 	// through its provenance).
 	m.rows["a2"] = Values{FieldImage: Image{URL: "https://s4.anilist.co/big.jpg"}}
 	d.prov[key("anime", "a2", "image_url")] = provRow("a2", "image_url", "anilist")
+	// AniList still has a live record of a2 (without the image field).
+	alRaw, _ := json.Marshal(animeRecord("2", ""))
+	d.ids[key("anime", "anilist", "2")] = external_id.ExternalID{MediaKind: "anime", Source: "anilist", SourceID: "2", MediaID: "a2"}
+	d.records[key("anime", "anilist", "2")] = source_record.SourceRecord{MediaKind: "anime", Source: "anilist", SourceID: "2", Record: string(alRaw), FetchedAt: now}
 	rec2 := &Record{Ref: Ref{Kind: taxonomy.MediaAnime, Source: taxonomy.SourceKitsu, SourceID: "k"}, ImageURL: ptr("https://kitsu/small.jpg"), ImageWidth: ptr(100)}
 	plan = mergeAndApply(t, mg, "a2", rec2, false)
 	assert.NotContains(t, changed(plan), "image_url")

@@ -352,3 +352,44 @@ func TestAniListSyncEndToEnd(t *testing.T) {
 	assert.Equal(t, int64(2), rawInt(t, `SELECT count(*) FROM anime`))
 	assert.Equal(t, 3, *requests)
 }
+
+// Retiring or removing a title's id drops that source's unlocked
+// provenance on the title, unless another live id of the source remains.
+func TestRetiringAnIDClearsItsProvenance(t *testing.T) {
+	resetCatalog(t)
+	svc := newCatalogData()
+	w := "11111111-1111-1111-1111-111111111111"
+	link := func(id string) {
+		_, err := svc.LinkExternalID(ctx(), &external_id.ExternalID{MediaKind: "work", Source: "mangaupdates", SourceID: id, MediaID: w})
+		require.NoError(t, err)
+	}
+	sources := func() map[string]string {
+		rows, err := svc.Provenance(ctx(), "work", w)
+		require.NoError(t, err)
+		out := map[string]string{}
+		for _, p := range rows {
+			out[p.Field] = p.Source
+		}
+		return out
+	}
+	link("1")
+	require.NoError(t, svc.SetProvenance(ctx(), "work", w, "status", "mangaupdates"))
+	require.NoError(t, svc.SetProvenance(ctx(), "work", w, "title_en", "myanimelist"))
+	require.NoError(t, svc.LockField(ctx(), "work", w, "volumes", "mangaupdates", true))
+
+	require.NoError(t, svc.SoftRetireExternalID(ctx(), "work", "mangaupdates", "1"))
+	assert.Equal(t, map[string]string{"title_en": "myanimelist", "volumes": "mangaupdates"}, sources(), "locked rows stay")
+
+	// Removed while another live mangaupdates id remains: kept.
+	link("2")
+	link("3")
+	require.NoError(t, svc.SetProvenance(ctx(), "work", w, "status", "mangaupdates"))
+	ok, err := svc.RetireExternalID(ctx(), "work", "mangaupdates", "2")
+	require.NoError(t, err)
+	assert.True(t, ok)
+	assert.Equal(t, "mangaupdates", sources()["status"])
+	ok, err = svc.RetireExternalID(ctx(), "work", "mangaupdates", "3")
+	require.NoError(t, err)
+	assert.True(t, ok)
+	assert.NotContains(t, sources(), "status")
+}

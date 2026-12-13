@@ -133,8 +133,23 @@ func (d *fakeData) SoftRetireExternalID(_ context.Context, kind, source, sourceI
 		at := time.Unix(d.clock, 0)
 		e.RetiredAt = &at
 		d.ids[k] = e
+		d.clearProv(e)
 	}
 	return nil
+}
+
+// clearProv is CatalogDataService.clearProvenance.
+func (d *fakeData) clearProv(e external_id.ExternalID) {
+	for _, o := range d.ids {
+		if o.MediaKind == e.MediaKind && o.MediaID == e.MediaID && o.Source == e.Source && o.SourceID != e.SourceID && o.RetiredAt == nil {
+			return
+		}
+	}
+	for k, p := range d.prov {
+		if p.MediaKind == e.MediaKind && p.MediaID == e.MediaID && p.Source == e.Source && !p.Locked {
+			delete(d.prov, k)
+		}
+	}
 }
 
 func (d *fakeData) RekeyExternalID(_ context.Context, kind, source, from, to string) (bool, error) {
@@ -151,8 +166,11 @@ func (d *fakeData) RekeyExternalID(_ context.Context, kind, source, from, to str
 
 func (d *fakeData) RetireExternalID(_ context.Context, kind, source, sourceID string) (bool, error) {
 	k := key(kind, source, sourceID)
-	_, ok := d.ids[k]
+	e, ok := d.ids[k]
 	delete(d.ids, k)
+	if ok {
+		d.clearProv(e)
+	}
 	return ok, nil
 }
 

@@ -236,7 +236,16 @@ How the crosswalk works, and what each source contributes:
   was edited) and no other stored record of the work still names the old
   one, the new id replaces the old (Info); when a different MangaDex
   manga names a different id for that work, it is a conflict (Warn) and the
-  work keeps its id.
+  work keeps its id. When any of a record's crossrefs names another title
+  (its MAL link moved to a different work), none of its third-source ids
+  is linked or replaces one: that is logged in the same conflict Warn.
+- A source whose id on a title is retired or removed stops supplying it:
+  its stored record is not merged, the row's current value no longer stands
+  for it (so MangaUpdates, first for a work's status, cannot win forever
+  with its last value), and retiring or removing the id deletes that
+  source's unlocked `field_provenance` rows on the title, unless another
+  live id of the source remains. MAL is exempt from the first rule: the MAL
+  scraper writes its own values, and older titles have no MAL record.
 - MangaUpdates' status line ("27 Volumes (Complete)") gives the status
   (whole words: "Incomplete" gives no status rather than a guess; only the
   count, unit and first bracket at the start count, and a bare "Complete" or

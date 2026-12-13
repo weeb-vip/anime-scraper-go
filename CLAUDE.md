@@ -77,7 +77,11 @@ anime-scraper taxonomy retag                             # re-derive media_tag f
   decimal id), and `sync mangaupdates` syncs those rows. Retired
   external_id rows (`retired_at`) never feed a merge
   (`source_record.ForMedia` skips them); the gone-answer breaker counts
-  every gone answer before marking anything.
+  every gone answer before marking anything. In the merger the row's
+  current value stands for its provenance source only while that source
+  has a live record (MAL exempt); retiring/removing an id clears the
+  source's unlocked provenance. A record whose crossrefs name another
+  title links no third-source id (conflict Warn).
 - `internal/progress/` — per-item events to NATS JetStream
   (`scrape.runs.<run>.items`). The JSON is a contract with scraper-api's
   `scrape_progress` — change both together. `sync anilist`, `sync mangadex`

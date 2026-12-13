@@ -175,6 +175,15 @@ func (m *Matcher) match(ctx context.Context, rec *Record, dryRun, create bool, o
 		MediaKind: string(kind), Source: rec.Ref.Source, SourceID: rec.Ref.SourceID,
 		MediaID: out.MediaID, URL: nonEmpty(rec.URL), MatchedBy: external_id.MatchedSource,
 	})
+	// A record whose crossrefs point at another title (the MAL link edited
+	// to a different work) is not trusted for the crosswalk: its third-
+	// source ids are neither linked nor allowed to replace ours.
+	disagrees := false
+	for _, h := range hits {
+		if h.mediaID != "" && h.mediaID != out.MediaID {
+			disagrees = true
+		}
+	}
 	for _, h := range hits {
 		var link bool
 		switch {
@@ -193,6 +202,11 @@ func (m *Matcher) match(ctx context.Context, rec *Record, dryRun, create bool, o
 			// an id in a third source, not linked to anything yet, named by
 			// a record that matched one of ours (MangaDex's MangaUpdates
 			// link): the crosswalk. A title has one id per third source.
+			if disagrees {
+				out.Conflicts = append(out.Conflicts, fmt.Sprintf("%s also names %s; not linked to %s %s while its other crossrefs name another title",
+					refString(rec.Ref), refString(h.ref), kind, out.MediaID))
+				break
+			}
 			others, err := m.otherIDs(ctx, kind, out.MediaID, h.ref)
 			if err != nil {
 				return nil, err
