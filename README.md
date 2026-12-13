@@ -106,7 +106,8 @@ Progress events are off unless both `NATSURL` and `SCRAPE_RUN` are set.
 | `backfill-tags` | One-off: record each anime's stored MAL genres as MyAnimeList source tags (`--dry-run`, `--limit`) | `anime-scraper backfill-tags --dry-run` |
 | `sync anilist` | Fetch titles from AniList, match and merge them field by field | `anime-scraper sync anilist --season WINTER_2027` |
 
-`sync anilist` takes exactly one of `--season` (anime only), `--ids` (comma
+`sync anilist` takes exactly one of `--season` (anime only), `--year`
+(titles that started that year, anime or manga), `--ids` (comma
 separated AniList ids), `--updated-since` (`7d`, `12h`, or a date such as
 `2026-12-01`), `--all` or `--from-catalog`, plus `--kind anime|manga`,
 `--limit N`, `--dry-run` and `--per-minute` (default 25, at most 60). Like a
@@ -140,6 +141,9 @@ never asks past page 100, and treats a full page 100 as the cap whatever
   which AniList stores as `YYYY0000`/`YYYYMM00`); titles already synced in
   the run are skipped. Only a single date with more than 5,000 titles would
   be left short, with a Warn.
+- `--year 2027` walks one of `--all`'s yearly start-date windows, split
+  the same way past the cap. Titles with no start date, or whose year
+  AniList does not know, are in no year.
 - `--from-catalog` looks up our own titles by their `mal_id` through
   AniList's `idMal_in`, 50 a request: by default only titles not yet matched
   to AniList, with `--include-matched` all of them. It reaches titles

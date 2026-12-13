@@ -42,6 +42,11 @@ func TestSyncFlags(t *testing.T) {
 	assert.Equal(t, taxonomy.MediaWork, opts.Query.Kind)
 	assert.Equal(t, "every work (by start date)", describeSync(syncFlags{all: true}, opts))
 
+	opts, err = syncFlags{kind: "manga", year: 2027}.options(now)
+	require.NoError(t, err)
+	assert.Equal(t, 2027, opts.Query.Year)
+	assert.Equal(t, "work starting in 2027", describeSync(syncFlags{year: 2027}, opts))
+
 	opts, err = syncFlags{kind: "anime", fromCatalog: true, includeMatched: true}.options(now)
 	require.NoError(t, err)
 	assert.False(t, opts.Query.All)
@@ -61,6 +66,9 @@ func TestSyncFlags(t *testing.T) {
 		"all and since":   {kind: "anime", all: true, updatedSince: "7d"},
 		"all and catalog": {kind: "anime", all: true, fromCatalog: true},
 		"stray include":   {kind: "anime", all: true, includeMatched: true},
+		"year and season": {kind: "anime", year: 2027, season: "WINTER_2027"},
+		"year too early":  {kind: "anime", year: 1899},
+		"year too late":   {kind: "anime", year: 2030},
 	} {
 		_, err := f.options(now)
 		assert.Error(t, err, name)

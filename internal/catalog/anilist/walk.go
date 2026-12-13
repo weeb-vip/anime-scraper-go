@@ -218,6 +218,24 @@ func (s *Source) walkAll(ctx context.Context, kind taxonomy.MediaKind, em *emitt
 	return nil
 }
 
+// walkYear walks the titles of kind whose start date falls in year: one
+// window of the full walk, split the same way if it reaches the cap. A
+// title whose start year AniList does not know is in no year.
+func (s *Source) walkYear(ctx context.Context, kind taxonomy.MediaKind, year int, em *emitter) error {
+	em.done = map[int]bool{}
+	before := len(s.problems.Skipped) + len(s.problems.Capped)
+	w := window{year * 10000, (year + 1) * 10000}
+	if err := s.walkWindow(ctx, kind, w, em); err != nil {
+		return err
+	}
+	if left := len(s.problems.Skipped) + len(s.problems.Capped) - before; left > 0 {
+		s.Client.Log.Info(ctx, "Walked AniList's %s starting %s: %d titles, with %d windows skipped or cut short (listed at the end)", kind, w, len(em.done), left)
+	} else {
+		s.Client.Log.Info(ctx, "Walked every AniList %s starting %s: %d titles", kind, w, len(em.done))
+	}
+	return nil
+}
+
 func (s *Source) walkWindow(ctx context.Context, kind taxonomy.MediaKind, w window, em *emitter) error {
 	vars := map[string]any{"type": MediaType(kind)}
 	greater, lesser := w.lo > 0, w.hi < maxFuzzyDate

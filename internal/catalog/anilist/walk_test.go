@@ -320,6 +320,35 @@ func TestWalkAllSplitsCappedWindows(t *testing.T) {
 	assert.Equal(t, 1, strings.Count(out, "WARN"), "a split that recovers is not a warning")
 }
 
+func TestYearWalksOneStartDateWindow(t *testing.T) {
+	fake, src, logs := fullWalkFake(t)
+	got, err := collect(t, src, catalog.DiscoverQuery{Kind: taxonomy.MediaAnime, Year: 2020})
+	require.NoError(t, err)
+
+	var want []string
+	for _, m := range fake.titles {
+		if m.start >= 20200000 && m.start < 20210000 && m.id != 14 {
+			want = append(want, fmt.Sprint(m.id))
+		}
+	}
+	sort.Strings(want)
+	sort.Strings(got)
+	assert.Equal(t, want, got, "2020's titles, split past the cap, less the over-cap day's fifth")
+
+	reqs := fake.requests()
+	assert.NotContains(t, reqs[0].Query, "startDate: null", "no undated pass")
+	assert.Equal(t, 20199999.0, reqs[0].Variables["greater"])
+	assert.Equal(t, 20210000.0, reqs[0].Variables["lesser"])
+	for _, r := range reqs {
+		assert.GreaterOrEqual(t, r.Variables["greater"], 20199999.0)
+		assert.LessOrEqual(t, r.Variables["lesser"], 20210000.0)
+	}
+	out := logs.String()
+	assert.Contains(t, out, "titles starting in 2020 reach its 4-result cap")
+	assert.Contains(t, out, "Walked AniList's anime starting in 2020:")
+	assert.Equal(t, Problems{Capped: []string{"anime titles starting on 2020-03-01"}}, src.Problems())
+}
+
 func TestWalkAllHonoursLimit(t *testing.T) {
 	_, src, _ := fullWalkFake(t)
 	got, err := collect(t, src, catalog.DiscoverQuery{Kind: taxonomy.MediaAnime, All: true, Limit: 5})
