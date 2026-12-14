@@ -124,8 +124,8 @@ func (c Candidate) decides(f Field) bool {
 
 func (m *Merger) resolveWork(ctx context.Context, ref Ref) (string, error) {
 	e, err := m.Data.FindExternalID(ctx, string(taxonomy.MediaWork), ref.Source, ref.SourceID)
-	if err != nil || e == nil {
-		return "", err
+	if err != nil || e == nil || e.Retired() {
+		return "", err // a retired id matches nothing (scraper-api resolves the same way)
 	}
 	return e.MediaID, nil
 }
