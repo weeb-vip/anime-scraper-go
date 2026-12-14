@@ -120,3 +120,117 @@ func TestWalkAllWithoutExpectDoesNotCount(t *testing.T) {
 	}
 	assert.True(t, walksWhole2020(fake.requests()), "uncounted, 2020 is walked whole first, then split")
 }
+
+// A --limit under the cap: the walk stops long before a count would pay for
+// itself, so it just walks.
+func TestWalkAllWithASmallLimitDoesNotCount(t *testing.T) {
+	fake, src, _ := fullWalkFake(t)
+	got, reports := collectExpecting(t, src, catalog.DiscoverQuery{Kind: taxonomy.MediaAnime, All: true, Limit: 3})
+	assert.Len(t, got, 3)
+	assert.NotEmpty(t, reports, "still counted as the walk goes")
+	for _, r := range fake.requests() {
+		assert.False(t, isCount(r))
+	}
+}
+
+// Titles added between the count and the walk: the walk corrects the count
+// upward as the window that grew is walked.
+func TestCountedWalkCorrectsUpward(t *testing.T) {
+	fake, src, _ := fullWalkFake(t)
+	added := false
+	fake.fail = func(r gqlRequest) int {
+		if !isCount(r) && !added {
+			added = true
+			fake.titles = append(fake.titles, fakeTitle{id: 100, idMal: 1100, start: 19850413})
+		}
+		return 0
+	}
+	got, reports := collectExpecting(t, src, catalog.DiscoverQuery{Kind: taxonomy.MediaAnime, All: true})
+	assert.Len(t, got, 19)
+	assert.Contains(t, reports, expected{18, false}, "the count")
+	assert.Equal(t, expected{19, false}, reports[len(reports)-1], "corrected once 1985 held one more")
+}
+
+// failPage2Of1985 fails the second page of 1985's window, which holds 3
+// titles at 2 a page.
+func failPage2Of1985(r gqlRequest) int {
+	if !isCount(r) && r.Variables["greater"] == 19849999.0 && r.Variables["page"] == 2.0 {
+		return http.StatusInternalServerError
+	}
+	return 0
+}
+
+// A window that fails part way counts only the titles it handed over,
+// counted up front or as the walk goes.
+func TestAWindowThatFailsPartWayCountsWhatItHandedOver(t *testing.T) {
+	for _, counted := range []bool{true, false} {
+		fake, src, _ := fullWalkFake(t)
+		fake.fail = failPage2Of1985
+		var reports []expected
+		q := catalog.DiscoverQuery{Kind: taxonomy.MediaAnime, All: true}
+		q.Expect = func(n int, more bool) { reports = append(reports, expected{n, more}) }
+		if !counted {
+			// Make the count fail, so the walk counts as it goes.
+			fake.fail = func(r gqlRequest) int {
+				if isCount(r) {
+					return http.StatusInternalServerError
+				}
+				return failPage2Of1985(r)
+			}
+		}
+		got, err := collect(t, src, q)
+		require.NoError(t, err)
+		assert.Len(t, got, 17, "counted=%v: one 1985 title skipped", counted)
+		assert.Equal(t, expected{17, false}, reports[len(reports)-1], "counted=%v", counted)
+		assert.Len(t, src.Problems().Skipped, 1)
+	}
+}
+
+// From the catalogue, a batch that fails is no longer expected: the count
+// drops its ids at once, keeping what it handed over.
+func TestMalIDsFailedBatchCorrectsTheCount(t *testing.T) {
+	fake := &fakeAniList{t: t, maxResults: MaxResults}
+	for _, mal := range []int{1001, 1002, 1003, 1051, 1052} {
+		fake.titles = append(fake.titles, fakeTitle{id: mal - 1000, idMal: mal})
+	}
+	fake.fail = func(r gqlRequest) int {
+		if ids, _ := r.Variables["malIDs"].([]any); len(ids) > 0 && ids[0] == 1051.0 {
+			return http.StatusInternalServerError
+		}
+		return 0
+	}
+	src, _ := loggedSource(t, fake.serve().URL)
+	var malIDs []int
+	for id := 1001; id <= 1060; id++ {
+		malIDs = append(malIDs, id)
+	}
+	got, reports := collectExpecting(t, src, catalog.DiscoverQuery{Kind: taxonomy.MediaAnime, MalIDs: malIDs})
+	assert.Len(t, got, 3)
+	assert.Equal(t, []expected{{60, false}, {13, false}, {3, false}}, reports)
+}
+
+func TestExpectationCloseEndsAFloor(t *testing.T) {
+	var reports []expected
+	e := &expectation{report: func(n int, more bool) { reports = append(reports, expected{n, more}) }}
+	e.pending = 3
+	e.reached(0)
+	e.counted(40)
+	e.close()
+	e.close() // once is enough
+	assert.Equal(t, []expected{{40, true}, {40, false}}, reports)
+
+	reports = nil
+	e = &expectation{report: func(n int, more bool) { reports = append(reports, expected{n, more}) }}
+	e.counted(5)
+	e.close()
+	assert.Equal(t, []expected{{5, false}}, reports, "already final: nothing more to send")
+}
+
+// Two discoveries on one Source keep their own counts.
+func TestExpectationIsPerDiscovery(t *testing.T) {
+	_, src, _ := fullWalkFake(t)
+	_, first := collectExpecting(t, src, catalog.DiscoverQuery{Kind: taxonomy.MediaAnime, Year: 2020})
+	_, second := collectExpecting(t, src, catalog.DiscoverQuery{Kind: taxonomy.MediaAnime, Year: 1985})
+	assert.Equal(t, expected{10, false}, first[len(first)-1])
+	assert.Equal(t, []expected{{3, false}}, second, "1985 alone, nothing carried over from 2020")
+}

@@ -37,9 +37,15 @@ const queryCountNoStartDate = `query ($type: MediaType, $page: Int, $perPage: In
   }
 }`
 
-// plan is a counted walk: the windows to walk, each under the result cap
-// unless it is a single date that cannot be split.
-type plan struct{ windows []window }
+// plan is the windows a full or year walk walks. A counted plan's windows
+// are each under the result cap (unless a single date that cannot be
+// split), with the totals they were counted at.
+type plan struct {
+	windows []window
+	totals  []int
+	undated int
+	counted bool
+}
 
 // total asks AniList for one query's total, read as at most the cap.
 func (s *Source) total(ctx context.Context, query string, vars map[string]any) (int, error) {
@@ -64,34 +70,35 @@ func (s *Source) total(ctx context.Context, query string, vars map[string]any) (
 // instead. The walk then walks the windows counted, so no window is asked
 // about twice. The expectation hears each total (a floor while windows are
 // left) and, once all are in, the full count with more = false.
-func (s *Source) count(ctx context.Context, kind taxonomy.MediaKind, ws []window, undated bool) (*plan, error) {
+func (s *Source) count(ctx context.Context, kind taxonomy.MediaKind, ws []window, undated bool, em *emitter) (*plan, error) {
 	n := len(ws)
 	if undated {
 		n++
 	}
 	s.Client.Log.Info(ctx, "Counting AniList titles: %d windows", n)
-	s.expect.pending = n
+	em.expect.pending = n
+	pl := &plan{counted: true}
 	if undated {
-		s.expect.reached(0)
+		em.expect.reached(0)
 		t, err := s.total(ctx, queryCountNoStartDate, map[string]any{"type": MediaType(kind)})
 		if err != nil {
 			return nil, err
 		}
-		s.expect.counted(t)
+		pl.undated = t
+		em.expect.counted(t)
 	}
-	pl := &plan{}
 	for _, w := range ws {
-		s.expect.reached(0)
-		if err := s.countWindow(ctx, kind, w, pl); err != nil {
+		em.expect.reached(0)
+		if err := s.countWindow(ctx, kind, w, pl, em); err != nil {
 			return nil, err
 		}
 	}
-	total, _ := s.expect.count()
+	total, _ := em.expect.count()
 	s.Client.Log.Info(ctx, "Counted %d AniList %s titles in %d windows", total, kind, len(pl.windows))
 	return pl, nil
 }
 
-func (s *Source) countWindow(ctx context.Context, kind taxonomy.MediaKind, w window, pl *plan) error {
+func (s *Source) countWindow(ctx context.Context, kind taxonomy.MediaKind, w window, pl *plan, em *emitter) error {
 	vars := map[string]any{"type": MediaType(kind)}
 	greater, lesser := w.lo > 0, w.hi < maxFuzzyDate
 	if greater {
@@ -107,40 +114,43 @@ func (s *Source) countWindow(ctx context.Context, kind taxonomy.MediaKind, w win
 	parts := w.split()
 	if t < s.maxResults() || len(parts) == 0 {
 		// A single date past the cap is walked as it is; the walk Warns.
-		s.expect.counted(t)
+		em.expect.counted(t)
 		pl.windows = append(pl.windows, w)
+		pl.totals = append(pl.totals, t)
 		return nil
 	}
 	s.Client.Log.Info(ctx, "AniList's %s titles starting %s reach its %d-result cap: counting them as %d smaller windows",
 		kind, w, s.maxResults(), len(parts))
-	s.expect.splitting(t)
-	defer s.expect.joined()
+	em.expect.splitting(t)
+	defer em.expect.joined()
 	for _, p := range parts {
-		if err := s.countWindow(ctx, kind, p, pl); err != nil {
+		if err := s.countWindow(ctx, kind, p, pl, em); err != nil {
 			return err
 		}
 	}
 	return nil
 }
 
-// counted runs count when the run listens for its expected size, and says
-// whether the walk should follow its plan. A count that fails is logged and
-// the walk counts as it goes instead (a floor until the last window); only
-// the run ending stops it.
-func (s *Source) counted(ctx context.Context, kind taxonomy.MediaKind, ws []window, undated bool) (*plan, error) {
-	if !s.expect.on() {
-		return nil, nil
+// counted is the plan for walking ws: counted up front when the run listens
+// for its expected size and has no small --limit (under the cap the walk
+// would stop long before the count paid for itself), else ws as they are,
+// counted as the walk goes. A count that fails is logged and the walk
+// counts as it goes instead; only the run ending stops it.
+func (s *Source) counted(ctx context.Context, kind taxonomy.MediaKind, ws []window, undated bool, em *emitter) (*plan, error) {
+	walk := &plan{windows: ws}
+	if !em.expect.on() || (em.limit > 0 && em.limit < s.maxResults()) {
+		return walk, nil
 	}
-	pl, err := s.count(ctx, kind, ws, undated)
+	pl, err := s.count(ctx, kind, ws, undated, em)
 	if err != nil {
 		if ctx.Err() != nil {
 			return nil, ctx.Err()
 		}
 		s.Client.Log.Info(ctx, "Could not count AniList's %s titles up front (%s): counting them as the walk goes", kind, err)
-		s.expect.restart()
-		return nil, nil
+		em.expect.restart()
+		return walk, nil
 	}
-	// The count is final: the walk's own totals change nothing.
-	s.expect.fixed = true
+	// The count is final: the walk only corrects it (walkPlan).
+	em.expect.fix()
 	return pl, nil
 }

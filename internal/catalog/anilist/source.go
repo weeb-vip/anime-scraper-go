@@ -36,8 +36,6 @@ type Source struct {
 	Now func() time.Time
 
 	problems Problems
-	// expect is the running discovery's expected-title count.
-	expect *expectation
 }
 
 func NewSource(c *Client) *Source {
@@ -173,8 +171,7 @@ func (s *Source) Discover(ctx context.Context, q catalog.DiscoverQuery) ([]catal
 func (s *Source) DiscoverRecords(ctx context.Context, q catalog.DiscoverQuery, fn func(catalog.Fetched) error) error {
 	vars := map[string]any{"type": MediaType(q.Kind)}
 	s.problems = Problems{}
-	s.expect = &expectation{report: q.Expect}
-	em := &emitter{ctx: ctx, src: s, fn: fn, limit: q.Limit}
+	em := &emitter{ctx: ctx, src: s, fn: fn, limit: q.Limit, expect: &expectation{report: q.Expect}}
 	var err error
 	switch {
 	case q.All:
@@ -195,7 +192,7 @@ func (s *Source) DiscoverRecords(ctx context.Context, q catalog.DiscoverQuery, f
 		var capped bool
 		// One query: past the cap the rest are not synced, so its total
 		// (read as at most the cap) is the whole run.
-		capped, err = s.walk(ctx, querySeason, vars, em.emit, s.expect.counted)
+		capped, err = s.walk(ctx, querySeason, vars, em.emit, em.expect.counted)
 		if capped {
 			s.capped(ctx, fmt.Sprintf("%s titles in %s", q.Kind, q.Season), "")
 		}
