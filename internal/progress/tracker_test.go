@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"sync"
 	"testing"
 	"time"
@@ -63,7 +64,8 @@ func TestTrackerEmitsTheNodeEventShapes(t *testing.T) {
 	require.Len(t, events, 6)
 	assert.Equal(t, "run.started", events[0]["ev"])
 	assert.EqualValues(t, 1, events[0]["v"])
-	assert.EqualValues(t, 1, events[0]["seq"])
+	base := seqBase(fixedClock()())
+	assert.EqualValues(t, base+1, events[0]["seq"], "seq starts from the clock")
 	assert.Equal(t, "scrape-seasonal-x", events[0]["run"])
 
 	queued := events[1]
@@ -92,7 +94,41 @@ func TestTrackerEmitsTheNodeEventShapes(t *testing.T) {
 	assert.EqualValues(t, 2, summary["known"])
 	assert.EqualValues(t, 1, summary["ok"])
 	for i, e := range events {
-		assert.EqualValues(t, i+1, e["seq"])
+		assert.EqualValues(t, base+int64(i)+1, e["seq"])
+	}
+}
+
+// Two processes of one run (the AniList CronJob's anime, then manga pass):
+// the second's seqs carry on above the first's, so neither scraper-api's
+// order nor JetStream's de-duplication on <run>-<seq> mixes them up.
+func TestTrackerSeqKeepsRisingAcrossPasses(t *testing.T) {
+	now := time.Date(2026, 12, 14, 3, 18, 30, 0, time.UTC)
+	clock := func() time.Time { return now }
+	first := &memSink{}
+	tr := NewTracker("r", first, 1, nil, clock)
+	tr.RunStarted("sync anilist --kind anime", 1)
+	for i := 0; i < 1000; i++ {
+		q := tr.Enqueue(context.Background(), Data{"type": "anilist", "id": i, "url": fmt.Sprintf("https://anilist.co/anime/%d", i)})
+		_, scope := tr.Start(context.Background(), q, 1)
+		tr.Finish(q, scope)
+	}
+	tr.RunSummary()
+	// 3002 events, all stamped in the same instant: the next pass, a second
+	// (a million microseconds) later, still starts above them.
+	now = now.Add(time.Second)
+	second := &memSink{}
+	NewTracker("r", second, 1, nil, clock).RunStarted("sync anilist --kind manga", 1)
+
+	a, b := first.json(t), second.json(t)
+	last := int64(a[len(a)-1]["seq"].(float64))
+	next := int64(b[0]["seq"].(float64))
+	assert.Greater(t, next, last)
+	assert.Less(t, float64(next), float64(1<<53), "a seq stays exact as a JSON number")
+	prev := int64(0)
+	for _, e := range a {
+		seq := int64(e["seq"].(float64))
+		assert.Greater(t, seq, prev, "strictly increasing")
+		prev = seq
 	}
 }
 

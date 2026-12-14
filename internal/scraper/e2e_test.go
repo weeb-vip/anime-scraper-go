@@ -191,8 +191,11 @@ func checkEvents(t *testing.T, events []map[string]any) {
 	assert.Equal(t, "run.summary", events[len(events)-1]["ev"])
 	queued := map[string]bool{}
 	closed := map[string]bool{}
-	for i, e := range events {
-		assert.EqualValues(t, i+1, e["seq"], "seq is strictly increasing")
+	prev := int64(0)
+	for _, e := range events {
+		seq := int64(e["seq"].(float64))
+		assert.Greater(t, seq, prev, "seq is strictly increasing")
+		prev = seq
 		assert.Equal(t, "e2e", e["run"])
 		id, _ := e["id"].(string)
 		switch e["ev"] {

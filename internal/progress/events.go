@@ -56,7 +56,9 @@ type Base struct {
 	V   int    `json:"v"`
 	Ev  string `json:"ev"`
 	Run string `json:"run"`
-	// Seq is per run and strictly increasing: the order events were emitted.
+	// Seq is per run and strictly increasing: the order events were emitted,
+	// across every process of the run (it starts from the clock in
+	// microseconds; see seqBase), not from 1.
 	Seq int64 `json:"seq"`
 	// Ts is milliseconds since the epoch.
 	Ts int64 `json:"ts"`
