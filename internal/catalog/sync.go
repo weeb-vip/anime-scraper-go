@@ -419,23 +419,20 @@ func (s *Syncer) fetch(ctx context.Context, ref Ref) (Fetched, error) {
 // per title, and a title that fails leaves nothing behind. Its counts reach
 // sum, and its log lines the log, only once it committed (see inTitleTx).
 func (s *Syncer) syncOne(ctx context.Context, f Fetched, dryRun bool, sum *Summary, begin func() context.Context) error {
-	// The precedence lists before the transaction (see Merger.pinned).
-	merger, err := s.Merger.pinned(ctx)
-	if err != nil {
-		return err
-	}
-	if merger != s.Merger {
-		c := *s
-		c.Merger = merger
-		s = &c
-	}
 	if dryRun {
-		return s.syncTitle(ctx, f, true, sum, begin)
+		return s.Merger.withPrecedence(ctx, false, func(m *Merger) error {
+			return s.withMerger(m).syncTitle(ctx, f, true, sum, begin)
+		})
 	}
 	var title Summary
-	err = inTitleTx(ctx, s.Tx, s.repos(), s.Log, refString(f.Record.Ref), begin, func(r Repos, buf *txLog) error {
-		title = Summary{}
-		return s.on(r, buf).syncTitle(ctx, f, false, &title, begin)
+	// The precedence lists only once the title reaches a merge, never read
+	// inside its transaction (see Merger.withPrecedence).
+	err := s.Merger.withPrecedence(ctx, s.Tx != nil, func(m *Merger) error {
+		ws := s.withMerger(m)
+		return inTitleTx(ctx, ws.Tx, ws.repos(), ws.Log, refString(f.Record.Ref), begin, func(r Repos, buf *txLog) error {
+			title = Summary{}
+			return ws.on(r, buf).syncTitle(ctx, f, false, &title, begin)
+		})
 	})
 	if err != nil {
 		return err
@@ -452,6 +449,16 @@ func (s *Summary) add(o Summary) {
 	s.Changed += o.Changed
 	s.Failed += o.Failed
 	s.Unmatched += o.Unmatched
+}
+
+// withMerger is s merging through m.
+func (s *Syncer) withMerger(m *Merger) *Syncer {
+	if m == s.Merger {
+		return s
+	}
+	c := *s
+	c.Merger = m
+	return &c
 }
 
 // repos are the Syncer's own (outside a transaction).

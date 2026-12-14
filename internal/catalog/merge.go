@@ -3,6 +3,7 @@ package catalog
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"sort"
 	"time"
@@ -61,24 +62,79 @@ func (m *Merger) precedences(ctx context.Context) (Precedences, error) {
 	return m.Precedence.Get(ctx)
 }
 
-// pinned is m merging by the lists as they are now. Callers take it before
-// a title's transaction opens: reading field_precedence needs a pool
-// connection of its own, and one taken inside the transaction can wait
-// forever on a pool every title's transaction holds.
-func (m *Merger) pinned(ctx context.Context) (*Merger, error) {
-	if m.Precedence == nil {
-		return m, nil
+// CachedPrecedence is a PrecedenceSource that can hand over the lists it
+// holds without reading (PrecedenceCache).
+type CachedPrecedence interface {
+	PrecedenceSource
+	// Cached is the lists held (nil before the first read) and whether a
+	// read is due.
+	Cached() (p Precedences, due bool)
+}
+
+// errNeedPrecedence ends a title's transaction that reached a merge with no
+// lists held: they are read outside it and the title runs again.
+var errNeedPrecedence = errors.New("field precedence not read yet")
+
+// titlePrecedence is one title's lists inside its transaction: whatever the
+// cache held when it began, never a read (that would need a second pool
+// connection while the title holds one, and can wait forever on a pool every
+// title's transaction holds).
+type titlePrecedence struct {
+	lists Precedences
+	used  bool
+}
+
+func (t *titlePrecedence) Get(context.Context) (Precedences, error) {
+	t.used = true
+	if t.lists == nil {
+		return nil, errNeedPrecedence
 	}
-	if _, fixed := m.Precedence.(Precedences); fixed {
-		return m, nil
+	return t.lists, nil
+}
+
+// withPrecedence runs title (one title's transaction) with m merging by the
+// lists, which are read only if the title reaches a merge, and never inside
+// title: a record that turns out not to be ours never reads them, and a
+// failure to read them never fails it.
+//
+// With a CachedPrecedence and a transaction, title runs on the lists held;
+// if it reaches a merge with none held it is rolled back, the lists are read
+// and it runs once more; if it used lists that are due a refresh, they are
+// refreshed after it (a failed refresh keeps them). Otherwise (no
+// transaction to roll back, or a plain source) the lists are read first.
+func (m *Merger) withPrecedence(ctx context.Context, hasTx bool, title func(m *Merger) error) error {
+	src, cached := m.Precedence.(CachedPrecedence)
+	if m.Precedence == nil || !cached || !hasTx {
+		if m.Precedence != nil {
+			if _, fixed := m.Precedence.(Precedences); !fixed {
+				p, err := m.Precedence.Get(ctx)
+				if err != nil {
+					return err
+				}
+				c := *m
+				c.Precedence = p
+				return title(&c)
+			}
+		}
+		return title(m)
 	}
-	p, err := m.Precedence.Get(ctx)
-	if err != nil {
-		return nil, err
+	for retried := false; ; retried = true {
+		lists, due := src.Cached()
+		tp := &titlePrecedence{lists: lists}
+		c := *m
+		c.Precedence = tp
+		err := title(&c)
+		if errors.Is(err, errNeedPrecedence) && !retried {
+			if _, err := src.Get(ctx); err != nil {
+				return err
+			}
+			continue
+		}
+		if err == nil && tp.used && due && lists != nil {
+			_, _ = src.Get(ctx) // refresh; a failure keeps the lists, and is warned once
+		}
+		return err
 	}
-	c := *m
-	c.Precedence = p
-	return &c, nil
 }
 
 func (m *Merger) now() time.Time {

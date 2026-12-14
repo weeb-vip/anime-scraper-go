@@ -126,18 +126,20 @@ const (
 
 // PrecedenceCache is the PrecedenceSource over field_precedence.
 //
-// The lists are read on first use and again once TTL has passed. Callers
-// take them before a title's transaction opens (Merger.pinned), so a read
-// never needs a second pool connection while the title holds one. A
-// refresh does not hold the cache while it reads: one caller reads (with
-// its own timeout, not the caller's cancellation) and everyone else keeps
-// the lists they had. A failed refresh keeps those lists and is retried
-// after PrecedenceRetryBackoff.
+// The lists are read on first use and again once TTL has passed, only by a
+// title that reaches a merge and never inside its transaction (a read there
+// needs a second pool connection while the title holds one): inside it the
+// merger takes what Cached holds (Merger.withPrecedence). A refresh does not
+// hold the cache while it reads: one caller reads (with its own timeout,
+// not the caller's cancellation) and everyone else keeps the lists they
+// had. A failed refresh keeps those lists and is retried after
+// PrecedenceRetryBackoff.
 //
 // Until a read has succeeded there are no lists: Get retries once after the
 // backoff and then fails, and the title fails with it, rather than merging
-// by the compiled defaults and overwriting what an admin set. The next
-// title tries again.
+// by the compiled defaults and overwriting what an admin set. Titles until
+// the backoff has passed fail at once; the next one after it reads again.
+// Failed reads are warned about once per outage (until a read succeeds).
 //
 // It logs with no item in the context: a bad row is the admin's to fix, not
 // a reason to mark whichever title happened to trigger the read partial.
@@ -158,6 +160,8 @@ type PrecedenceCache struct {
 	loaded     time.Time // the last successful read
 	retryAt    time.Time // no refresh before this, after a failed one
 	refreshing bool
+	lastErr    error // the last failed read's
+	down       bool  // reads failing since the last success (warned once)
 	warned     map[string]bool
 	first      singleflight.Group
 }
@@ -197,9 +201,9 @@ func (c *PrecedenceCache) sleep(ctx context.Context, d time.Duration) error {
 
 func (c *PrecedenceCache) Get(ctx context.Context) (Precedences, error) {
 	c.mu.Lock()
+	now := c.now()
 	if c.cur != nil {
 		cur := c.cur
-		now := c.now()
 		if now.Sub(c.loaded) < c.ttl() || c.refreshing || now.Before(c.retryAt) {
 			c.mu.Unlock()
 			return cur, nil
@@ -207,37 +211,75 @@ func (c *PrecedenceCache) Get(ctx context.Context) (Precedences, error) {
 		c.refreshing = true
 		c.mu.Unlock()
 		// This caller refreshes; the others keep cur meanwhile.
-		p, err := c.read(ctx)
+		_, err := c.read(ctx)
 		c.mu.Lock()
 		defer c.mu.Unlock()
 		c.refreshing = false
 		if err != nil {
-			c.retryAt = c.now().Add(PrecedenceRetryBackoff)
-			c.warnLocked(fmt.Sprintf("field_precedence unreadable, merging by the lists read before: %s", err))
-			return c.cur, nil
+			c.failedLocked(err, "field_precedence unreadable, merging by the lists read before: %s")
 		}
-		return p, nil
+		return c.cur, nil
+	}
+	if now.Before(c.retryAt) {
+		// The last first read failed: fail fast until the backoff passes.
+		err := c.lastErr
+		c.mu.Unlock()
+		return nil, neverRead(err)
 	}
 	c.mu.Unlock()
 
-	// Never read: one read at a time, shared by everyone waiting.
+	// Never read: one read at a time, shared by everyone waiting. The
+	// wait between tries is the shared read's own, not the caller's that
+	// happened to start it.
 	v, err, _ := c.first.Do("first", func() (any, error) {
 		p, err := c.read(ctx)
 		if err == nil {
 			return p, nil
 		}
-		if serr := c.sleep(ctx, PrecedenceRetryBackoff); serr != nil {
+		wctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*PrecedenceRetryBackoff)
+		defer cancel()
+		if serr := c.sleep(wctx, PrecedenceRetryBackoff); serr != nil {
 			return nil, err
 		}
 		return c.read(ctx)
 	})
 	if err != nil {
 		c.mu.Lock()
-		c.warnLocked(fmt.Sprintf("field_precedence unreadable and never read: not merging: %s", err))
+		if c.cur == nil {
+			c.failedLocked(err, "field_precedence unreadable and never read: not merging: %s")
+		}
 		c.mu.Unlock()
-		return nil, fmt.Errorf("field precedence unreadable (never read, so not merging by the compiled defaults): %w", err)
+		return nil, neverRead(err)
 	}
 	return v.(Precedences), nil
+}
+
+func neverRead(err error) error {
+	return fmt.Errorf("field precedence unreadable (never read, so not merging by the compiled defaults): %w", err)
+}
+
+// failedLocked records a failed read: no read again before the backoff, and
+// one Warn per outage (until a read succeeds). c.mu is held.
+func (c *PrecedenceCache) failedLocked(err error, format string) {
+	c.retryAt = c.now().Add(PrecedenceRetryBackoff)
+	c.lastErr = err
+	if !c.down {
+		c.down = true
+		c.logWarn(fmt.Sprintf(format, err))
+	}
+}
+
+// Cached is the lists as they are, without reading: nil before the first
+// read. due says a read is wanted (never read, or the TTL has passed and no
+// failed read is backing off).
+func (c *PrecedenceCache) Cached() (p Precedences, due bool) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	now := c.now()
+	if now.Before(c.retryAt) {
+		return c.cur, c.cur == nil
+	}
+	return c.cur, c.cur == nil || now.Sub(c.loaded) >= c.ttl()
 }
 
 // read reads and resolves the rows, and on success stores them. It runs
@@ -253,7 +295,7 @@ func (c *PrecedenceCache) read(ctx context.Context) (Precedences, error) {
 	p, problems := ResolvePrecedences(rows)
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	c.cur, c.loaded, c.retryAt = p, c.now(), time.Time{}
+	c.cur, c.loaded, c.retryAt, c.lastErr, c.down = p, c.now(), time.Time{}, nil, false
 	// Warned is the problems of this read: one still there is not repeated,
 	// one gone is forgotten (and warned again if it comes back).
 	still := map[string]bool{}
@@ -266,9 +308,6 @@ func (c *PrecedenceCache) read(ctx context.Context) (Precedences, error) {
 	c.warned = still
 	return p, nil
 }
-
-// warnLocked logs msg (a read failure); c.mu is held.
-func (c *PrecedenceCache) warnLocked(msg string) { c.logWarn(msg) }
 
 func (c *PrecedenceCache) logWarn(msg string) {
 	if c.Log != nil {

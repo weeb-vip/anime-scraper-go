@@ -68,9 +68,11 @@ anime-scraper taxonomy retag                             # re-derive media_tag f
   `field_precedence` table, edited in the admin panel through scraper-api,
   over the compiled defaults in `precedence.go`; read through
   `PrecedenceCache`, refreshed every `PrecedenceTTL` by one caller while
-  the rest keep the old lists; taken BEFORE a title's transaction opens
-  (`Merger.pinned`), never inside it, or a full pool deadlocks; never read
-  yet = the title fails, never the compiled defaults; bad rows/sources are
+  the rest keep the old lists; read only once a title reaches a merge and
+  never inside its transaction (`Merger.withPrecedence`: the tx uses what
+  the cache holds, or rolls back, reads, reruns), or a full pool deadlocks;
+  a not-ours record never reads them; never read yet = the title fails
+  (fast until the backoff passes), never the compiled defaults; bad rows/sources are
   Warned without an item and ignored), `Syncer`.
   `anilist/` is the AniList GraphQL client (rate limited, see client.go) and
   mapping, with recorded responses in `testdata/`. AniList answers no query

@@ -173,6 +173,8 @@ func TestPrecedenceNeverReadFailsTheTitle(t *testing.T) {
 	store := &fakePrecedenceStore{err: errors.New("relation \"field_precedence\" does not exist")}
 	var logs bytes.Buffer
 	c := NewPrecedenceCache(store, logger.New(logger.LevelDebug, &logs))
+	clock := now
+	c.Now = func() time.Time { return clock }
 	var slept []time.Duration
 	c.Sleep = func(ctx context.Context, d time.Duration) error { slept = append(slept, d); return nil }
 
@@ -188,6 +190,7 @@ func TestPrecedenceNeverReadFailsTheTitle(t *testing.T) {
 	assert.Equal(t, 2, store.reads, "one retry")
 	assert.Equal(t, []time.Duration{PrecedenceRetryBackoff}, slept)
 
+	clock = clock.Add(PrecedenceRetryBackoff) // a later title, after the backoff
 	store.err = nil
 	store.rows = []field_precedence.FieldPrecedence{row("anime", "synopsis", "anilist")}
 	_, err = sm.SetField(context.Background(), taxonomy.MediaAnime, "a1", taxonomy.SourceAniList, FieldSynopsis, "AniList synopsis")
