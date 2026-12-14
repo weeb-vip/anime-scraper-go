@@ -94,6 +94,8 @@ type emitter struct {
 	// done, when set, skips titles already handed over: the full walk's
 	// windows can overlap when one is walked again in parts.
 	done map[int]bool
+	// expect is this discovery's expected-title count.
+	expect *expectation
 }
 
 // emit hands over one Media; at is where it was ("page 3, title 7").
@@ -151,11 +153,12 @@ func (s *Source) now() time.Time {
 }
 
 // walk pages through query from page 1, handing each Media to emit, until
-// AniList says there is no next page. It never asks past the result cap:
+// AniList says there is no next page. total, when set, hears the query's
+// pageInfo.total from its first page (at most the result cap). It never asks past the result cap:
 // capped reports that it stopped there with more titles to come (a next
 // page, or a full last page, whatever hasNextPage says), which is never the
 // end of the query. A page that fails is a *pageError.
-func (s *Source) walk(ctx context.Context, query string, vars map[string]any, emit func(raw json.RawMessage, at string) error) (capped bool, err error) {
+func (s *Source) walk(ctx context.Context, query string, vars map[string]any, emit func(raw json.RawMessage, at string) error, total func(n int)) (capped bool, err error) {
 	per := s.perPage()
 	lastPage := max(s.maxResults()/per, 1)
 	for pageNo := 1; ; pageNo++ {
@@ -168,6 +171,9 @@ func (s *Source) walk(ctx context.Context, query string, vars map[string]any, em
 		var p page
 		if err := json.Unmarshal(data, &p); err != nil {
 			return false, &pageError{page: pageNo, err: fmt.Errorf("anilist: decoding page: %w", err)}
+		}
+		if pageNo == 1 && total != nil && p.Page.PageInfo.Total != nil {
+			total(min(*p.Page.PageInfo.Total, s.maxResults()))
 		}
 		for i, raw := range p.Page.Media {
 			if err := emit(raw, fmt.Sprintf("page %d, title %d", pageNo, i+1)); err != nil {
@@ -191,11 +197,29 @@ func (s *Source) walk(ctx context.Context, query string, vars map[string]any, em
 // a month as its days); only a single date past the cap is left short, with
 // a Warn. Titles already handed over are skipped, so a split window's first
 // 5,000 are not synced twice. A failed page skips the rest of its window
-// (see Problems), not the walk.
+// (see Problems), not the walk. When the run listens for its expected size
+// (DiscoverQuery.Expect), the windows are counted and split first
+// (count.go) and the walk takes the counted windows instead.
 func (s *Source) walkAll(ctx context.Context, kind taxonomy.MediaKind, em *emitter) error {
 	em.done = map[int]bool{}
 	before := len(s.problems.Skipped) + len(s.problems.Capped)
-	capped, err := s.walk(ctx, queryNoStartDate, map[string]any{"type": MediaType(kind)}, em.emit)
+	pl, err := s.counted(ctx, kind, startWindows(s.now().Year()), true, em)
+	if err != nil {
+		return err
+	}
+	// Uncounted, every window's total is a floor until the last one has
+	// given its own.
+	em.expect.pending = 1 + len(pl.windows)
+	em.expect.reached(0)
+	var total *int
+	from := em.seen
+	capped, err := s.walk(ctx, queryNoStartDate, map[string]any{"type": MediaType(kind)}, em.emit, func(n int) { total = &n })
+	got := em.seen - from
+	if err == nil && total != nil {
+		got = *total
+	}
+	em.expect.counted(got)
+	em.expect.adjust(got - pl.undated)
 	if err != nil {
 		// A failed page here skips only these titles, not the dated windows.
 		if err := s.skipped(ctx, fmt.Sprintf("%s titles with no start date", kind), err); err != nil {
@@ -205,16 +229,32 @@ func (s *Source) walkAll(ctx context.Context, kind taxonomy.MediaKind, em *emitt
 	if capped {
 		s.capped(ctx, fmt.Sprintf("%s titles with no start date", kind), "")
 	}
-	for _, w := range startWindows(s.now().Year()) {
-		if err := s.walkWindow(ctx, kind, w, em); err != nil {
-			return err
-		}
+	if err := s.walkPlan(ctx, kind, pl, em); err != nil {
+		return err
 	}
 	if left := len(s.problems.Skipped) + len(s.problems.Capped) - before; left > 0 {
 		s.Client.Log.Info(ctx, "Walked AniList's %s: %d titles, with %d windows skipped or cut short (listed at the end)", kind, len(em.done), left)
 	} else {
 		s.Client.Log.Info(ctx, "Walked every AniList %s: %d titles", kind, len(em.done))
 	}
+	return nil
+}
+
+// walkPlan walks the plan's windows, correcting a counted plan's count by
+// what each window turned out to hold, and closes the count once all are
+// walked.
+func (s *Source) walkPlan(ctx context.Context, kind taxonomy.MediaKind, pl *plan, em *emitter) error {
+	for i, w := range pl.windows {
+		em.expect.reached(0)
+		got, err := s.walkWindow(ctx, kind, w, em)
+		if err != nil {
+			return err
+		}
+		if pl.counted {
+			em.expect.adjust(got - pl.totals[i])
+		}
+	}
+	em.expect.close()
 	return nil
 }
 
@@ -225,7 +265,11 @@ func (s *Source) walkYear(ctx context.Context, kind taxonomy.MediaKind, year int
 	em.done = map[int]bool{}
 	before := len(s.problems.Skipped) + len(s.problems.Capped)
 	w := window{year * 10000, (year + 1) * 10000}
-	if err := s.walkWindow(ctx, kind, w, em); err != nil {
+	pl, err := s.counted(ctx, kind, []window{w}, false, em)
+	if err != nil {
+		return err
+	}
+	if err := s.walkPlan(ctx, kind, pl, em); err != nil {
 		return err
 	}
 	if left := len(s.problems.Skipped) + len(s.problems.Capped) - before; left > 0 {
@@ -236,7 +280,11 @@ func (s *Source) walkYear(ctx context.Context, kind taxonomy.MediaKind, year int
 	return nil
 }
 
-func (s *Source) walkWindow(ctx context.Context, kind taxonomy.MediaKind, w window, em *emitter) error {
+// walkWindow walks one start-date window, splitting it at the cap. got is
+// how many titles it comes to: its total, or for a split window its parts'
+// (at least its capped total), or, when a page failed part way, the titles
+// it handed over.
+func (s *Source) walkWindow(ctx context.Context, kind taxonomy.MediaKind, w window, em *emitter) (got int, err error) {
 	vars := map[string]any{"type": MediaType(kind)}
 	greater, lesser := w.lo > 0, w.hi < maxFuzzyDate
 	if greater {
@@ -245,26 +293,42 @@ func (s *Source) walkWindow(ctx context.Context, kind taxonomy.MediaKind, w wind
 	if lesser {
 		vars["lesser"] = w.hi
 	}
-	capped, err := s.walk(ctx, queryStartDates(greater, lesser), vars, em.emit)
+	var total *int
+	from := em.seen
+	capped, err := s.walk(ctx, queryStartDates(greater, lesser), vars, em.emit, func(n int) { total = &n })
+	handed := em.seen - from
+	parts := w.split()
 	if err != nil {
-		return s.skipped(ctx, fmt.Sprintf("%s titles starting %s", kind, w), err)
+		// Only what was handed over counts: the rest is skipped.
+		em.expect.counted(handed)
+		return handed, s.skipped(ctx, fmt.Sprintf("%s titles starting %s", kind, w), err)
+	}
+	got = handed
+	if total != nil {
+		got = max(*total, handed)
 	}
 	if !capped {
-		return nil
+		em.expect.counted(got)
+		return got, nil
 	}
-	parts := w.split()
 	if len(parts) == 0 {
+		em.expect.counted(got)
 		s.capped(ctx, fmt.Sprintf("%s titles starting %s", kind, w), " (a single date: it cannot be split further)")
-		return nil
+		return got, nil
 	}
 	s.Client.Log.Info(ctx, "AniList's %s titles starting %s reach its %d-result cap: walking them as %d smaller windows",
 		kind, w, s.maxResults(), len(parts))
+	em.expect.splitting(got)
+	defer em.expect.joined()
+	sum := 0
 	for _, p := range parts {
-		if err := s.walkWindow(ctx, kind, p, em); err != nil {
-			return err
+		n, err := s.walkWindow(ctx, kind, p, em)
+		if err != nil {
+			return max(sum, got), err
 		}
+		sum += n
 	}
-	return nil
+	return max(sum, got), nil
 }
 
 // walkMalIDs fetches the titles AniList cross-references to malIDs, PerPage
@@ -281,10 +345,22 @@ func (s *Source) walkMalIDs(ctx context.Context, kind taxonomy.MediaKind, malIDs
 		}
 		return em.emit(raw, at)
 	}
+	// Each id is expected to be one title until its batch gives its total.
+	em.expect.pending = (len(malIDs) + PerPage - 1) / PerPage
+	em.expect.guess = len(malIDs)
+	if em.expect.on() {
+		em.expect.send()
+	}
 	for start := 0; start < len(malIDs); start += PerPage {
 		batch := malIDs[start:min(start+PerPage, len(malIDs))]
-		capped, err := s.walk(ctx, queryByMalIDs, map[string]any{"type": MediaType(kind), "malIDs": batch}, note)
+		em.expect.reached(len(batch))
+		var total *int
+		from := em.seen
+		capped, err := s.walk(ctx, queryByMalIDs, map[string]any{"type": MediaType(kind), "malIDs": batch}, note, func(n int) { total = &n })
 		if err != nil {
+			// The batch's ids are no longer expected: only what it handed
+			// over counts.
+			em.expect.counted(em.seen - from)
 			if err := s.skipped(ctx, fmt.Sprintf("%s for MAL ids %d-%d", kind, batch[0], batch[len(batch)-1]), err); err != nil {
 				return err
 			}
@@ -294,10 +370,16 @@ func (s *Source) walkMalIDs(ctx context.Context, kind taxonomy.MediaKind, malIDs
 			}
 			continue
 		}
+		got := em.seen - from
+		if total != nil {
+			got = max(*total, got)
+		}
+		em.expect.counted(got)
 		if capped {
 			s.capped(ctx, fmt.Sprintf("%s titles for MAL ids %d-%d", kind, batch[0], batch[len(batch)-1]), "")
 		}
 	}
+	em.expect.close()
 	var missing []int
 	for _, id := range malIDs {
 		if !found[id] {

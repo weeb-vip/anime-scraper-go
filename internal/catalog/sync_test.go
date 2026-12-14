@@ -211,3 +211,94 @@ func TestRecordTitle(t *testing.T) {
 	assert.Equal(t, "English 1", animeRecord("1", "").Title())
 	assert.Equal(t, "", (&Record{}).Title())
 }
+
+// expectingProgress is a recordingProgress that also hears the expected
+// title count.
+type expectingProgress struct {
+	recordingProgress
+	expects [][2]any
+}
+
+func (p *expectingProgress) Expect(n int, more bool) { p.expects = append(p.expects, [2]any{n, more}) }
+
+// batchSource is a fakeSource that fetches ids in batches, as AniList does;
+// unmappable ids come back with Err set.
+type batchSource struct {
+	fakeSource
+	unmappable map[string]bool
+}
+
+func (s *batchSource) FetchBatch(_ context.Context, _ taxonomy.MediaKind, ids []string) ([]Fetched, error) {
+	var out []Fetched
+	for _, id := range ids {
+		if r, ok := s.records[id]; ok {
+			f := Fetched{Record: r}
+			if s.unmappable[id] {
+				f.Err = errors.New("unmappable")
+			}
+			out = append(out, f)
+		}
+	}
+	return out, nil
+}
+
+// Only counts that are counts of items are sent: the titles a batch fetch
+// returned and could map (ids the source has no title for are none), never
+// a generic list of refs or ids (a fetch that fails is no item), and never
+// anything from a match-only source (it skips what is not ours).
+func TestSyncReportsExpectedTitles(t *testing.T) {
+	recs := map[string]*Record{"1": animeRecord("1", ""), "2": animeRecord("2", ""), "3": animeRecord("3", "")}
+	run := func(src Source, opts SyncOptions) [][2]any {
+		s, _, _ := newSyncer(src, quietLog())
+		p := &expectingProgress{}
+		s.Progress = p
+		_, err := s.Run(context.Background(), opts)
+		require.NoError(t, err)
+		return p.expects
+	}
+	batch := &batchSource{fakeSource: fakeSource{records: recs}, unmappable: map[string]bool{"3": true}}
+	assert.Equal(t, [][2]any{{2, false}}, run(batch, SyncOptions{Query: DiscoverQuery{Kind: taxonomy.MediaAnime}, IDs: []string{"1", "2", "3", "404"}}),
+		"fetched and mappable: not the id it has no title for, nor the unmappable one")
+	assert.Equal(t, [][2]any{{1, false}}, run(batch, SyncOptions{Query: DiscoverQuery{Kind: taxonomy.MediaAnime, Limit: 1}, IDs: []string{"1", "2"}}), "capped at the limit")
+
+	assert.Empty(t, run(&fakeSource{records: recs}, SyncOptions{Query: DiscoverQuery{Kind: taxonomy.MediaAnime}}), "listed refs: a failed fetch is no item")
+	assert.Empty(t, run(&fakeSource{records: recs}, SyncOptions{Query: DiscoverQuery{Kind: taxonomy.MediaAnime}, IDs: []string{"1", "3"}}), "ids one at a time")
+	assert.Empty(t, run(&matchOnlySource{fakeSource{records: recs}}, SyncOptions{Query: DiscoverQuery{Kind: taxonomy.MediaWork}, IDs: []string{"1", "3"}}), "match-only --ids")
+
+	// A progress that does not take counts is not asked.
+	s, _, _ := newSyncer(batch, quietLog())
+	s.Progress = &recordingProgress{}
+	_, err := s.Run(context.Background(), SyncOptions{Query: DiscoverQuery{Kind: taxonomy.MediaAnime}, IDs: []string{"1"}})
+	require.NoError(t, err)
+}
+
+// expectSpy is a match-only record discoverer that notes whether the
+// Syncer handed it an Expect.
+type expectSpy struct {
+	matchOnlySource
+	gotExpect bool
+}
+
+func (s *expectSpy) DiscoverRecords(_ context.Context, q DiscoverQuery, _ func(Fetched) error) error {
+	s.gotExpect = q.Expect != nil
+	return nil
+}
+
+func TestSyncGivesMatchOnlyDiscoveryNoExpect(t *testing.T) {
+	spy := &expectSpy{}
+	s, _, _ := newSyncer(spy, quietLog())
+	s.Progress = &expectingProgress{}
+	_, err := s.Run(context.Background(), SyncOptions{Query: DiscoverQuery{Kind: taxonomy.MediaWork}})
+	require.NoError(t, err)
+	assert.False(t, spy.gotExpect, "MangaDex's totals count records that are not ours")
+}
+
+func TestExpecterCapsAFloorAtTheLimit(t *testing.T) {
+	p := &expectingProgress{}
+	e := expecter(p, 100)
+	e(40, true)
+	e(150, true)
+	assert.Equal(t, [][2]any{{40, true}, {100, false}}, p.expects, "a floor past the limit is the limit, settled")
+	assert.Nil(t, expecter(&recordingProgress{}, 0))
+	assert.Nil(t, expecter(nil, 0))
+}

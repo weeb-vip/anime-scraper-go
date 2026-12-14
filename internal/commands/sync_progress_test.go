@@ -136,3 +136,19 @@ func TestSyncProgressMangaSources(t *testing.T) {
 		assert.Contains(t, logs.String(), "[item:"+c.id+"] Synced it")
 	}
 }
+
+// The Syncer's expected count reaches the run as run.expected.
+func TestSyncProgressSendsExpected(t *testing.T) {
+	sink := &eventSink{}
+	tracker := newSyncTracker("scrape-anilist-2", sink, logger.New(logger.LevelInfo, &bytes.Buffer{}))
+	var p catalog.TitleProgress = syncProgress{tracker: tracker, kind: progress.KindAniList}
+	e, ok := p.(catalog.ExpectProgress)
+	require.True(t, ok)
+	e.Expect(4870, true)
+
+	ev := sink.decoded(t)
+	require.Len(t, ev, 1)
+	assert.Equal(t, "run.expected", ev[0]["ev"])
+	assert.EqualValues(t, 4870, ev[0]["expected"])
+	assert.Equal(t, true, ev[0]["more"])
+}

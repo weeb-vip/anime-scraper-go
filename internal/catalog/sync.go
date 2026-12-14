@@ -81,6 +81,27 @@ type TitleProgress interface {
 	Begin(ctx context.Context, rec *Record) (context.Context, func(error))
 }
 
+// ExpectProgress is a TitleProgress that also hears how many titles the
+// run expects in all (the run.expected progress event).
+type ExpectProgress interface {
+	Expect(n int, more bool)
+}
+
+// expecter is what the walk reports expected titles to: p's Expect, capped
+// at limit, or nil when p does not take them.
+func expecter(p TitleProgress, limit int) func(n int, more bool) {
+	e, ok := p.(ExpectProgress)
+	if !ok {
+		return nil
+	}
+	return func(n int, more bool) {
+		if limit > 0 && n >= limit {
+			n, more = limit, false
+		}
+		e.Expect(n, more)
+	}
+}
+
 // Run syncs the titles opts selects. It stops early only when the source
 // says to (ErrStopRun) or ctx ends; a title that fails is logged and counted.
 func (s *Syncer) Run(ctx context.Context, opts SyncOptions) (Summary, error) {
@@ -154,6 +175,12 @@ func (s *Syncer) Run(ctx context.Context, opts SyncOptions) (Summary, error) {
 	}
 
 	walkOpts := opts
+	if !matchOnly {
+		// A match-only source skips the records that are not ours, and a
+		// fetch that fails or answers "gone" is no item either: no count of
+		// what it reads is a count of its items.
+		walkOpts.Query.Expect = expecter(s.Progress, opts.Query.Limit)
+	}
 	if matchOnly && s.recordDiscoverer() {
 		// The walk reads until full() says enough titles were ours; the
 		// source's own cap would count records read instead.
@@ -182,6 +209,17 @@ func (s *Syncer) walk(ctx context.Context, opts SyncOptions, handle func(Fetched
 			fetched, err := b.FetchBatch(ctx, kind, ids)
 			if err != nil {
 				return err
+			}
+			if opts.Query.Expect != nil {
+				// Every title fetched is an item; an id the source has no
+				// title for, or one it could not map, is not.
+				n := 0
+				for _, f := range fetched {
+					if f.Err == nil {
+						n++
+					}
+				}
+				opts.Query.Expect(n, false)
 			}
 			got := map[string]bool{}
 			for _, f := range fetched {

@@ -142,7 +142,9 @@ func (f *fakeAniList) serve() *httptest.Server {
 		if f.quietCap && pageNo*per >= f.maxResults {
 			next = false
 		}
-		_, _ = fmt.Fprintf(w, `{"data":{"Page":{"pageInfo":{"hasNextPage":%t},"media":[%s]}}}`, next, strings.Join(parts, ","))
+		// AniList's total reads at most its cap (5000) for a bigger set.
+		total := min(len(match), f.maxResults)
+		_, _ = fmt.Fprintf(w, `{"data":{"Page":{"pageInfo":{"hasNextPage":%t,"total":%d},"media":[%s]}}}`, next, total, strings.Join(parts, ","))
 	}))
 	f.t.Cleanup(srv.Close)
 	return srv
@@ -631,4 +633,70 @@ func TestUnreadableMediaIsWarnedAndSkipped(t *testing.T) {
 	assert.Contains(t, p.Skipped[0], "an unreadable AniList title at page 1, title 1")
 	assert.Contains(t, p.Skipped[1], "an unreadable AniList title at page 2, title 1")
 	assert.Contains(t, logs.String(), "Skipped an unreadable AniList title at page 1, title 1")
+}
+
+type expected struct {
+	n    int
+	more bool
+}
+
+// collectExpecting is collect, also keeping what the walk reported through
+// DiscoverQuery.Expect.
+func collectExpecting(t *testing.T, src *Source, q catalog.DiscoverQuery) ([]string, []expected) {
+	t.Helper()
+	var reports []expected
+	q.Expect = func(n int, more bool) { reports = append(reports, expected{n, more}) }
+	got, err := collect(t, src, q)
+	require.NoError(t, err)
+	return got, reports
+}
+
+// The full walk's expected count is the windows' totals so far, a floor
+// (more) until the last window has given its own; a capped window stands for
+// at least its capped total until its parts are all walked. It never goes
+// down, and it ends at what was synced.
+func TestWalkAllReportsExpectedTitles(t *testing.T) {
+	_, src, _ := fullWalkFake(t)
+	got, reports := collectExpecting(t, src, catalog.DiscoverQuery{Kind: taxonomy.MediaAnime, All: true})
+	require.NotEmpty(t, reports)
+	assert.Equal(t, expected{len(got), false}, reports[len(reports)-1], "ends at the titles synced, no more to come")
+	assert.Equal(t, expected{2, true}, reports[0], "the undated titles, with every window still to come")
+	for i, r := range reports[:len(reports)-1] {
+		assert.True(t, r.more, "report %d is a floor", i)
+	}
+	for i := 1; i < len(reports); i++ {
+		assert.GreaterOrEqual(t, reports[i].n, reports[i-1].n, "never goes down (report %d)", i)
+	}
+	assert.Contains(t, reports, expected{2 + 1 + 3 + 4, true}, "2020 past the cap stands for at least 4")
+}
+
+func TestYearReportsExpectedTitles(t *testing.T) {
+	_, src, _ := fullWalkFake(t)
+	got, reports := collectExpecting(t, src, catalog.DiscoverQuery{Kind: taxonomy.MediaAnime, Year: 2020})
+	assert.Equal(t, expected{4, true}, reports[0], "the year reached the cap: at least 4")
+	assert.Equal(t, expected{len(got), false}, reports[len(reports)-1])
+}
+
+// From the catalogue, each MAL id is one title until its batch's total says
+// how many AniList has: an estimate, not a floor.
+func TestMalIDsReportExpectedTitles(t *testing.T) {
+	fake := &fakeAniList{t: t, maxResults: MaxResults}
+	for i := 1; i <= 3; i++ {
+		fake.titles = append(fake.titles, fakeTitle{id: i, idMal: 1000 + i})
+	}
+	src, _ := loggedSource(t, fake.serve().URL)
+	got, reports := collectExpecting(t, src, catalog.DiscoverQuery{Kind: taxonomy.MediaAnime, MalIDs: []int{1001, 1002, 1003, 9999}})
+	assert.Len(t, got, 3)
+	assert.Equal(t, []expected{{4, false}, {3, false}}, reports)
+}
+
+func TestUpdatedSinceReportsNoExpectedTitles(t *testing.T) {
+	fake := &fakeAniList{t: t, maxResults: MaxResults}
+	for i := 1; i <= 10; i++ {
+		fake.titles = append(fake.titles, fakeTitle{id: i, updatedAt: int64(i)})
+	}
+	src, _ := loggedSource(t, fake.serve().URL)
+	since := time.Unix(5, 0)
+	_, reports := collectExpecting(t, src, catalog.DiscoverQuery{Kind: taxonomy.MediaAnime, UpdatedSince: &since})
+	assert.Empty(t, reports, "the query's total is every title, not those changed since")
 }
