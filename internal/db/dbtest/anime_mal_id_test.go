@@ -6,15 +6,19 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"github.com/weeb-vip/anime-scraper-go/internal/catalog"
 	"github.com/weeb-vip/anime-scraper-go/internal/db/repositories/anime"
 	"github.com/weeb-vip/anime-scraper-go/internal/db/repositories/external_id"
 	linkrepo "github.com/weeb-vip/anime-scraper-go/internal/db/repositories/myanimelist_link"
+	"github.com/weeb-vip/anime-scraper-go/internal/db/repositories/work"
 	animeservice "github.com/weeb-vip/anime-scraper-go/internal/services/anime"
+	workservice "github.com/weeb-vip/anime-scraper-go/internal/services/work"
 )
 
 // anime.mal_id is unique, as work.mal_id is.
@@ -206,4 +210,70 @@ func TestUpsertFromMyAnimeListLeavesAHeldMalID(t *testing.T) {
 	assert.Equal(t, holder.ID, res.MalIDHeldBy)
 	assert.Nil(t, res.Anime.MalID)
 	assert.Equal(t, 64, *res.Anime.Episodes)
+}
+
+// Another row takes the mal_id between UpsertFromMyAnimeList's holder
+// check and its update of the row it matched by link, inside a title's
+// transaction: the update's violation is answered in a savepoint and the
+// matched row is updated without the mal_id (MalIDHeldBy). Before, the
+// update failed on the unique index.
+func TestUpsertFromMyAnimeListUpdateLosingTheMalID(t *testing.T) {
+	reset(t)
+	outside := anime.NewAnimeRepository(database)
+	linked, err := outside.Insert(ctx(), &anime.Anime{TitleEn: ptr("Linked")})
+	require.NoError(t, err)
+	_, err = linkrepo.NewMyanimelistLinkRepository(database).Upsert(ctx(), linkrepo.UpsertInput{
+		Name: "FMA:B", Link: fmabMalURL, Type: linkrepo.RecordAnime, AnimeID: linked.ID})
+	require.NoError(t, err)
+	var holder string
+	hooked := hookedDB(t, func(sql string) bool { return strings.HasPrefix(sql, `UPDATE "anime"`) }, func() {
+		a, err := outside.Insert(ctx(), &anime.Anime{TitleEn: ptr("Holder"), MalID: ptr(5114)})
+		require.NoError(t, err)
+		holder = a.ID
+	})
+
+	var res *animeservice.MalUpsert
+	err = catalog.TxOn(hooked, catalogReposOn)(context.Background(), func(r catalog.Repos) error {
+		var err error
+		res, err = r.Media.(*catalog.ServiceMedia).Anime.UpsertFromMyAnimeList(ctx(),
+			&anime.Anime{TitleEn: ptr("FMA:B"), Episodes: ptr(64)}, fmabMalURL, "FMA:B", nil)
+		return err
+	})
+	require.NoError(t, err)
+	require.NotEmpty(t, holder, "the race happened")
+	assert.Equal(t, linked.ID, res.Anime.ID)
+	assert.Equal(t, holder, res.MalIDHeldBy)
+	assert.Nil(t, res.Anime.MalID)
+	assert.Equal(t, 64, *res.Anime.Episodes)
+	assert.Equal(t, int64(1), rawInt(t, `SELECT count(*) FROM anime WHERE mal_id = 5114`))
+}
+
+// The same race on the work side.
+func TestWorkUpsertFromMyAnimeListUpdateLosingTheMalID(t *testing.T) {
+	resetCatalog(t)
+	outside := work.NewWorkRepository(database)
+	mine, err := outside.Insert(ctx(), &work.Work{TitleEn: ptr("Mine")})
+	require.NoError(t, err)
+	_, err = newCatalogData().LinkExternalID(ctx(), &external_id.ExternalID{MediaKind: "work", Source: "myanimelist", SourceID: "267", MediaID: mine.ID, MatchedBy: "crossref"})
+	require.NoError(t, err)
+	var holder string
+	hooked := hookedDB(t, func(sql string) bool { return strings.HasPrefix(sql, `UPDATE "work"`) }, func() {
+		w, err := outside.Insert(ctx(), &work.Work{TitleEn: ptr("Holder"), MalID: ptr(267)})
+		require.NoError(t, err)
+		holder = w.ID
+	})
+
+	var res *workservice.WorkUpsert
+	err = catalog.TxOn(hooked, catalogReposOn)(context.Background(), func(r catalog.Repos) error {
+		var err error
+		res, err = r.Media.(*catalog.ServiceMedia).Works.UpsertFromMyAnimeList(ctx(),
+			&work.Work{TitleEn: ptr("Hellsing"), MalID: ptr(267), Chapters: ptr(95)}, "https://myanimelist.net/manga/267/Hellsing", nil)
+		return err
+	})
+	require.NoError(t, err)
+	require.NotEmpty(t, holder, "the race happened")
+	assert.Equal(t, mine.ID, res.Work.ID)
+	assert.Equal(t, holder, res.MalIDHeldBy)
+	assert.Nil(t, res.Work.MalID)
+	assert.Equal(t, int64(1), rawInt(t, `SELECT count(*) FROM work WHERE mal_id = 267`))
 }

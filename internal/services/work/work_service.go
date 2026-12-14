@@ -87,7 +87,18 @@ func (s *WorkService) UpsertFromMyAnimeList(ctx context.Context, w *workrepo.Wor
 	// Update only: a matched work deleted since the match is not
 	// re-inserted (rowsql.ErrRowGone); the item's retry matches again.
 	data.ID = id
-	if res.Work, err = s.Works.Update(ctx, &data, skipOnUpdate...); err != nil {
+	res.Work, err = s.Works.Update(ctx, &data, skipOnUpdate...)
+	if errors.Is(err, workrepo.ErrMalIDTaken) && data.MalID != nil {
+		// Another work took the mal_id since the look-up above: the
+		// matched work is updated without it, as when it was held.
+		holder, ferr := s.Works.FindByMalID(ctx, *data.MalID)
+		if ferr != nil || holder == nil {
+			return nil, errors.Join(err, ferr)
+		}
+		data.MalID, res.MalIDHeldBy = nil, holder.ID
+		res.Work, err = s.Works.Update(ctx, &data, skipOnUpdate...)
+	}
+	if err != nil {
 		return nil, fmt.Errorf("work %s matched for %s: %w", id, malURL, err)
 	}
 	return res, nil

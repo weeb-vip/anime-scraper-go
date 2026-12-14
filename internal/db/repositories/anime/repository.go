@@ -128,8 +128,14 @@ func (r *AnimeRepository) Update(ctx context.Context, in *Anime, skip ...string)
 		delete(clean, col)
 	}
 	var out Anime
-	if err := rowsql.UpdateExisting(ctx, r.db.DB, table, clean, &out, in.ID); err != nil {
-		return nil, err
+	// Recoverable: a mal_id another row took since the caller looked
+	// (ErrMalIDTaken) is answered by the caller, which inside a transaction
+	// needs the failed update in a savepoint.
+	err := rowsql.Recoverable(ctx, r.db.DB, func(tx *gorm.DB) error {
+		return rowsql.UpdateExisting(ctx, tx, table, clean, &out, in.ID)
+	})
+	if err != nil {
+		return nil, malIDTaken(err)
 	}
 	return &out, nil
 }

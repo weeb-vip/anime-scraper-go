@@ -61,7 +61,8 @@ type Repository interface {
 	UpdateColumns(ctx context.Context, id string, cols map[string]any) error
 	// Update writes the anime's non-empty fields to the row in.ID, except
 	// skip columns, as Upsert updates one; never inserts: a row that no
-	// longer exists is rowsql.ErrRowGone.
+	// longer exists is rowsql.ErrRowGone; writing a mal_id another row
+	// holds is ErrMalIDTaken.
 	Update(ctx context.Context, in *Anime, skip ...string) (*Anime, error)
 	// Upsert writes the anime's non-empty fields (the Node scraper skipped
 	// every falsy value: nil, "", 0). With in.ID set it updates that row;

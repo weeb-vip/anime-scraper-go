@@ -173,7 +173,18 @@ func (s *AnimeService) UpsertFromMyAnimeList(ctx context.Context, in *animerepo.
 		// Update only: a matched row deleted since the match is not
 		// re-inserted (rowsql.ErrRowGone); the item's retry matches again.
 		data.ID = m.id
-		if saved, err = s.Anime.Update(ctx, &data, skipOnUpdate...); err != nil {
+		saved, err = s.Anime.Update(ctx, &data, skipOnUpdate...)
+		if errors.Is(err, animerepo.ErrMalIDTaken) && data.MalID != nil {
+			// Another row took the mal_id since the look-up above: the
+			// matched row is updated without it, as when it was held.
+			holder, ferr := s.Anime.FindByMalID(ctx, malID)
+			if ferr != nil || holder == nil {
+				return nil, errors.Join(err, ferr)
+			}
+			data.MalID, res.MalIDHeldBy = nil, holder.ID
+			saved, err = s.Anime.Update(ctx, &data, skipOnUpdate...)
+		}
+		if err != nil {
 			return nil, fmt.Errorf("anime %s matched for %s: %w", m.id, malURL, err)
 		}
 	}
