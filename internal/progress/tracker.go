@@ -60,7 +60,8 @@ type Tracker struct {
 	log         LogFunc
 	now         func() time.Time
 
-	mu        sync.Mutex
+	mu sync.Mutex
+	// seq is the last seq sent; it starts at seqBase.
 	seq       int64
 	items     map[string]*trackedItem
 	seenURLs  map[Kind]map[string]bool
@@ -84,7 +85,26 @@ func NewTracker(run string, sink Sink, maxAttempts int, log LogFunc, now func() 
 		items:       map[string]*trackedItem{},
 		seenURLs:    map[Kind]map[string]bool{},
 		startedAt:   now(),
+		seq:         seqBase(now()),
 	}
+}
+
+// seqBase is where a tracker's seq starts: the clock, in microseconds.
+//
+// A run can be several processes under one SCRAPE_RUN -- the AniList CronJob
+// runs `sync anilist --kind anime; sync anilist --kind manga` in one pod --
+// and seq must keep increasing across them: scraper-api orders a run's events
+// by it, streams what changed after a seq, and JetStream de-duplicates on
+// Nats-Msg-Id <run>-<seq> for two minutes, so a second process starting again
+// at 1 would have its first events dropped as repeats of the first's.
+//
+// Seeded from the clock, a later process starts above an earlier one's last
+// seq as long as the earlier one sent fewer events than the microseconds it
+// ran -- under a million a second, where a run sends thousands at most -- and
+// the clock did not step back between them. Unix microseconds (about 1.8e15)
+// stay below 2^53, so a seq survives JSON in a browser.
+func seqBase(t time.Time) int64 {
+	return t.UnixMicro()
 }
 
 func (t *Tracker) Run() string { return t.run }
