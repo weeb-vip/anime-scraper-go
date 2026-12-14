@@ -128,15 +128,32 @@ func TestMALScrapeWithMalIDHeldElsewhere(t *testing.T) {
 	assert.Equal(t, fresh.ID, r.RecordID)
 }
 
+// claimRace runs before ahead of the first ClaimMalID: another writer
+// taking the MAL id between the scrape's insert of a new row and its claim.
+type claimRace struct {
+	animeservice.AnimeServiceImpl
+	before func()
+}
+
+func (c *claimRace) ClaimMalID(ctx context.Context, id string, malID int) (string, error) {
+	if c.before != nil {
+		c.before()
+		c.before = nil
+	}
+	return c.AnimeServiceImpl.ClaimMalID(ctx, id, malID)
+}
+
 // Another row takes the MAL id between this scrape's insert and its claim:
 // the scrape's new row is dropped, its link moved to the holder, and the
-// item fails; the retry scrapes onto the holder.
+// item fails -- before the merge, so nothing in the catalog (external_id,
+// provenance) names the dropped row. Before, the claim came after the merge
+// had committed the MAL external_id and provenance for the dropped row.
+// The retry scrapes onto the holder.
 func TestMALScrapeCreatedRowLosesTheClaim(t *testing.T) {
 	resetCatalog(t)
 	h := newMALHarness(t, map[string]string{fmabMalURL: "anime-5114-fmab.html"})
 	var rival string
-	merge := h.deps.Catalog
-	h.deps.Catalog = &racingCatalog{CatalogMerge: merge, before: func() {
+	h.deps.Anime = &claimRace{AnimeServiceImpl: h.anime, before: func() {
 		a, err := anime.NewAnimeRepository(database).Insert(ctx(), &anime.Anime{MalID: ptr(5114), TitleEn: ptr("FMA:B (other)")})
 		require.NoError(t, err)
 		rival = a.ID
@@ -144,14 +161,33 @@ func TestMALScrapeCreatedRowLosesTheClaim(t *testing.T) {
 	err := h.scrapeAnimeErr(fmabMalURL)
 	require.ErrorContains(t, err, "MAL anime 5114 is held by anime "+rival)
 	assert.Equal(t, int64(1), rawInt(t, `SELECT count(*) FROM anime`), "only the holder is left")
+	assert.Equal(t, int64(0), rawInt(t, `SELECT count(*) FROM external_id WHERE media_id <> ?`, rival), "nothing names the dropped row")
+	assert.Equal(t, int64(0), rawInt(t, `SELECT count(*) FROM field_provenance WHERE media_id <> ?`, rival))
 	r, err := h.links.Resolve(ctx(), fmabMalURL)
 	require.NoError(t, err)
 	assert.Equal(t, rival, r.RecordID, "the link moved to the holder")
 
-	h.deps.Catalog = merge
+	h.deps.Anime = h.anime
 	h.scrapeAnime(t, fmabMalURL)
 	assert.Equal(t, int64(1), rawInt(t, `SELECT count(*) FROM anime`))
 	assert.Equal(t, "myanimelist", provenance(t, h.data, "anime", rival)["synopsis"])
+	e, err := h.data.FindExternalID(ctx(), "anime", "myanimelist", "5114")
+	require.NoError(t, err)
+	assert.Equal(t, rival, e.MediaID)
+}
+
+// workClaimRace is claimRace for works.
+type workClaimRace struct {
+	workservice.WorkServiceImpl
+	before func()
+}
+
+func (c *workClaimRace) ClaimMalID(ctx context.Context, id string, malID int) (string, error) {
+	if c.before != nil {
+		c.before()
+		c.before = nil
+	}
+	return c.WorkServiceImpl.ClaimMalID(ctx, id, malID)
 }
 
 // insertsRivalFirst inserts another row with the same mal_id just before
