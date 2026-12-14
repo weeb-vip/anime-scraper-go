@@ -356,8 +356,9 @@ func TestCollectorsRecordLinksByURL(t *testing.T) {
 
 // The merge finds the MAL id's external_id on another live title: nothing
 // more is written, a row this scrape created is dropped (its link moves to
-// that title), a matched one is left without the MAL id, and the item
-// fails so its retry matches that title by external_id.
+// that title; the MAL id it claimed before the merge goes with it), a
+// matched one is left without the MAL id, and the item fails so its retry
+// matches that title by external_id.
 func TestAnimePageScraper_ForeignMalIDFailsTheItem(t *testing.T) {
 	for _, created := range []bool{true, false} {
 		h := newAPHarness(t, map[string]string{fmabURL: "anime-5114-fmab.html"})
@@ -371,7 +372,9 @@ func TestAnimePageScraper_ForeignMalIDFailsTheItem(t *testing.T) {
 		if !reflect.DeepEqual(h.anime.dropped, want) {
 			t.Errorf("created=%v dropped %q, want %q", created, h.anime.dropped, want)
 		}
-		if len(h.anime.fields) != 0 || len(h.anime.upserts) != 1 || len(h.queue.items) != 0 || len(h.anime.seasons) != 0 {
+		// Only a created row claimed the MAL id, before the merge.
+		wantFields := map[bool]int{true: 1, false: 0}[created]
+		if len(h.anime.fields) != wantFields || len(h.anime.upserts) != 1 || len(h.queue.items) != 0 || len(h.anime.seasons) != 0 {
 			t.Errorf("created=%v wrote on: fields %v, %d upserts, queued %v", created, h.anime.fields, len(h.anime.upserts), h.queue.items)
 		}
 	}
@@ -390,7 +393,9 @@ func TestMangaPageScraper_ForeignMalIDFailsTheItem(t *testing.T) {
 		if !reflect.DeepEqual(h.works.deleted, want) {
 			t.Errorf("created=%v deleted %q, want %q", created, h.works.deleted, want)
 		}
-		if len(h.works.claimed) != 0 || len(h.works.ownLinks) != 0 || len(h.links.recorded) != 0 {
+		// Only a created work claimed the MAL id, before the merge.
+		wantClaimed := map[bool]int{true: 1, false: 0}[created]
+		if len(h.works.claimed) != wantClaimed || len(h.works.ownLinks) != 0 || len(h.links.recorded) != 0 {
 			t.Errorf("created=%v wrote on: claimed %q, links %q", created, h.works.claimed, h.works.ownLinks)
 		}
 	}

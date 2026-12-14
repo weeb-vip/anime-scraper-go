@@ -2,6 +2,7 @@ package catalog
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"time"
 
@@ -34,9 +35,25 @@ type MediaStore interface {
 	FindByMalID(ctx context.Context, kind taxonomy.MediaKind, malID int) (string, error)
 	// Current is the row's mergeable values; an error when there is no row.
 	Current(ctx context.Context, kind taxonomy.MediaKind, id string) (Values, error)
+	// Create inserts a new row. When another row holds seed.MalID (both
+	// anime.mal_id and work.mal_id are unique) the error wraps
+	// ErrMalIDTaken; inside a transaction the failed insert is rolled back
+	// to a savepoint, so the transaction goes on.
 	Create(ctx context.Context, kind taxonomy.MediaKind, seed Seed) (string, error)
 	// Update sets exactly cols (column name to value).
 	Update(ctx context.Context, kind taxonomy.MediaKind, id string, cols map[string]any) error
+}
+
+// ErrMalIDTaken is MediaStore.Create's error when another row holds the
+// seeded mal_id.
+var ErrMalIDTaken = errors.New("catalog: mal_id held by another row")
+
+// malIDTaken wraps ErrMalIDTaken around either repository's mal_id error.
+func malIDTaken(err error) error {
+	if errors.Is(err, animerepo.ErrMalIDTaken) || errors.Is(err, workrepo.ErrMalIDTaken) {
+		return fmt.Errorf("%w: %w", ErrMalIDTaken, err)
+	}
+	return err
 }
 
 // ServiceMedia is the MediaStore over the anime, work and link services.
@@ -140,7 +157,7 @@ func (m *ServiceMedia) Create(ctx context.Context, kind taxonomy.MediaKind, seed
 			TitleRomaji: seed.TitleRomaji, TitleEn: seed.TitleEn, TitleJp: seed.TitleJp,
 		})
 		if err != nil {
-			return "", err
+			return "", malIDTaken(err)
 		}
 		return w.ID, nil
 	}
@@ -149,7 +166,7 @@ func (m *ServiceMedia) Create(ctx context.Context, kind taxonomy.MediaKind, seed
 		TitleRomaji: seed.TitleRomaji, TitleEn: seed.TitleEn, TitleJp: seed.TitleJp,
 	})
 	if err != nil {
-		return "", err
+		return "", malIDTaken(err)
 	}
 	return a.ID, nil
 }

@@ -121,7 +121,16 @@ func (r *WorkRepository) Update(ctx context.Context, in *Work, skip ...string) (
 		delete(clean, col)
 	}
 	var out Work
-	if err := rowsql.UpdateExisting(ctx, r.db.DB, table, clean, &out, in.ID); err != nil {
+	// Recoverable: a mal_id another work took since the caller looked
+	// (ErrMalIDTaken) is answered by the caller, which inside a transaction
+	// needs the failed update in a savepoint.
+	err := rowsql.Recoverable(ctx, r.db.DB, func(tx *gorm.DB) error {
+		return rowsql.UpdateExisting(ctx, tx, table, clean, &out, in.ID)
+	})
+	if c, ok := rowsql.UniqueConstraint(err); ok && isMalIDIndex(c) {
+		return nil, fmt.Errorf("%w: %w", ErrMalIDTaken, err)
+	}
+	if err != nil {
 		return nil, err
 	}
 	return &out, nil

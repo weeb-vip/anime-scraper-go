@@ -82,6 +82,8 @@ type apAnime struct {
 	rowTitle *string
 	// dropped is every DeleteCreated call, "<id>-><owner>".
 	dropped []string
+	// heldBy is the row ClaimMalID says holds the MAL id ("" for none).
+	heldBy string
 	// fields is every UpdateFields call, by id.
 	fields map[string]map[string]any
 }
@@ -112,6 +114,15 @@ func (a *apAnime) UpdateFields(_ context.Context, id string, cols map[string]any
 	}
 	a.fields[id] = cols
 	return nil
+}
+
+// ClaimMalID records the claim with the UpdateFields calls (as the mal_id
+// column it writes); heldBy answers for another row holding the MAL id.
+func (a *apAnime) ClaimMalID(ctx context.Context, id string, malID int) (string, error) {
+	if a.heldBy != "" {
+		return a.heldBy, nil
+	}
+	return "", a.UpdateFields(ctx, id, map[string]any{"mal_id": malID})
 }
 
 func (a *apAnime) SetSourceWork(_ context.Context, animeID, workID string) error {

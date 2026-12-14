@@ -34,6 +34,11 @@ type MalUpsert struct {
 	// was new, unresolved, dangling or already here. Two live rows for one
 	// MAL id are a duplicate for deduplicate or an admin.
 	RepointedFrom string
+	// MalIDHeldBy is the other anime holding the MAL id when the row
+	// matched (by external_id or link) is not it: mal_id is unique, so the
+	// matched row is updated without it. "" otherwise, and always "" when
+	// skipOnUpdate deferred mal_id (the caller claims it with ClaimMalID).
+	MalIDHeldBy string
 }
 
 // Integrity is the validate command's report.
@@ -81,6 +86,9 @@ type AnimeServiceImpl interface {
 	// Create inserts a new anime with a fresh id. Unlike the upserts it never
 	// matches an existing row by title: the catalog merge matches by id only.
 	Create(ctx context.Context, in *animerepo.Anime) (*animerepo.Anime, error)
+	// ClaimMalID gives the anime mal_id unless another anime holds it
+	// (anime.mal_id is unique) and returns that holder's id when one does.
+	ClaimMalID(ctx context.Context, id string, malID int) (heldBy string, err error)
 	// UpdateFields sets exactly cols (column name to value) on the anime.
 	UpdateFields(ctx context.Context, id string, cols map[string]any) error
 	// DeleteCreated removes a row the scrape just created (nothing else

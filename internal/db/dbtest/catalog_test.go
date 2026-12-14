@@ -92,8 +92,9 @@ func TestExternalIDMalIDs(t *testing.T) {
 	require.NoError(t, err)
 	_, err = svc.Create(ctx(), &anime.Anime{TitleEn: ptr("Unmatched"), MalID: ptr(21)})
 	require.NoError(t, err)
+	// anime.mal_id is unique: no second row can share 21.
 	_, err = svc.Create(ctx(), &anime.Anime{TitleEn: ptr("Duplicate"), MalID: ptr(21)})
-	require.NoError(t, err)
+	require.ErrorIs(t, err, anime.ErrMalIDTaken)
 	_, err = svc.Create(ctx(), &anime.Anime{TitleEn: ptr("No MAL id")})
 	require.NoError(t, err)
 	_, err = works.Create(ctx(), &work.Work{TitleEn: ptr("Berserk"), MalID: ptr(2)})
@@ -106,7 +107,7 @@ func TestExternalIDMalIDs(t *testing.T) {
 
 	all, err := data.MalIDs(ctx(), "anime", "")
 	require.NoError(t, err)
-	assert.Equal(t, []int{21, 5114}, all, "distinct, ascending")
+	assert.Equal(t, []int{21, 5114}, all, "ascending")
 	unmatched, err := data.MalIDs(ctx(), "anime", "anilist")
 	require.NoError(t, err)
 	assert.Equal(t, []int{21}, unmatched)

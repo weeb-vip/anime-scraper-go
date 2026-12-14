@@ -3,6 +3,7 @@ package catalog
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strconv"
 	"strings"
@@ -105,12 +106,10 @@ func (m *Matcher) match(ctx context.Context, rec *Record, dryRun, create bool, o
 
 	// Every crossref of the same kind is looked up, also when the own ref
 	// matched, so the ones not yet linked get their external_id rows.
-	type crossHit struct {
-		ref     Ref
-		mediaID string
-		linked  bool // already in external_id
-	}
 	var hits []crossHit
+	// retiredMal is the MAL crossrefs skipped as retired: MAL answered that
+	// the id is gone, so it is never matched or linked again.
+	retiredMal := map[string]bool{}
 	for _, cr := range rec.CrossRefs {
 		if cr.Kind != kind {
 			continue
@@ -122,6 +121,9 @@ func (m *Matcher) match(ctx context.Context, rec *Record, dryRun, create bool, o
 		if e.Retired() {
 			// Retired as gone at its source: never linked again, and not
 			// a conflict either.
+			if cr.Source == taxonomy.SourceMyAnimeList {
+				retiredMal[cr.SourceID] = true
+			}
 			continue
 		}
 		if e != nil {
@@ -163,11 +165,15 @@ func (m *Matcher) match(ctx context.Context, rec *Record, dryRun, create bool, o
 	if out.MediaID == "" {
 		out.By = MatchedByCreated
 		if !dryRun {
-			id, err := m.Media.Create(ctx, kind, seedFor(rec))
+			held, err := m.create(ctx, kind, rec, retiredMal, out)
 			if err != nil {
-				return nil, fmt.Errorf("creating %s for %s: %w", kind, refString(rec.Ref), err)
+				return nil, err
 			}
-			out.MediaID = id
+			if held != nil {
+				// Another writer created the MAL id's title since the
+				// lookup above: that title is the crossref's match.
+				hits = append(hits, *held)
+			}
 		}
 	}
 
@@ -268,6 +274,53 @@ func (m *Matcher) match(ctx context.Context, rec *Record, dryRun, create bool, o
 		m.Log.Warn(ctx, "Crossref conflict, left as it is: %s", c)
 	}
 	return out, nil
+}
+
+// crossHit is a crossref the record carries and the title it names, if
+// any.
+type crossHit struct {
+	ref     Ref
+	mediaID string
+	linked  bool // already in external_id
+}
+
+// create makes the record's new row, seeded with its MAL id. When another
+// row holds that mal_id (unique on anime and work):
+//
+//   - the MAL crossref was retired (MAL says the id is gone): the row is
+//     created without the mal_id, with a Warn, as the retired id is never
+//     matched;
+//   - otherwise another writer created the title since the match looked
+//     the MAL id up: that row is the match (by crossref), as the MAL scrape
+//     falls back to the holder, and its hit is returned for linking.
+func (m *Matcher) create(ctx context.Context, kind taxonomy.MediaKind, rec *Record, retiredMal map[string]bool, out *Match) (*crossHit, error) {
+	seed := seedFor(rec)
+	id, err := m.Media.Create(ctx, kind, seed)
+	if err == nil {
+		out.MediaID = id
+		return nil, nil
+	}
+	if !errors.Is(err, ErrMalIDTaken) || seed.MalID == nil {
+		return nil, fmt.Errorf("creating %s for %s: %w", kind, refString(rec.Ref), err)
+	}
+	malID := *seed.MalID
+	ref := Ref{Kind: kind, Source: taxonomy.SourceMyAnimeList, SourceID: strconv.Itoa(malID)}
+	holder, ferr := m.Media.FindByMalID(ctx, kind, malID)
+	if ferr != nil || holder == "" {
+		return nil, errors.Join(fmt.Errorf("creating %s for %s: %w", kind, refString(rec.Ref), err), ferr)
+	}
+	if retiredMal[ref.SourceID] {
+		seed.MalID = nil
+		if id, err = m.Media.Create(ctx, kind, seed); err != nil {
+			return nil, fmt.Errorf("creating %s for %s: %w", kind, refString(rec.Ref), err)
+		}
+		out.MediaID = id
+		m.Log.Warn(ctx, "%s names %s, retired and still the mal_id of %s %s: created %s %s without it",
+			refString(rec.Ref), refString(ref), kind, holder, kind, id)
+		return nil, nil
+	}
+	out.MediaID, out.By, out.Via = holder, MatchedByCrossRef, &ref
+	return &crossHit{ref: ref, mediaID: holder}, nil
 }
 
 // seedFor is a new row: titles, the type, and the MAL id when the record

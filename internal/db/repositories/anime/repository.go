@@ -4,11 +4,13 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 
 	"github.com/google/uuid"
 	"github.com/weeb-vip/anime-scraper-go/internal/db"
 	"github.com/weeb-vip/anime-scraper-go/internal/db/rowsql"
 	"github.com/weeb-vip/anime-scraper-go/internal/db/types"
+	"gorm.io/gorm"
 )
 
 const table = "anime"
@@ -44,7 +46,7 @@ func (r *AnimeRepository) Insert(ctx context.Context, in *Anime) (*Anime, error)
 	clean["id"] = uuid.NewString()
 	var out Anime
 	if err := rowsql.InsertNewSlug(ctx, r.db.DB, table, clean, &out); err != nil {
-		return nil, err
+		return nil, malIDTaken(err)
 	}
 	return &out, nil
 }
@@ -62,13 +64,55 @@ func (r *AnimeRepository) InsertAt(ctx context.Context, in *Anime) (*Anime, erro
 		if c, ok := rowsql.UniqueConstraint(err); ok && rowsql.IsPrimaryKey(c) {
 			return nil, fmt.Errorf("%w: %w", ErrIDTaken, err)
 		}
-		return nil, err
+		return nil, malIDTaken(err)
 	}
 	return &out, nil
 }
 
 // ErrIDTaken is InsertAt's error when a row with that id exists.
 var ErrIDTaken = errors.New("anime: id already exists")
+
+// ErrMalIDTaken is Insert's and InsertAt's error when another anime holds
+// the mal_id (the unique "IDX_anime_mal_id_unique").
+var ErrMalIDTaken = errors.New("anime: mal_id already held by another anime")
+
+// malIDTaken wraps ErrMalIDTaken around a violation of the mal_id index;
+// a slug collision (after its retry) or anything else is returned as is.
+func malIDTaken(err error) error {
+	if c, ok := rowsql.UniqueConstraint(err); ok && isMalIDIndex(c) {
+		return fmt.Errorf("%w: %w", ErrMalIDTaken, err)
+	}
+	return err
+}
+
+// isMalIDIndex says a unique constraint is anime.mal_id's.
+func isMalIDIndex(constraint string) bool {
+	return strings.Contains(constraint, "mal_id")
+}
+
+// ClaimMalID gives the anime mal_id unless another anime holds it, and
+// returns that holder's id when one does (work.ClaimMalID's twin).
+func (r *AnimeRepository) ClaimMalID(ctx context.Context, id string, malID int) (string, error) {
+	holder, err := r.FindByMalID(ctx, malID)
+	if err != nil || holder != nil {
+		if holder == nil || holder.ID == id {
+			return "", err
+		}
+		return holder.ID, nil
+	}
+	// Recoverable: losing the race to another writer is answered below,
+	// which inside a transaction needs the failed update in a savepoint.
+	err = rowsql.Recoverable(ctx, r.db.DB, func(tx *gorm.DB) error {
+		_, err := rowsql.Update(ctx, tx, table, map[string]any{"mal_id": malID}, true, nil, "id = ?", id)
+		return err
+	})
+	if c, ok := rowsql.UniqueConstraint(err); ok && isMalIDIndex(c) {
+		if holder, ferr := r.FindByMalID(ctx, malID); ferr == nil && holder != nil {
+			return holder.ID, nil
+		}
+	}
+	return "", err
+}
 
 func (r *AnimeRepository) UpdateColumns(ctx context.Context, id string, cols map[string]any) error {
 	if len(cols) == 0 {
@@ -84,8 +128,14 @@ func (r *AnimeRepository) Update(ctx context.Context, in *Anime, skip ...string)
 		delete(clean, col)
 	}
 	var out Anime
-	if err := rowsql.UpdateExisting(ctx, r.db.DB, table, clean, &out, in.ID); err != nil {
-		return nil, err
+	// Recoverable: a mal_id another row took since the caller looked
+	// (ErrMalIDTaken) is answered by the caller, which inside a transaction
+	// needs the failed update in a savepoint.
+	err := rowsql.Recoverable(ctx, r.db.DB, func(tx *gorm.DB) error {
+		return rowsql.UpdateExisting(ctx, tx, table, clean, &out, in.ID)
+	})
+	if err != nil {
+		return nil, malIDTaken(err)
 	}
 	return &out, nil
 }

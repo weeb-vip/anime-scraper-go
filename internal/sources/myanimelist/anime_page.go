@@ -68,8 +68,10 @@ func (s *animePageScraper) Handle(ctx context.Context, data progress.Data) (err 
 	if scraped.MalID != nil {
 		merged = mergedColumns(d, taxonomy.MediaAnime)
 	}
-	// With a merge, mal_id waits for it too: written only once the catalog
-	// confirms this row is the MAL id's title.
+	// With a merge, mal_id is not written by the upsert: a row this scrape
+	// creates claims it before the merge (so a lost claim drops the row
+	// before the catalog writes anything for it), a matched row only once
+	// the catalog confirms it is the MAL id's title.
 	skip := merged
 	if len(merged) > 0 {
 		skip = append(slices.Clip(merged), "mal_id")
@@ -80,7 +82,7 @@ func (s *animePageScraper) Handle(ctx context.Context, data progress.Data) (err 
 	}
 	saved := res.Anime
 	d.Log.Debug(ctx, "Anime %s for %s: %s", saved.ID, malURL, res.MatchedBy)
-	// A row this scrape created has no mal_id until the merge confirms it:
+	// A row this scrape created is not kept until the merge confirms it:
 	// until then any failure (the merge's error, a timeout) drops it, so
 	// the retry starts clean. Its link keeps naming the id, which the
 	// retry revives.
@@ -101,6 +103,26 @@ func (s *animePageScraper) Handle(ctx context.Context, data progress.Data) (err 
 		source = *parsed.Source
 	}
 	if len(merged) > 0 {
+		if res.Created {
+			// anime.mal_id is unique. Claimed before the merge commits
+			// anything for the new row: when another row took the MAL id
+			// since the match, this row would be a duplicate nothing
+			// finds, so it is dropped (its MAL link moved to the holder)
+			// with nothing in the catalog naming it, and the retry
+			// scrapes onto the holder.
+			heldBy, err := d.Anime.ClaimMalID(ctx, saved.ID, *scraped.MalID)
+			if err != nil {
+				return err
+			}
+			if heldBy != "" {
+				drop = ""
+				if err := d.Anime.DeleteCreated(ctx, saved.ID, heldBy); err != nil {
+					return err
+				}
+				return fmt.Errorf("MAL anime %d is held by anime %s; dropped the anime %s this scrape created; retry will scrape onto it",
+					*scraped.MalID, heldBy, saved.ID)
+			}
+		}
 		adaptedFrom := parse.PickSourceAdaptation(parse.ReadAdaptations(page.Doc), source)
 		rec, vals := animeCatalog(malURL, scraped, adaptedFrom)
 		plan, err := d.Catalog.Merge(ctx, saved.ID, rec, vals, res.Created)
@@ -122,12 +144,20 @@ func (s *animePageScraper) Handle(ctx context.Context, data progress.Data) (err 
 			}
 			return foreignError("anime", *scraped.MalID, plan.Foreign, saved.ID, res.Created)
 		}
-		if saved.MalID == nil || *saved.MalID != *scraped.MalID {
-			if err := d.Anime.UpdateFields(ctx, saved.ID, map[string]any{"mal_id": *scraped.MalID}); err != nil {
+		if !res.Created && (saved.MalID == nil || *saved.MalID != *scraped.MalID) {
+			// A matched row: never written over another row's mal_id;
+			// updated without it (Info below).
+			heldBy, err := d.Anime.ClaimMalID(ctx, saved.ID, *scraped.MalID)
+			if err != nil {
 				return err
 			}
+			res.MalIDHeldBy = heldBy
 		}
 		drop = ""
+	}
+	if res.MalIDHeldBy != "" {
+		d.Log.Info(ctx, "MAL id of %s is held by anime %s; anime %s (matched by %s) updated without it; %s may be a duplicate",
+			malURL, res.MalIDHeldBy, saved.ID, res.MatchedBy, res.MalIDHeldBy)
 	}
 	if res.RepointedFrom != "" {
 		// Resolved here, so not a warning: external_id (the catalog's match)

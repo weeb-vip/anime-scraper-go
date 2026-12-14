@@ -143,7 +143,12 @@ anime-scraper taxonomy retag                             # re-derive media_tag f
   `UpsertByLink`/`RecordByLink` (the name+type fallback rewrites remakes'
   links; `Links.Record` is no longer used by any handler), take the first
   *live* row from `MalIDTargets` (earlier links can name deleted rows), and
-  never write a `work.mal_id` another work holds (unique index).
+  never write a `work.mal_id` or `anime.mal_id` another row holds (both are
+  unique; `ClaimMalID`, and `ErrMalIDTaken` falls back to the holder). A
+  created row claims its mal_id before the catalog merge, a matched row
+  after it; the catalog's create falls back to the holder too, except for
+  a retired MAL crossref (created without the mal_id, Warn). Duplicates:
+  `docs/anime-mal-id-dedupe/`.
   States the scraper resolves itself (link repointed, mal_id held elsewhere)
   are Info, not Warn.
 - A title's catalog write is one transaction (`catalog.TxOn`, set as

@@ -123,9 +123,10 @@ func (s *mangaPageScraper) Handle(ctx context.Context, data progress.Data) (err 
 	if scraped.MalID != nil {
 		merged = mergedColumns(d, taxonomy.MediaWork)
 	}
-	// With a merge, mal_id (unique) waits for it too: claimed only once the
-	// catalog confirms this work is the MAL id's title, so no other work is
-	// left holding it and nothing finds a work this scrape may yet drop.
+	// With a merge, mal_id (unique) is not written by the upsert: a work
+	// this scrape creates claims it before the merge (so a lost claim drops
+	// the work before the catalog writes anything for it), a matched work
+	// only once the catalog confirms it is the MAL id's title.
 	skip := merged
 	if len(merged) > 0 {
 		skip = append(slices.Clip(merged), "mal_id")
@@ -151,6 +152,20 @@ func (s *mangaPageScraper) Handle(ctx context.Context, data progress.Data) (err 
 			}
 		}
 	}()
+	if len(merged) > 0 && res.Created {
+		// Claimed before the merge commits anything for the new work:
+		// when another work took the MAL id since the match, this one
+		// would be a duplicate nothing finds. Dropped (the deferred
+		// delete) with nothing in the catalog naming it; the retry
+		// matches the holder by mal_id.
+		if heldBy, err = d.Works.ClaimMalID(ctx, w.ID, *scraped.MalID); err != nil {
+			return err
+		}
+		if heldBy != "" {
+			return fmt.Errorf("MAL work %d is held by work %s; dropped the work %s this scrape created; retry will scrape onto it",
+				*scraped.MalID, heldBy, w.ID)
+		}
+	}
 	if len(merged) > 0 {
 		rec, vals := workCatalog(sanitizedURL, scraped)
 		plan, err := d.Catalog.Merge(ctx, w.ID, rec, vals, res.Created)
@@ -163,15 +178,10 @@ func (s *mangaPageScraper) Handle(ctx context.Context, data progress.Data) (err 
 			// written), a matched one is left, and the item fails.
 			return foreignError("work", *scraped.MalID, plan.Foreign, w.ID, res.Created)
 		}
-		if heldBy, err = d.Works.ClaimMalID(ctx, w.ID, *scraped.MalID); err != nil {
-			return err
-		}
-		if heldBy != "" && res.Created {
-			// Another work took the MAL id since the match: this new work
-			// would be a duplicate nothing finds. Dropped; the retry
-			// matches the holder by mal_id.
-			return fmt.Errorf("MAL work %d is held by work %s; dropped the work %s this scrape created; retry will scrape onto it",
-				*scraped.MalID, heldBy, w.ID)
+		if !res.Created {
+			if heldBy, err = d.Works.ClaimMalID(ctx, w.ID, *scraped.MalID); err != nil {
+				return err
+			}
 		}
 		drop = ""
 	}

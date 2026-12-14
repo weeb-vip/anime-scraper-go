@@ -1216,15 +1216,14 @@ func TestMALScrapeMergeErrorLeavesNoCreatedRow(t *testing.T) {
 }
 
 // Another work takes the MAL id between this scrape's insert and its claim:
-// the scrape's new work is dropped and the item fails; the retry matches
-// the holder by mal_id.
+// the scrape's new work is dropped and the item fails, before the merge
+// commits anything for it; the retry matches the holder by mal_id.
 func TestMALMangaScrapeCreatedWorkLosesTheClaim(t *testing.T) {
 	const hellsing = "https://myanimelist.net/manga/267/Hellsing"
 	resetCatalog(t)
 	h := newMALHarness(t, map[string]string{hellsing: "manga-267-hellsing.html"})
 	var rival string
-	merge := h.deps.Catalog
-	h.deps.Catalog = &racingCatalog{CatalogMerge: merge, before: func() {
+	h.deps.Works = &workClaimRace{WorkServiceImpl: h.works, before: func() {
 		w, err := work.NewWorkRepository(database).Insert(ctx(), &work.Work{MalID: ptr(267), TitleEn: ptr("Hellsing (other)")})
 		require.NoError(t, err)
 		rival = w.ID
@@ -1232,8 +1231,10 @@ func TestMALMangaScrapeCreatedWorkLosesTheClaim(t *testing.T) {
 	err := h.scrapeMangaErr(hellsing)
 	require.ErrorContains(t, err, "MAL work 267 is held by work "+rival)
 	assert.Equal(t, int64(1), rawInt(t, `SELECT count(*) FROM work`), "only the holder is left")
+	assert.Equal(t, int64(0), rawInt(t, `SELECT count(*) FROM external_id WHERE media_id <> ?`, rival), "nothing names the dropped work")
+	assert.Equal(t, int64(0), rawInt(t, `SELECT count(*) FROM field_provenance WHERE media_id <> ?`, rival))
 
-	h.deps.Catalog = merge
+	h.deps.Works = h.works
 	h.scrapeManga(t, hellsing)
 	assert.Equal(t, int64(1), rawInt(t, `SELECT count(*) FROM work`))
 	r, err := h.links.Resolve(ctx(), hellsing)
