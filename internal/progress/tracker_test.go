@@ -235,7 +235,7 @@ func TestTrackerExpectSendsChangesOnly(t *testing.T) {
 		e := events[i+1]
 		assert.Equal(t, "run.expected", e["ev"])
 		assert.EqualValues(t, EventVersion, e["v"])
-		assert.EqualValues(t, i+2, e["seq"])
+		assert.EqualValues(t, seqBase(fixedClock()())+int64(i)+2, e["seq"])
 		assert.Equal(t, w.n, e["expected"])
 		assert.Equal(t, w.more, e["more"])
 	}
