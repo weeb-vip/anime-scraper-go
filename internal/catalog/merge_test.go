@@ -252,6 +252,19 @@ func TestMergeSourceWorkFromRelation(t *testing.T) {
 	assert.Equal(t, "w1", changed(plan)["source_work_id"])
 }
 
+// A retired id names no work: the relation resolves to nothing, as a
+// retired id matches nothing.
+func TestMergeSourceWorkSkipsARetiredID(t *testing.T) {
+	mg, d, m, _ := newMerger()
+	m.rows["a1"] = Values{}
+	gone := time.Now()
+	d.ids[key("work", "anilist", "30002")] = external_id.ExternalID{MediaKind: "work", Source: "anilist", SourceID: "30002", MediaID: "w1", RetiredAt: &gone}
+	rec := animeRecord("33", "")
+	rec.Relations = []Relation{{Type: "source", Ref: Ref{Kind: taxonomy.MediaWork, Source: "anilist", SourceID: "30002"}}}
+	plan := mergeAndApply(t, mg, "a1", rec, false)
+	assert.NotContains(t, changed(plan), "source_work_id")
+}
+
 func TestMergeNewRowIsAttributedToItsSource(t *testing.T) {
 	mg, d, m, tg := newMerger()
 	m.rows["n1"] = Values{FieldTitleEn: "English 1"}

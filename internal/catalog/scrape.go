@@ -73,10 +73,13 @@ func (s *ScrapeMerge) MergedColumns(kind taxonomy.MediaKind) []string {
 // scraper matches by external_id first, so scraping again converges on it.
 func (s *ScrapeMerge) Merge(ctx context.Context, mediaID string, rec *Record, vals Values, isNew bool) (*Plan, error) {
 	var plan *Plan
-	err := inTitleTx(ctx, s.Tx, s.repos(), s.Log, refString(rec.Ref), func() context.Context { return ctx }, func(r Repos, buf *txLog) error {
-		var err error
-		plan, err = s.on(r, buf).merge(ctx, mediaID, rec, vals, isNew)
-		return err
+	err := s.Merger.withPrecedence(ctx, s.Tx != nil, func(m *Merger) error {
+		ws := s.withMerger(m)
+		return inTitleTx(ctx, ws.Tx, ws.repos(), ws.Log, refString(rec.Ref), func() context.Context { return ctx }, func(r Repos, buf *txLog) error {
+			var err error
+			plan, err = ws.on(r, buf).merge(ctx, mediaID, rec, vals, isNew)
+			return err
+		})
 	})
 	if err != nil {
 		return nil, err
@@ -115,19 +118,32 @@ func (s *ScrapeMerge) merge(ctx context.Context, mediaID string, rec *Record, va
 func (s *ScrapeMerge) SetField(ctx context.Context, kind taxonomy.MediaKind, mediaID, source string, f Field, v any) (*Plan, error) {
 	var plan *Plan
 	what := fmt.Sprintf("%s %s %s from %s", kind, mediaID, Column(kind, f), source)
-	err := inTitleTx(ctx, s.Tx, s.repos(), s.Log, what, func() context.Context { return ctx }, func(r Repos, buf *txLog) error {
-		m := s.Merger.on(r, buf)
-		var err error
-		if plan, err = m.PlanValues(ctx, kind, mediaID, Candidate{Source: source, Values: Values{f: v}, Only: []Field{f}}, false); err != nil {
-			return err
-		}
-		return m.ApplyColumns(ctx, plan)
+	err := s.Merger.withPrecedence(ctx, s.Tx != nil, func(pm *Merger) error {
+		ws := s.withMerger(pm)
+		return inTitleTx(ctx, ws.Tx, ws.repos(), ws.Log, what, func() context.Context { return ctx }, func(r Repos, buf *txLog) error {
+			m := ws.Merger.on(r, buf)
+			var err error
+			if plan, err = m.PlanValues(ctx, kind, mediaID, Candidate{Source: source, Values: Values{f: v}, Only: []Field{f}}, false); err != nil {
+				return err
+			}
+			return m.ApplyColumns(ctx, plan)
+		})
 	})
 	if err != nil {
 		return nil, err
 	}
 	s.logPlan(ctx, Ref{Kind: kind, Source: source}, plan)
 	return plan, nil
+}
+
+// withMerger is s merging through m.
+func (s *ScrapeMerge) withMerger(m *Merger) *ScrapeMerge {
+	if m == s.Merger {
+		return s
+	}
+	c := *s
+	c.Merger = m
+	return &c
 }
 
 // repos are the ScrapeMerge's own (outside a transaction).

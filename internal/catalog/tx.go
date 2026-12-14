@@ -2,6 +2,7 @@ package catalog
 
 import (
 	"context"
+	"errors"
 
 	"github.com/weeb-vip/anime-scraper-go/internal/db"
 	"github.com/weeb-vip/anime-scraper-go/internal/logger"
@@ -57,6 +58,9 @@ func inTitleTx(ctx context.Context, tx Tx, direct Repos, log logger.Logger, what
 	}
 	buf := &txLog{}
 	err := tx(ctx, func(r Repos) error { return fn(r, buf) })
+	if errors.Is(err, errNeedPrecedence) {
+		return err // rolled back to read the lists; runs again (Merger.withPrecedence)
+	}
 	if err != nil {
 		log.Warn(warnCtx(), "Rolled back %s: none of its writes were kept", what)
 		buf.rolledBack()
