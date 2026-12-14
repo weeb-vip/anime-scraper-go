@@ -64,8 +64,11 @@ anime-scraper taxonomy retag                             # re-derive media_tag f
   `parse/testdata/`.
 - `internal/catalog/` — multi-source catalog: `Source` contract, store
   (source_record, hash skip), matcher (external_id, then crossrefs such as
-  AniList's idMal; never by title), merger (field precedence in
-  `precedence.go` — the one place to change who wins a field), `Syncer`.
+  AniList's idMal; never by title), merger (field precedence: the
+  `field_precedence` table, edited in the admin panel through scraper-api,
+  over the compiled defaults in `precedence.go`; read through
+  `PrecedenceCache`, refreshed every `PrecedenceTTL`; bad rows/sources are
+  Warned without an item and ignored), `Syncer`.
   `anilist/` is the AniList GraphQL client (rate limited, see client.go) and
   mapping, with recorded responses in `testdata/`. AniList answers no query
   past 5,000 titles (page 100 of 50); `walk.go` stops there and Warns, and
@@ -134,7 +137,11 @@ anime-scraper taxonomy retag                             # re-derive media_tag f
   MAL's exact page values by precedence, records provenance, the MAL
   external_id and MAL's source_record. That includes `source_work_id`
   (`mergeSourceWork`). New merged fields go in `fields.go`/`precedence.go`
-  and the MAL mapping in `sources/myanimelist/catalog.go`.
+  (plus a migration adding its `field_precedence` row with `default_sources`;
+  changing a default also needs one) and the MAL mapping in
+  `sources/myanimelist/catalog.go`. scraper-api mirrors the field/column
+  mapping and `RecordValues` for the admin panel's "Fields & sources" view:
+  change both together.
 - MAL scrapes match rows by id (external_id, the MAL link, mal_id) before
   title; the title fallback only reaches rows with no mal_id, no external_id
   and no link. Don't widen it: a wrong match merges two titles. Check link

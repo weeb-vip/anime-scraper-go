@@ -6,8 +6,14 @@ import (
 	"github.com/weeb-vip/anime-scraper-go/internal/taxonomy"
 )
 
-// Field precedence: the one place that says which source wins each merged
-// field. Design: "Multi-source catalog and tag normalisation", Merge.
+// Field precedence: which source wins each merged field. Design:
+// "Multi-source catalog and tag normalisation", Merge.
+//
+// The lists below are the compiled defaults. The field_precedence table
+// (admin-edited through scraper-api) overrides them per kind and field; the
+// merger reads it through a PrecedenceCache and uses these lists for any
+// field without a valid row. Keep the migration's seed
+// (1797177600005_field_precedence) in step with them.
 //
 // The rules the merger applies with these lists:
 //
@@ -83,15 +89,33 @@ var nominalImageWidth = map[string]int{
 	anilist: 230,
 }
 
-// Precedence is the source order for a field before stale sources are
-// demoted, or nil when the field is not merged for kind (or is FieldImage).
+// knownSources is every source that may appear in a kind's lists: the ones
+// with a mapping into Record (kitsu has none yet but is in the defaults).
+var knownSources = map[taxonomy.MediaKind][]string{
+	taxonomy.MediaAnime: {anilist, myanimelist, kitsu},
+	taxonomy.MediaWork:  {anilist, myanimelist, kitsu, mangaupdates, taxonomy.SourceMangaDex},
+}
+
+// KnownSources is the sources a precedence list for kind may name.
+func KnownSources(kind taxonomy.MediaKind) []string {
+	return append([]string(nil), knownSources[kind]...)
+}
+
+// Precedence is the default source order for a field before stale sources
+// are demoted, or nil when the field is not merged for kind (or is
+// FieldImage).
 func Precedence(kind taxonomy.MediaKind, f Field) []string {
 	return precedence[kind][f]
 }
 
-// order is Precedence with stale sources moved to the end.
+// order is the default Precedence with stale sources moved to the end.
 func order(kind taxonomy.MediaKind, f Field, stale map[string]bool) []string {
-	list := Precedence(kind, f)
+	return demote(Precedence(kind, f), stale)
+}
+
+// demote is list with stale sources moved to the end, keeping their
+// relative order.
+func demote(list []string, stale map[string]bool) []string {
 	out := make([]string, 0, len(list))
 	var demoted []string
 	for _, s := range list {

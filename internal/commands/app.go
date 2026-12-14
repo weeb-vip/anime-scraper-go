@@ -15,6 +15,7 @@ import (
 	"github.com/weeb-vip/anime-scraper-go/internal/db/repositories/anime_season"
 	"github.com/weeb-vip/anime-scraper-go/internal/db/repositories/anime_staff"
 	"github.com/weeb-vip/anime-scraper-go/internal/db/repositories/external_id"
+	"github.com/weeb-vip/anime-scraper-go/internal/db/repositories/field_precedence"
 	"github.com/weeb-vip/anime-scraper-go/internal/db/repositories/field_provenance"
 	linkrepo "github.com/weeb-vip/anime-scraper-go/internal/db/repositories/myanimelist_link"
 	"github.com/weeb-vip/anime-scraper-go/internal/db/repositories/source_record"
@@ -25,6 +26,7 @@ import (
 	"github.com/weeb-vip/anime-scraper-go/internal/services/anime"
 	"github.com/weeb-vip/anime-scraper-go/internal/services/catalogdata"
 	"github.com/weeb-vip/anime-scraper-go/internal/services/deduplicate"
+	"github.com/weeb-vip/anime-scraper-go/internal/services/fieldprecedence"
 	"github.com/weeb-vip/anime-scraper-go/internal/services/links"
 	"github.com/weeb-vip/anime-scraper-go/internal/services/scrape_record"
 	taxonomysvc "github.com/weeb-vip/anime-scraper-go/internal/services/taxonomy"
@@ -75,10 +77,17 @@ func newApp(ctx context.Context) (*app, error) {
 	// One transaction (one commit) per title's catalog write, over the same
 	// services built on the transaction.
 	catalogTx := catalog.TxOn(database, func(tx *db.DB) catalog.Repos { return servicesOn(tx).catalogRepos() })
+	// Field precedence from field_precedence (admin-edited), read on first
+	// merge and every catalog.PrecedenceTTL after; both merges share it.
+	precedence := catalog.NewPrecedenceCache(
+		fieldprecedence.NewFieldPrecedenceService(field_precedence.NewFieldPrecedenceRepository(database)),
+		log.Named("FieldPrecedence"))
 	pipeline := catalog.NewPipeline(catalogData, media, tags, log.Named("CatalogSync"))
 	pipeline.Tx = catalogTx
+	pipeline.Merger.Precedence = precedence
 	scrapeMerge := catalog.NewScrapeMerge(catalogData, media, log.Named("CatalogMerge"))
 	scrapeMerge.Tx = catalogTx
+	scrapeMerge.Merger.Precedence = precedence
 	seedLog := log.Named("TaxonomyService")
 
 	runs := scraper.NewRunFactory(cfg.ProgressConfig, scraper.Services{

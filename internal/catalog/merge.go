@@ -37,10 +37,13 @@ type Plan struct {
 }
 
 // Merger builds anime/work rows field by field from every source's record of
-// a title, by the lists in precedence.go.
+// a title, by the precedence lists (field_precedence over precedence.go).
 type Merger struct {
 	Data  Data
 	Media MediaStore
+	// Precedence is the lists to merge by (a PrecedenceCache over
+	// field_precedence); nil merges by the compiled defaults.
+	Precedence PrecedenceSource
 	// Tagger receives the record's tags after the merge; nil skips tags.
 	Tagger taxonomy.Tagger
 	Log    logger.Logger
@@ -49,6 +52,13 @@ type Merger struct {
 	// Warn: inside a scrape item a Warn makes the item partial, for a record
 	// the scrape did not write.
 	QuietUnreadable bool
+}
+
+func (m *Merger) precedences(ctx context.Context) Precedences {
+	if m.Precedence == nil {
+		return nil // the defaults
+	}
+	return m.Precedence.Get(ctx)
 }
 
 func (m *Merger) now() time.Time {
@@ -173,6 +183,9 @@ func (m *Merger) PlanValues(ctx context.Context, kind taxonomy.MediaKind, mediaI
 	}
 	sort.Strings(plan.Stale)
 
+	// One read of the lists per title: every field is decided by the same.
+	prec := m.precedences(ctx)
+
 	rowDefault := taxonomy.SourceMyAnimeList
 	if isNew {
 		rowDefault = cand.Source
@@ -219,7 +232,7 @@ func (m *Merger) PlanValues(ctx context.Context, kind taxonomy.MediaKind, mediaI
 			}
 			winSrc, winVal = bestImage(cands, rowSrc, cur, cand.Source)
 		} else {
-			list := order(kind, f, stale)
+			list := prec.order(kind, f, stale)
 			for _, src := range list {
 				if v, ok := value(src); ok {
 					if _, partial := v.(PartialDate); partial {
