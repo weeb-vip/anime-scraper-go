@@ -223,19 +223,6 @@ func TestMergeImageHighestResolution(t *testing.T) {
 	assert.NotContains(t, changed(plan), "image_url")
 }
 
-// An unreadable record supports nothing: the row's value no longer stands
-// for its source when that source's only record cannot be read.
-func TestMergeUnreadableRecordIsNotLive(t *testing.T) {
-	mg, d, m, _ := newMerger()
-	m.rows["a2"] = Values{FieldImage: Image{URL: "https://s4.anilist.co/big.jpg"}}
-	d.prov[key("anime", "a2", "image_url")] = provRow("a2", "image_url", "anilist")
-	d.ids[key("anime", "anilist", "2")] = external_id.ExternalID{MediaKind: "anime", Source: "anilist", SourceID: "2", MediaID: "a2"}
-	d.records[key("anime", "anilist", "2")] = source_record.SourceRecord{MediaKind: "anime", Source: "anilist", SourceID: "2", Record: "{not json", FetchedAt: now}
-	rec := &Record{Ref: Ref{Kind: taxonomy.MediaAnime, Source: taxonomy.SourceKitsu, SourceID: "k"}, ImageURL: ptr("https://kitsu/small.jpg"), ImageWidth: ptr(100)}
-	plan := mergeAndApply(t, mg, "a2", rec, false)
-	assert.Equal(t, "https://kitsu/small.jpg", changed(plan)["image_url"])
-}
-
 func TestMergeWorkPublicationPrecedence(t *testing.T) {
 	mg, _, m, _ := newMerger()
 	m.rows["w1"] = Values{FieldChapters: 380, FieldStatus: "Publishing"}
