@@ -48,10 +48,15 @@ type Repository interface {
 	FindByMalID(ctx context.Context, malID int) (*Anime, error)
 	// Insert writes a new row with a fresh id, never matching an existing
 	// one (no title matching); nil and empty fields take the defaults.
+	// When another anime holds the mal_id the error wraps ErrMalIDTaken.
 	Insert(ctx context.Context, in *Anime) (*Anime, error)
 	// InsertAt inserts a row with in.ID (a deleted row's id, revived), never
-	// updating one: when that id exists the error wraps ErrIDTaken.
+	// updating one: when that id exists the error wraps ErrIDTaken, when
+	// another anime holds the mal_id ErrMalIDTaken.
 	InsertAt(ctx context.Context, in *Anime) (*Anime, error)
+	// ClaimMalID gives the anime mal_id unless another anime holds it
+	// (anime.mal_id is unique); heldBy is that anime's id.
+	ClaimMalID(ctx context.Context, id string, malID int) (heldBy string, err error)
 	// UpdateColumns sets exactly cols on the row (and moves updated_at).
 	UpdateColumns(ctx context.Context, id string, cols map[string]any) error
 	// Update writes the anime's non-empty fields to the row in.ID, except

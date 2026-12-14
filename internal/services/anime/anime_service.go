@@ -101,6 +101,13 @@ func (s *AnimeService) UpsertWithMyAnimeListLink(ctx context.Context, in *animer
 // never upserted: Created means this call made it. The MAL link (keyed on
 // its URL only) is then pointed at the row; when it pointed at another
 // live row, RepointedFrom says which.
+//
+// anime.mal_id is unique, as work.mal_id is. An insert that loses the race
+// for the mal_id to another worker updates that worker's row instead (a
+// match by mal_id). When the row matched by external_id or link is not the
+// one holding the mal_id, mal_id is left where it is and MalIDHeldBy names
+// the holder: the scrape still updates the matched row rather than failing
+// on the index.
 func (s *AnimeService) UpsertFromMyAnimeList(ctx context.Context, in *animerepo.Anime, malURL, name string, skipOnUpdate []string) (*MalUpsert, error) {
 	if malURL == "" {
 		return nil, errors.New("MyAnimeList URL is required for all anime entries")
@@ -134,24 +141,43 @@ func (s *AnimeService) UpsertFromMyAnimeList(ctx context.Context, in *animerepo.
 		if errors.Is(err, animerepo.ErrIDTaken) {
 			m.created, err = false, nil
 		}
-	}
-	switch {
-	case m.created:
-		// inserted above
-	case m.id != "":
-		// Update only: a matched row deleted since the match is not
-		// re-inserted (rowsql.ErrRowGone); the item's retry matches again.
-		data.ID = m.id
-		if saved, err = s.Anime.Update(ctx, &data, skipOnUpdate...); err != nil {
-			err = fmt.Errorf("anime %s matched for %s: %w", m.id, malURL, err)
+	} else if m.id == "" {
+		if saved, err = s.Anime.Insert(ctx, &insert); err == nil {
+			m.created = true
 		}
-	default:
-		saved, err = s.Anime.Insert(ctx, &insert)
+	}
+	if errors.Is(err, animerepo.ErrMalIDTaken) {
+		// Another worker inserted a row with this mal_id since the match:
+		// that row is the match, updated like any other.
+		holder, ferr := s.Anime.FindByMalID(ctx, malID)
+		if ferr != nil || holder == nil {
+			return nil, errors.Join(err, ferr)
+		}
+		m.id, m.by, m.created, err = holder.ID, MatchedByMalID, false, nil
 	}
 	if err != nil {
 		return nil, err
 	}
-	res := &MalUpsert{Anime: saved, Created: m.created || m.id == "", MatchedBy: m.by}
+	res := &MalUpsert{MatchedBy: m.by}
+	if !m.created {
+		if malID != 0 && data.MalID != nil && m.by != MatchedByMalID && !slices.Contains(skipOnUpdate, "mal_id") {
+			holder, err := s.Anime.FindByMalID(ctx, malID)
+			if err != nil {
+				return nil, err
+			}
+			if holder != nil && holder.ID != m.id {
+				data.MalID = nil
+				res.MalIDHeldBy = holder.ID
+			}
+		}
+		// Update only: a matched row deleted since the match is not
+		// re-inserted (rowsql.ErrRowGone); the item's retry matches again.
+		data.ID = m.id
+		if saved, err = s.Anime.Update(ctx, &data, skipOnUpdate...); err != nil {
+			return nil, fmt.Errorf("anime %s matched for %s: %w", m.id, malURL, err)
+		}
+	}
+	res.Anime, res.Created = saved, m.created
 
 	if m.linkRecordID == saved.ID && (m.linkAnimeID == "" || m.linkAnimeID == saved.ID) {
 		// Already resolves here, record_id and anime_id both. A legacy
@@ -414,6 +440,10 @@ func TxOn(database *db.DB) Tx {
 			return fn(animerepo.NewAnimeRepository(tx), linkrepo.NewMyanimelistLinkRepository(tx))
 		})
 	}
+}
+
+func (s *AnimeService) ClaimMalID(ctx context.Context, id string, malID int) (string, error) {
+	return s.Anime.ClaimMalID(ctx, id, malID)
 }
 
 func (s *AnimeService) UpdateFields(ctx context.Context, id string, cols map[string]any) error {

@@ -123,11 +123,29 @@ func (s *animePageScraper) Handle(ctx context.Context, data progress.Data) (err 
 			return foreignError("anime", *scraped.MalID, plan.Foreign, saved.ID, res.Created)
 		}
 		if saved.MalID == nil || *saved.MalID != *scraped.MalID {
-			if err := d.Anime.UpdateFields(ctx, saved.ID, map[string]any{"mal_id": *scraped.MalID}); err != nil {
+			// anime.mal_id is unique: never written over another row's.
+			heldBy, err := d.Anime.ClaimMalID(ctx, saved.ID, *scraped.MalID)
+			if err != nil {
 				return err
 			}
+			if heldBy != "" && res.Created {
+				// Another row took the MAL id since the match: this new
+				// row would be a duplicate nothing finds. Dropped, its MAL
+				// link moved to the holder; the retry scrapes onto it.
+				drop = ""
+				if err := d.Anime.DeleteCreated(ctx, saved.ID, heldBy); err != nil {
+					return err
+				}
+				return fmt.Errorf("MAL anime %d is held by anime %s; dropped the anime %s this scrape created; retry will scrape onto it",
+					*scraped.MalID, heldBy, saved.ID)
+			}
+			res.MalIDHeldBy = heldBy
 		}
 		drop = ""
+	}
+	if res.MalIDHeldBy != "" {
+		d.Log.Info(ctx, "MAL id of %s is held by anime %s; anime %s (matched by %s) updated without it; %s may be a duplicate",
+			malURL, res.MalIDHeldBy, saved.ID, res.MatchedBy, res.MalIDHeldBy)
 	}
 	if res.RepointedFrom != "" {
 		// Resolved here, so not a warning: external_id (the catalog's match)
