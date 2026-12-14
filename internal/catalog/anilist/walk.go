@@ -195,12 +195,22 @@ func (s *Source) walk(ctx context.Context, query string, vars map[string]any, em
 // a month as its days); only a single date past the cap is left short, with
 // a Warn. Titles already handed over are skipped, so a split window's first
 // 5,000 are not synced twice. A failed page skips the rest of its window
-// (see Problems), not the walk.
+// (see Problems), not the walk. When the run listens for its expected size
+// (DiscoverQuery.Expect), the windows are counted and split first
+// (count.go) and the walk takes the counted windows instead.
 func (s *Source) walkAll(ctx context.Context, kind taxonomy.MediaKind, em *emitter) error {
 	em.done = map[int]bool{}
 	before := len(s.problems.Skipped) + len(s.problems.Capped)
 	windows := startWindows(s.now().Year())
-	// Every window's total is a floor until the last one has given its own.
+	pl, err := s.counted(ctx, kind, windows, true)
+	if err != nil {
+		return err
+	}
+	if pl != nil {
+		windows = pl.windows
+	}
+	// Uncounted, every window's total is a floor until the last one has
+	// given its own.
 	s.expect.pending = 1 + len(windows)
 	s.expect.reached(0)
 	capped, err := s.walk(ctx, queryNoStartDate, map[string]any{"type": MediaType(kind)}, em.emit, s.expect.counted)
@@ -234,8 +244,18 @@ func (s *Source) walkYear(ctx context.Context, kind taxonomy.MediaKind, year int
 	em.done = map[int]bool{}
 	before := len(s.problems.Skipped) + len(s.problems.Capped)
 	w := window{year * 10000, (year + 1) * 10000}
-	if err := s.walkWindow(ctx, kind, w, em); err != nil {
+	pl, err := s.counted(ctx, kind, []window{w}, false)
+	if err != nil {
 		return err
+	}
+	parts := []window{w}
+	if pl != nil {
+		parts = pl.windows
+	}
+	for _, p := range parts {
+		if err := s.walkWindow(ctx, kind, p, em); err != nil {
+			return err
+		}
 	}
 	if left := len(s.problems.Skipped) + len(s.problems.Capped) - before; left > 0 {
 		s.Client.Log.Info(ctx, "Walked AniList's %s starting %s: %d titles, with %d windows skipped or cut short (listed at the end)", kind, w, len(em.done), left)

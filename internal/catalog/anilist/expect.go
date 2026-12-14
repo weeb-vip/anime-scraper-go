@@ -25,13 +25,23 @@ type expectation struct {
 	// unknown, which leaves the count a floor.
 	pending int
 	guess   int
+	// fixed: the count was made before the walk (count.go) and is final.
+	fixed bool
+	// sent is the last count reported, so a floor never goes down (a count
+	// that failed part way starts again from nothing).
+	sent int
 }
 
 // split is a window past the cap being walked as smaller ones: floor is its
 // own (capped) total, sum the totals of its parts so far.
 type split struct{ floor, sum int }
 
-func (e *expectation) on() bool { return e != nil && e.report != nil }
+func (e *expectation) on() bool { return e != nil && e.report != nil && !e.fixed }
+
+// restart forgets what was counted, keeping only what was sent.
+func (e *expectation) restart() {
+	*e = expectation{report: e.report, sent: e.sent}
+}
 
 // add counts a window's total once it is final.
 func (e *expectation) add(n int) {
@@ -94,5 +104,10 @@ func (e *expectation) count() (int, bool) {
 
 func (e *expectation) send() {
 	n, more := e.count()
+	if more {
+		// A floor: what was sent before still stands.
+		n = max(n, e.sent)
+	}
+	e.sent = n
 	e.report(n, more)
 }

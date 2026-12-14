@@ -95,8 +95,11 @@ anime-scraper taxonomy retag                             # re-derive media_tag f
   once it is known to be ours: titles skipped as not ours send no events.
   A sync also sends `run.expected` (`expected`, `more`) when it can say how
   many titles the run expects: AniList from its queries' `pageInfo.total`
-  (`anilist/expect.go`; `--all` and `--year` add each window's total as it
-  is reached, `more` while windows are left; `--updated-since` sends none),
+  (`anilist/expect.go`; `--all` and `--year` first count every start-date
+  window, one id a request, split at the cap as the walk would
+  (`anilist/count.go`), send the full count, then walk the counted windows;
+  if a count fails they add each window's total as it is reached, `more`
+  while windows are left; `--updated-since` sends none),
   a list of ids or refs (MangaUpdates) its length. MangaDex sends none: it
   is match-only, so its totals count records that are not ours. Readers
   that do not know an event type drop it (an older scraper-api logs a
