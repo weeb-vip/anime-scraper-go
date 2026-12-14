@@ -3,6 +3,7 @@ package catalog
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"sort"
 	"time"
@@ -37,10 +38,13 @@ type Plan struct {
 }
 
 // Merger builds anime/work rows field by field from every source's record of
-// a title, by the lists in precedence.go.
+// a title, by the precedence lists (field_precedence over precedence.go).
 type Merger struct {
 	Data  Data
 	Media MediaStore
+	// Precedence is the lists to merge by (a PrecedenceCache over
+	// field_precedence); nil merges by the compiled defaults.
+	Precedence PrecedenceSource
 	// Tagger receives the record's tags after the merge; nil skips tags.
 	Tagger taxonomy.Tagger
 	Log    logger.Logger
@@ -49,6 +53,88 @@ type Merger struct {
 	// Warn: inside a scrape item a Warn makes the item partial, for a record
 	// the scrape did not write.
 	QuietUnreadable bool
+}
+
+func (m *Merger) precedences(ctx context.Context) (Precedences, error) {
+	if m.Precedence == nil {
+		return nil, nil // the defaults
+	}
+	return m.Precedence.Get(ctx)
+}
+
+// CachedPrecedence is a PrecedenceSource that can hand over the lists it
+// holds without reading (PrecedenceCache).
+type CachedPrecedence interface {
+	PrecedenceSource
+	// Cached is the lists held (nil before the first read) and whether a
+	// read is due.
+	Cached() (p Precedences, due bool)
+}
+
+// errNeedPrecedence ends a title's transaction that reached a merge with no
+// lists held: they are read outside it and the title runs again.
+var errNeedPrecedence = errors.New("field precedence not read yet")
+
+// titlePrecedence is one title's lists inside its transaction: whatever the
+// cache held when it began, never a read (that would need a second pool
+// connection while the title holds one, and can wait forever on a pool every
+// title's transaction holds).
+type titlePrecedence struct {
+	lists Precedences
+	used  bool
+}
+
+func (t *titlePrecedence) Get(context.Context) (Precedences, error) {
+	t.used = true
+	if t.lists == nil {
+		return nil, errNeedPrecedence
+	}
+	return t.lists, nil
+}
+
+// withPrecedence runs title (one title's transaction) with m merging by the
+// lists, which are read only if the title reaches a merge, and never inside
+// title: a record that turns out not to be ours never reads them, and a
+// failure to read them never fails it.
+//
+// With a CachedPrecedence and a transaction, title runs on the lists held;
+// if it reaches a merge with none held it is rolled back, the lists are read
+// and it runs once more; if it used lists that are due a refresh, they are
+// refreshed after it (a failed refresh keeps them). Otherwise (no
+// transaction to roll back, or a plain source) the lists are read first.
+func (m *Merger) withPrecedence(ctx context.Context, hasTx bool, title func(m *Merger) error) error {
+	src, cached := m.Precedence.(CachedPrecedence)
+	if m.Precedence == nil || !cached || !hasTx {
+		if m.Precedence != nil {
+			if _, fixed := m.Precedence.(Precedences); !fixed {
+				p, err := m.Precedence.Get(ctx)
+				if err != nil {
+					return err
+				}
+				c := *m
+				c.Precedence = p
+				return title(&c)
+			}
+		}
+		return title(m)
+	}
+	for retried := false; ; retried = true {
+		lists, due := src.Cached()
+		tp := &titlePrecedence{lists: lists}
+		c := *m
+		c.Precedence = tp
+		err := title(&c)
+		if errors.Is(err, errNeedPrecedence) && !retried {
+			if _, err := src.Get(ctx); err != nil {
+				return err
+			}
+			continue
+		}
+		if err == nil && tp.used && due && lists != nil {
+			_, _ = src.Get(ctx) // refresh; a failure keeps the lists, and is warned once
+		}
+		return err
+	}
 }
 
 func (m *Merger) now() time.Time {
@@ -94,8 +180,8 @@ func (c Candidate) decides(f Field) bool {
 
 func (m *Merger) resolveWork(ctx context.Context, ref Ref) (string, error) {
 	e, err := m.Data.FindExternalID(ctx, string(taxonomy.MediaWork), ref.Source, ref.SourceID)
-	if err != nil || e == nil {
-		return "", err
+	if err != nil || e == nil || e.Retired() {
+		return "", err // a retired id matches nothing (scraper-api resolves the same way)
 	}
 	return e.MediaID, nil
 }
@@ -173,6 +259,12 @@ func (m *Merger) PlanValues(ctx context.Context, kind taxonomy.MediaKind, mediaI
 	}
 	sort.Strings(plan.Stale)
 
+	// One read of the lists per title: every field is decided by the same.
+	prec, err := m.precedences(ctx)
+	if err != nil {
+		return nil, err
+	}
+
 	rowDefault := taxonomy.SourceMyAnimeList
 	if isNew {
 		rowDefault = cand.Source
@@ -219,7 +311,7 @@ func (m *Merger) PlanValues(ctx context.Context, kind taxonomy.MediaKind, mediaI
 			}
 			winSrc, winVal = bestImage(cands, rowSrc, cur, cand.Source)
 		} else {
-			list := order(kind, f, stale)
+			list := prec.order(kind, f, stale)
 			for _, src := range list {
 				if v, ok := value(src); ok {
 					if _, partial := v.(PartialDate); partial {
