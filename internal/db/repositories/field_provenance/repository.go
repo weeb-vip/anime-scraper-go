@@ -67,7 +67,10 @@ func (r *FieldProvenanceRepository) SetLocked(ctx context.Context, kind, mediaID
 		INSERT INTO "field_provenance" ("media_kind", "media_id", "field", "source", "locked", "locked_by")
 		VALUES (?, ?, ?, ?, ?, CASE WHEN ? THEN ? END)
 		ON CONFLICT ("media_kind", "media_id", "field") DO UPDATE
-		SET "locked" = EXCLUDED."locked", "locked_by" = EXCLUDED."locked_by", "updated_at" = CURRENT_TIMESTAMP`,
+		SET "locked" = EXCLUDED."locked",
+		    "locked_by" = CASE WHEN "field_provenance"."locked" AND EXCLUDED."locked"
+		                       THEN "field_provenance"."locked_by" ELSE EXCLUDED."locked_by" END,
+		    "updated_at" = CURRENT_TIMESTAMP`,
 		kind, mediaID, field, source, locked, locked, LockedByScraper).Error
 }
 

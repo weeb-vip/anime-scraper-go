@@ -39,8 +39,8 @@ type Repository interface {
 	// one statement; it reports how many rows were written.
 	SetMany(ctx context.Context, kind, mediaID string, sources map[string]string) (int, error)
 	// SetLocked locks or unlocks a field, creating the row (with source) when
-	// there is none. A lock records LockedByScraper as locked_by; an unlock
-	// clears it.
+	// there is none. A new lock records LockedByScraper as locked_by; a row
+	// already locked keeps its locked_by; an unlock clears it.
 	SetLocked(ctx context.Context, kind, mediaID, field, source string, locked bool) error
 	// ClearSource deletes the title's unlocked rows naming source (its id
 	// was retired or removed, so it supplies nothing any more).
