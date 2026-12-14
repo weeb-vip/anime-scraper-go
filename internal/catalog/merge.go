@@ -142,8 +142,9 @@ func (m *Merger) PlanValues(ctx context.Context, kind taxonomy.MediaKind, mediaI
 	}{}
 	cands := map[string]Values{}
 	fetched := map[string]time.Time{}
-	// live is every source with a record for the title through a live
-	// external_id (plus the one being merged).
+	// live is every source with a readable record for the title through a
+	// live external_id (plus the one being merged): an unreadable record
+	// supports nothing. scraper-api's title view decides the same way.
 	live := map[string]bool{cand.Source: true}
 
 	if mediaID != "" {
@@ -166,7 +167,6 @@ func (m *Merger) PlanValues(ctx context.Context, kind taxonomy.MediaKind, mediaI
 			return nil, err
 		}
 		for _, sr := range stored {
-			live[sr.Source] = true
 			if sr.Source == cand.Source {
 				continue // the values being merged replace it
 			}
@@ -188,6 +188,7 @@ func (m *Merger) PlanValues(ctx context.Context, kind taxonomy.MediaKind, mediaI
 			}
 			cands[sr.Source] = vals
 			fetched[sr.Source] = sr.FetchedAt
+			live[sr.Source] = true
 		}
 	}
 
