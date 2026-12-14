@@ -42,6 +42,11 @@ type DiscoverQuery struct {
 	MalIDs []int
 	// Limit caps the refs returned; 0 = the source's default.
 	Limit int
+	// Expect, when set, hears how many titles the discovery expects in all,
+	// as far as the source can say (AniList's query totals); more is true
+	// while that can still grow, n then being a floor. A source that cannot
+	// say never calls it. The Syncer sets it (see ExpectProgress).
+	Expect func(n int, more bool)
 }
 
 // Source is one website or API.

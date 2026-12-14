@@ -66,6 +66,11 @@ type Tracker struct {
 	seenURLs  map[Kind]map[string]bool
 	deduped   int
 	startedAt time.Time
+	// expected and expectedMore are the last run.expected sent; expectedSet
+	// whether one was.
+	expected     int
+	expectedMore bool
+	expectedSet  bool
 }
 
 func NewTracker(run string, sink Sink, maxAttempts int, log LogFunc, now func() time.Time) *Tracker {
@@ -113,6 +118,21 @@ func (t *Tracker) RunStarted(command string, workers int) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	t.emit("run.started", &RunStarted{Command: command, Workers: workers})
+}
+
+// Expect reports how many items the run expects in all (run.expected), and
+// whether that can still grow. Only a change is sent.
+func (t *Tracker) Expect(n int, more bool) {
+	if n < 0 {
+		n = 0
+	}
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if t.expectedSet && t.expected == n && t.expectedMore == more {
+		return
+	}
+	t.expected, t.expectedMore, t.expectedSet = n, more, true
+	t.emit("run.expected", &RunExpected{Expected: n, More: more})
 }
 
 func (t *Tracker) nextID(kind Kind, d Data, u string) string {

@@ -93,6 +93,14 @@ anime-scraper taxonomy retag                             # re-derive media_tag f
   `anilist`, `mangadex`, `mangaupdates`; id `<kind>:<source id>`), through
   `catalog.TitleProgress`. A match-only source starts a title's item only
   once it is known to be ours: titles skipped as not ours send no events.
+  A sync also sends `run.expected` (`expected`, `more`) when it can say how
+  many titles the run expects: AniList from its queries' `pageInfo.total`
+  (`anilist/expect.go`; `--all` and `--year` add each window's total as it
+  is reached, `more` while windows are left; `--updated-since` sends none),
+  a list of ids or refs (MangaUpdates) its length. MangaDex sends none: it
+  is match-only, so its totals count records that are not ours. Readers
+  that do not know an event type drop it (an older scraper-api logs a
+  Warn per event and folds the rest).
 - `internal/logger/` — the log line format the admin panel parses
   (`[Scraper] - yy-MM-dd HH:mm:ss\tLEVEL [Service] [item:<id>] msg`). A Warn
   logged during a task makes that item "partial".

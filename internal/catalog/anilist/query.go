@@ -45,14 +45,14 @@ const queryByIDs = `query ($ids: [Int], $type: MediaType, $perPage: Int) {
 
 const querySeason = `query ($season: MediaSeason, $seasonYear: Int, $type: MediaType, $page: Int, $perPage: Int) {
   Page(page: $page, perPage: $perPage) {
-    pageInfo { hasNextPage }
+    pageInfo { hasNextPage total }
     media(season: $season, seasonYear: $seasonYear, type: $type, sort: ID) { ...media }
   }
 }` + mediaFields
 
 const queryUpdated = `query ($type: MediaType, $page: Int, $perPage: Int) {
   Page(page: $page, perPage: $perPage) {
-    pageInfo { hasNextPage }
+    pageInfo { hasNextPage total }
     media(type: $type, sort: UPDATED_AT_DESC) { ...media }
   }
 }` + mediaFields
@@ -74,7 +74,7 @@ func queryStartDates(greater, lesser bool) string {
 	}
 	return `query ($type: MediaType` + params + `, $page: Int, $perPage: Int) {
   Page(page: $page, perPage: $perPage) {
-    pageInfo { hasNextPage }
+    pageInfo { hasNextPage total }
     media(type: $type` + filters + `, sort: ID) { ...media }
   }
 }` + mediaFields
@@ -86,7 +86,7 @@ func queryStartDates(greater, lesser bool) string {
 // filter". Under 4,950 anime and 4,950 manga have none (page 100 was empty).
 const queryNoStartDate = `query ($type: MediaType, $page: Int, $perPage: Int) {
   Page(page: $page, perPage: $perPage) {
-    pageInfo { hasNextPage }
+    pageInfo { hasNextPage total }
     media(type: $type, startDate: null, sort: ID) { ...media }
   }
 }` + mediaFields
@@ -95,7 +95,7 @@ const queryNoStartDate = `query ($type: MediaType, $page: Int, $perPage: Int) {
 // Paged: AniList can have two titles for one MAL id.
 const queryByMalIDs = `query ($malIDs: [Int], $type: MediaType, $page: Int, $perPage: Int) {
   Page(page: $page, perPage: $perPage) {
-    pageInfo { hasNextPage }
+    pageInfo { hasNextPage total }
     media(idMal_in: $malIDs, type: $type, sort: ID) { ...media }
   }
 }` + mediaFields

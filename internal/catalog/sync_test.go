@@ -211,3 +211,45 @@ func TestRecordTitle(t *testing.T) {
 	assert.Equal(t, "English 1", animeRecord("1", "").Title())
 	assert.Equal(t, "", (&Record{}).Title())
 }
+
+// expectingProgress is a recordingProgress that also hears the expected
+// title count.
+type expectingProgress struct {
+	recordingProgress
+	expects [][2]any
+}
+
+func (p *expectingProgress) Expect(n int, more bool) { p.expects = append(p.expects, [2]any{n, more}) }
+
+// A source that lists its refs (MangaUpdates' crosswalked works) or a run
+// given ids knows its count up front; a limit caps it.
+func TestSyncReportsExpectedTitles(t *testing.T) {
+	src := &fakeSource{records: map[string]*Record{"1": animeRecord("1", ""), "2": animeRecord("2", ""), "3": animeRecord("3", "")}}
+	run := func(opts SyncOptions) [][2]any {
+		s, _, _ := newSyncer(src, quietLog())
+		p := &expectingProgress{}
+		s.Progress = p
+		_, err := s.Run(context.Background(), opts)
+		require.NoError(t, err)
+		return p.expects
+	}
+	assert.Equal(t, [][2]any{{3, false}}, run(SyncOptions{Query: DiscoverQuery{Kind: taxonomy.MediaAnime}}), "the listed refs")
+	assert.Equal(t, [][2]any{{2, false}}, run(SyncOptions{Query: DiscoverQuery{Kind: taxonomy.MediaAnime, Limit: 2}}), "capped at the limit")
+	assert.Equal(t, [][2]any{{2, false}}, run(SyncOptions{Query: DiscoverQuery{Kind: taxonomy.MediaAnime}, IDs: []string{"1", "3"}}), "the ids given")
+
+	// A progress that does not take counts is not asked.
+	s, _, _ := newSyncer(src, quietLog())
+	s.Progress = &recordingProgress{}
+	_, err := s.Run(context.Background(), SyncOptions{Query: DiscoverQuery{Kind: taxonomy.MediaAnime}})
+	require.NoError(t, err)
+}
+
+func TestExpecterCapsAFloorAtTheLimit(t *testing.T) {
+	p := &expectingProgress{}
+	e := expecter(p, 100)
+	e(40, true)
+	e(150, true)
+	assert.Equal(t, [][2]any{{40, true}, {100, false}}, p.expects, "a floor past the limit is the limit, settled")
+	assert.Nil(t, expecter(&recordingProgress{}, 0))
+	assert.Nil(t, expecter(nil, 0))
+}

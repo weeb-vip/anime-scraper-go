@@ -176,3 +176,31 @@ func TestDropFailsWithoutRetryOrLogLine(t *testing.T) {
 	assert.False(t, last.WillRetry)
 	assert.Equal(t, "not run, the run stopped: blocked", last.Error)
 }
+
+// run.expected is the contract with scraper-api's fold: {expected, more},
+// sent only when the estimate changes.
+func TestTrackerExpectSendsChangesOnly(t *testing.T) {
+	sink := &memSink{}
+	tr := NewTracker("scrape-anilist-x", sink, 1, nil, fixedClock())
+	tr.RunStarted("sync anilist --all", 1)
+	tr.Expect(120, true)
+	tr.Expect(120, true) // no change: not sent
+	tr.Expect(4870, true)
+	tr.Expect(4870, false)
+	tr.Expect(-3, false) // never negative
+
+	events := sink.json(t)
+	require.Len(t, events, 5)
+	want := []struct {
+		n    float64
+		more bool
+	}{{120, true}, {4870, true}, {4870, false}, {0, false}}
+	for i, w := range want {
+		e := events[i+1]
+		assert.Equal(t, "run.expected", e["ev"])
+		assert.EqualValues(t, EventVersion, e["v"])
+		assert.EqualValues(t, i+2, e["seq"])
+		assert.Equal(t, w.n, e["expected"])
+		assert.Equal(t, w.more, e["more"])
+	}
+}

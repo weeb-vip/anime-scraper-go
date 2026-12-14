@@ -36,6 +36,8 @@ type Source struct {
 	Now func() time.Time
 
 	problems Problems
+	// expect is the running discovery's expected-title count.
+	expect *expectation
 }
 
 func NewSource(c *Client) *Source {
@@ -107,6 +109,10 @@ type page struct {
 	Page struct {
 		PageInfo struct {
 			HasNextPage bool `json:"hasNextPage"`
+			// Total is how many titles the query has, read as at most
+			// MaxResults: AniList reads 5000 for any bigger set. Nil when
+			// the answer leaves it out.
+			Total *int `json:"total"`
 		} `json:"pageInfo"`
 		Media []json.RawMessage `json:"media"`
 	} `json:"Page"`
@@ -167,6 +173,7 @@ func (s *Source) Discover(ctx context.Context, q catalog.DiscoverQuery) ([]catal
 func (s *Source) DiscoverRecords(ctx context.Context, q catalog.DiscoverQuery, fn func(catalog.Fetched) error) error {
 	vars := map[string]any{"type": MediaType(q.Kind)}
 	s.problems = Problems{}
+	s.expect = &expectation{report: q.Expect}
 	em := &emitter{ctx: ctx, src: s, fn: fn, limit: q.Limit}
 	var err error
 	switch {
@@ -186,14 +193,18 @@ func (s *Source) DiscoverRecords(ctx context.Context, q catalog.DiscoverQuery, f
 		}
 		vars["season"], vars["seasonYear"] = season, year
 		var capped bool
-		capped, err = s.walk(ctx, querySeason, vars, em.emit)
+		// One query: past the cap the rest are not synced, so its total
+		// (read as at most the cap) is the whole run.
+		capped, err = s.walk(ctx, querySeason, vars, em.emit, s.expect.counted)
 		if capped {
 			s.capped(ctx, fmt.Sprintf("%s titles in %s", q.Kind, q.Season), "")
 		}
 	case q.UpdatedSince != nil:
 		em.since = q.UpdatedSince
 		var capped bool
-		capped, err = s.walk(ctx, queryUpdated, vars, em.emit)
+		// No expected count: the query is every title, newest change first,
+		// and the walk stops at the first one older than since.
+		capped, err = s.walk(ctx, queryUpdated, vars, em.emit, nil)
 		if capped {
 			s.capped(ctx, fmt.Sprintf("%s titles changed since %s", q.Kind, q.UpdatedSince.UTC().Format(time.RFC3339)),
 				" (sync anilist --all walks everything)")

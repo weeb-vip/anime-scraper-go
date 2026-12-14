@@ -27,7 +27,13 @@ func newSyncTracker(run string, sink progress.Sink, log logger.Logger) *progress
 	return progress.NewTracker(run, sink, 1, logger.TrackerLog(log), nil)
 }
 
-var _ catalog.TitleProgress = syncProgress{}
+var (
+	_ catalog.TitleProgress  = syncProgress{}
+	_ catalog.ExpectProgress = syncProgress{}
+)
+
+// Expect sends the run's expected title count (run.expected).
+func (p syncProgress) Expect(n int, more bool) { p.tracker.Expect(n, more) }
 
 func (p syncProgress) Begin(ctx context.Context, rec *catalog.Record) (context.Context, func(error)) {
 	q := p.tracker.Enqueue(ctx, progress.Data{

@@ -113,6 +113,18 @@ type ItemFailed struct {
 	Ms         int64        `json:"ms"`
 }
 
+// RunExpected is how many items the run expects in all, when its source can
+// say (an AniList sync reads its queries' totals). Sent when the estimate
+// changes; the newest one stands. More is true while the estimate can still
+// grow (windows of a full walk not reached yet, or a window being walked
+// again in parts): Expected is then a floor. Added in v1 as a new event
+// type: a reader that does not know it drops it and loses nothing else.
+type RunExpected struct {
+	Base
+	Expected int  `json:"expected"`
+	More     bool `json:"more"`
+}
+
 type RunSummary struct {
 	Base
 	Known   int `json:"known"`
