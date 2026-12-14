@@ -185,8 +185,15 @@ func TestFieldProvenanceRepository(t *testing.T) {
 	require.Len(t, rows, 1)
 	assert.Equal(t, "myanimelist", rows[0].Source, "SetLocked on an existing row keeps its source")
 	assert.True(t, rows[0].Locked)
+	lockedBy := func() *string {
+		return rawString(t, `SELECT locked_by FROM field_provenance WHERE media_kind = 'anime' AND media_id = ? AND field = 'synopsis'`, id)
+	}
+	require.NotNil(t, lockedBy())
+	assert.Equal(t, field_provenance.LockedByScraper, *lockedBy(), "a lock made here names the scraper")
+	assert.Equal(t, field_provenance.LockedByScraper, *rows[0].LockedBy)
 
 	require.NoError(t, repo.SetLocked(ctx(), "anime", id, "synopsis", "admin", false))
+	assert.Nil(t, lockedBy(), "unlocking clears who locked it")
 	ok, err = repo.Set(ctx(), "anime", id, "synopsis", "anilist")
 	require.NoError(t, err)
 	assert.True(t, ok)

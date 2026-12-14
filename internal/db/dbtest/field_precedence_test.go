@@ -41,7 +41,8 @@ func TestFieldPrecedenceSeedAndOverride(t *testing.T) {
 	assert.Equal(t, catalog.DefaultPrecedences(), defaults, "default_sources (after every migration) is precedence.go")
 
 	require.NoError(t, database.DB.Exec(`UPDATE field_precedence SET sources = '{myanimelist,anilist}', updated_by = 'admin@example.com' WHERE media_kind = 'anime' AND field = 'synopsis'`).Error)
-	got := catalog.NewPrecedenceCache(svc, logger.New(logger.LevelError, io.Discard)).Get(ctx())
+	got, err := catalog.NewPrecedenceCache(svc, logger.New(logger.LevelError, io.Discard)).Get(ctx())
+	require.NoError(t, err)
 	assert.Equal(t, []string{"myanimelist", "anilist"}, got.For(taxonomy.MediaAnime, catalog.FieldSynopsis))
 
 	// The seed is idempotent and never overwrites an admin's row.

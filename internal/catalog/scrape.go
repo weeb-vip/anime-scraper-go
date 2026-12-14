@@ -72,8 +72,12 @@ func (s *ScrapeMerge) MergedColumns(kind taxonomy.MediaKind) []string {
 // would join it to the wrong one. Plan.Foreign names that title: the
 // scraper matches by external_id first, so scraping again converges on it.
 func (s *ScrapeMerge) Merge(ctx context.Context, mediaID string, rec *Record, vals Values, isNew bool) (*Plan, error) {
+	s, err := s.pinned(ctx)
+	if err != nil {
+		return nil, err
+	}
 	var plan *Plan
-	err := inTitleTx(ctx, s.Tx, s.repos(), s.Log, refString(rec.Ref), func() context.Context { return ctx }, func(r Repos, buf *txLog) error {
+	err = inTitleTx(ctx, s.Tx, s.repos(), s.Log, refString(rec.Ref), func() context.Context { return ctx }, func(r Repos, buf *txLog) error {
 		var err error
 		plan, err = s.on(r, buf).merge(ctx, mediaID, rec, vals, isNew)
 		return err
@@ -113,9 +117,13 @@ func (s *ScrapeMerge) merge(ctx context.Context, mediaID string, rec *Record, va
 // field alone: what a scraper does when it learns one fact about a title
 // from another page (the manga page naming the anime adapted from it).
 func (s *ScrapeMerge) SetField(ctx context.Context, kind taxonomy.MediaKind, mediaID, source string, f Field, v any) (*Plan, error) {
+	s, err := s.pinned(ctx)
+	if err != nil {
+		return nil, err
+	}
 	var plan *Plan
 	what := fmt.Sprintf("%s %s %s from %s", kind, mediaID, Column(kind, f), source)
-	err := inTitleTx(ctx, s.Tx, s.repos(), s.Log, what, func() context.Context { return ctx }, func(r Repos, buf *txLog) error {
+	err = inTitleTx(ctx, s.Tx, s.repos(), s.Log, what, func() context.Context { return ctx }, func(r Repos, buf *txLog) error {
 		m := s.Merger.on(r, buf)
 		var err error
 		if plan, err = m.PlanValues(ctx, kind, mediaID, Candidate{Source: source, Values: Values{f: v}, Only: []Field{f}}, false); err != nil {
@@ -128,6 +136,18 @@ func (s *ScrapeMerge) SetField(ctx context.Context, kind taxonomy.MediaKind, med
 	}
 	s.logPlan(ctx, Ref{Kind: kind, Source: source}, plan)
 	return plan, nil
+}
+
+// pinned is s with its merger's precedence lists read now, before the
+// title's transaction (see Merger.pinned).
+func (s *ScrapeMerge) pinned(ctx context.Context) (*ScrapeMerge, error) {
+	m, err := s.Merger.pinned(ctx)
+	if err != nil || m == s.Merger {
+		return s, err
+	}
+	c := *s
+	c.Merger = m
+	return &c, nil
 }
 
 // repos are the ScrapeMerge's own (outside a transaction).

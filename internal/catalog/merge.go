@@ -54,11 +54,31 @@ type Merger struct {
 	QuietUnreadable bool
 }
 
-func (m *Merger) precedences(ctx context.Context) Precedences {
+func (m *Merger) precedences(ctx context.Context) (Precedences, error) {
 	if m.Precedence == nil {
-		return nil // the defaults
+		return nil, nil // the defaults
 	}
 	return m.Precedence.Get(ctx)
+}
+
+// pinned is m merging by the lists as they are now. Callers take it before
+// a title's transaction opens: reading field_precedence needs a pool
+// connection of its own, and one taken inside the transaction can wait
+// forever on a pool every title's transaction holds.
+func (m *Merger) pinned(ctx context.Context) (*Merger, error) {
+	if m.Precedence == nil {
+		return m, nil
+	}
+	if _, fixed := m.Precedence.(Precedences); fixed {
+		return m, nil
+	}
+	p, err := m.Precedence.Get(ctx)
+	if err != nil {
+		return nil, err
+	}
+	c := *m
+	c.Precedence = p
+	return &c, nil
 }
 
 func (m *Merger) now() time.Time {
@@ -184,7 +204,10 @@ func (m *Merger) PlanValues(ctx context.Context, kind taxonomy.MediaKind, mediaI
 	sort.Strings(plan.Stale)
 
 	// One read of the lists per title: every field is decided by the same.
-	prec := m.precedences(ctx)
+	prec, err := m.precedences(ctx)
+	if err != nil {
+		return nil, err
+	}
 
 	rowDefault := taxonomy.SourceMyAnimeList
 	if isNew {

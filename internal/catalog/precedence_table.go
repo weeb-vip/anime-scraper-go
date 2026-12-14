@@ -8,6 +8,8 @@ import (
 	"sync"
 	"time"
 
+	"golang.org/x/sync/singleflight"
+
 	"github.com/weeb-vip/anime-scraper-go/internal/db/repositories/field_precedence"
 	"github.com/weeb-vip/anime-scraper-go/internal/logger"
 	"github.com/weeb-vip/anime-scraper-go/internal/taxonomy"
@@ -41,15 +43,16 @@ func (p Precedences) For(kind taxonomy.MediaKind, f Field) []string {
 }
 
 // Get makes a fixed Precedences a PrecedenceSource.
-func (p Precedences) Get(context.Context) Precedences { return p }
+func (p Precedences) Get(context.Context) (Precedences, error) { return p, nil }
 
 func (p Precedences) order(kind taxonomy.MediaKind, f Field, stale map[string]bool) []string {
 	return demote(p.For(kind, f), stale)
 }
 
-// PrecedenceSource hands the merger the lists to apply.
+// PrecedenceSource hands the merger the lists to apply; an error when
+// there are none it may use.
 type PrecedenceSource interface {
-	Get(ctx context.Context) Precedences
+	Get(ctx context.Context) (Precedences, error)
 }
 
 // ResolvePrecedences lays rows over the defaults. What it cannot use it
@@ -108,30 +111,55 @@ type PrecedenceStore interface {
 	All(ctx context.Context) ([]field_precedence.FieldPrecedence, error)
 }
 
-// PrecedenceTTL is how long a PrecedenceCache keeps the lists before reading
-// field_precedence again: an admin's change reaches a running sync or
-// scrape within it.
-const PrecedenceTTL = time.Minute
+const (
+	// PrecedenceTTL is how long a PrecedenceCache keeps the lists before
+	// reading field_precedence again: an admin's change reaches a running
+	// sync or scrape within it.
+	PrecedenceTTL = time.Minute
+	// PrecedenceReadTimeout bounds one read of field_precedence.
+	PrecedenceReadTimeout = 10 * time.Second
+	// PrecedenceRetryBackoff is the wait before retrying a failed read:
+	// once within a title when the lists were never read, and before the
+	// next refresh after a failed one.
+	PrecedenceRetryBackoff = 2 * time.Second
+)
 
-// PrecedenceCache is the PrecedenceSource over field_precedence: read on
-// first use and again once TTL has passed. When the read fails it keeps
-// what it had (the defaults before any read succeeded) and tries again after
-// TTL.
+// PrecedenceCache is the PrecedenceSource over field_precedence.
+//
+// The lists are read on first use and again once TTL has passed. Callers
+// take them before a title's transaction opens (Merger.pinned), so a read
+// never needs a second pool connection while the title holds one. A
+// refresh does not hold the cache while it reads: one caller reads (with
+// its own timeout, not the caller's cancellation) and everyone else keeps
+// the lists they had. A failed refresh keeps those lists and is retried
+// after PrecedenceRetryBackoff.
+//
+// Until a read has succeeded there are no lists: Get retries once after the
+// backoff and then fails, and the title fails with it, rather than merging
+// by the compiled defaults and overwriting what an admin set. The next
+// title tries again.
 //
 // It logs with no item in the context: a bad row is the admin's to fix, not
 // a reason to mark whichever title happened to trigger the read partial.
-// Each problem with the rows is logged once per process.
+// Each problem with the rows is logged once while it lasts (again if it
+// comes back after a read without it).
 type PrecedenceCache struct {
 	Store PrecedenceStore
 	Log   logger.Logger
 	// TTL defaults to PrecedenceTTL.
 	TTL time.Duration
 	Now func() time.Time
+	// Sleep waits d (tests replace it); nil sleeps, or returns early when
+	// ctx ends.
+	Sleep func(ctx context.Context, d time.Duration) error
 
-	mu     sync.Mutex
-	cur    Precedences
-	loaded time.Time
-	warned map[string]bool
+	mu         sync.Mutex
+	cur        Precedences
+	loaded     time.Time // the last successful read
+	retryAt    time.Time // no refresh before this, after a failed one
+	refreshing bool
+	warned     map[string]bool
+	first      singleflight.Group
 }
 
 // NewPrecedenceCache is a PrecedenceCache over store.
@@ -153,45 +181,97 @@ func (c *PrecedenceCache) ttl() time.Duration {
 	return PrecedenceTTL
 }
 
-func (c *PrecedenceCache) Get(ctx context.Context) Precedences {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	now := c.now()
-	if c.cur != nil && now.Sub(c.loaded) < c.ttl() {
-		return c.cur
+func (c *PrecedenceCache) sleep(ctx context.Context, d time.Duration) error {
+	if c.Sleep != nil {
+		return c.Sleep(ctx, d)
 	}
-	// Set before the read, so a failing read is retried once per TTL rather
-	// than once per title.
-	c.loaded = now
-	rows, err := c.Store.All(ctx)
-	if err != nil {
-		if c.cur == nil {
-			c.cur = DefaultPrecedences()
-		}
-		c.warn(fmt.Sprintf("field_precedence unreadable, merging by the lists read before (or the defaults): %s", err), false)
-		return c.cur
+	t := time.NewTimer(d)
+	defer t.Stop()
+	select {
+	case <-t.C:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
 	}
-	p, problems := ResolvePrecedences(rows)
-	for _, msg := range problems {
-		c.warn(msg, true)
-	}
-	c.cur = p
-	return p
 }
 
-// warn logs msg without an item; once only when once is set.
-func (c *PrecedenceCache) warn(msg string, once bool) {
-	if c.Log == nil {
-		return
-	}
-	if once {
-		if c.warned[msg] {
-			return
+func (c *PrecedenceCache) Get(ctx context.Context) (Precedences, error) {
+	c.mu.Lock()
+	if c.cur != nil {
+		cur := c.cur
+		now := c.now()
+		if now.Sub(c.loaded) < c.ttl() || c.refreshing || now.Before(c.retryAt) {
+			c.mu.Unlock()
+			return cur, nil
 		}
-		if c.warned == nil {
-			c.warned = map[string]bool{}
+		c.refreshing = true
+		c.mu.Unlock()
+		// This caller refreshes; the others keep cur meanwhile.
+		p, err := c.read(ctx)
+		c.mu.Lock()
+		defer c.mu.Unlock()
+		c.refreshing = false
+		if err != nil {
+			c.retryAt = c.now().Add(PrecedenceRetryBackoff)
+			c.warnLocked(fmt.Sprintf("field_precedence unreadable, merging by the lists read before: %s", err))
+			return c.cur, nil
 		}
-		c.warned[msg] = true
+		return p, nil
 	}
-	c.Log.Warn(context.Background(), "%s", msg)
+	c.mu.Unlock()
+
+	// Never read: one read at a time, shared by everyone waiting.
+	v, err, _ := c.first.Do("first", func() (any, error) {
+		p, err := c.read(ctx)
+		if err == nil {
+			return p, nil
+		}
+		if serr := c.sleep(ctx, PrecedenceRetryBackoff); serr != nil {
+			return nil, err
+		}
+		return c.read(ctx)
+	})
+	if err != nil {
+		c.mu.Lock()
+		c.warnLocked(fmt.Sprintf("field_precedence unreadable and never read: not merging: %s", err))
+		c.mu.Unlock()
+		return nil, fmt.Errorf("field precedence unreadable (never read, so not merging by the compiled defaults): %w", err)
+	}
+	return v.(Precedences), nil
+}
+
+// read reads and resolves the rows, and on success stores them. It runs
+// without the caller's cancellation (a shared read) but with its own
+// timeout.
+func (c *PrecedenceCache) read(ctx context.Context) (Precedences, error) {
+	rctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), PrecedenceReadTimeout)
+	defer cancel()
+	rows, err := c.Store.All(rctx)
+	if err != nil {
+		return nil, err
+	}
+	p, problems := ResolvePrecedences(rows)
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.cur, c.loaded, c.retryAt = p, c.now(), time.Time{}
+	// Warned is the problems of this read: one still there is not repeated,
+	// one gone is forgotten (and warned again if it comes back).
+	still := map[string]bool{}
+	for _, msg := range problems {
+		if !c.warned[msg] {
+			c.logWarn(msg)
+		}
+		still[msg] = true
+	}
+	c.warned = still
+	return p, nil
+}
+
+// warnLocked logs msg (a read failure); c.mu is held.
+func (c *PrecedenceCache) warnLocked(msg string) { c.logWarn(msg) }
+
+func (c *PrecedenceCache) logWarn(msg string) {
+	if c.Log != nil {
+		c.Log.Warn(context.Background(), "%s", msg)
+	}
 }

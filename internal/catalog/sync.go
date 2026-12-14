@@ -419,11 +419,21 @@ func (s *Syncer) fetch(ctx context.Context, ref Ref) (Fetched, error) {
 // per title, and a title that fails leaves nothing behind. Its counts reach
 // sum, and its log lines the log, only once it committed (see inTitleTx).
 func (s *Syncer) syncOne(ctx context.Context, f Fetched, dryRun bool, sum *Summary, begin func() context.Context) error {
+	// The precedence lists before the transaction (see Merger.pinned).
+	merger, err := s.Merger.pinned(ctx)
+	if err != nil {
+		return err
+	}
+	if merger != s.Merger {
+		c := *s
+		c.Merger = merger
+		s = &c
+	}
 	if dryRun {
 		return s.syncTitle(ctx, f, true, sum, begin)
 	}
 	var title Summary
-	err := inTitleTx(ctx, s.Tx, s.repos(), s.Log, refString(f.Record.Ref), begin, func(r Repos, buf *txLog) error {
+	err = inTitleTx(ctx, s.Tx, s.repos(), s.Log, refString(f.Record.Ref), begin, func(r Repos, buf *txLog) error {
 		title = Summary{}
 		return s.on(r, buf).syncTitle(ctx, f, false, &title, begin)
 	})

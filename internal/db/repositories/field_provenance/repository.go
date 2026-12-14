@@ -64,11 +64,11 @@ func (r *FieldProvenanceRepository) SetMany(ctx context.Context, kind, mediaID s
 
 func (r *FieldProvenanceRepository) SetLocked(ctx context.Context, kind, mediaID, field, source string, locked bool) error {
 	return r.db.DB.WithContext(ctx).Exec(`
-		INSERT INTO "field_provenance" ("media_kind", "media_id", "field", "source", "locked")
-		VALUES (?, ?, ?, ?, ?)
+		INSERT INTO "field_provenance" ("media_kind", "media_id", "field", "source", "locked", "locked_by")
+		VALUES (?, ?, ?, ?, ?, CASE WHEN ? THEN ? END)
 		ON CONFLICT ("media_kind", "media_id", "field") DO UPDATE
-		SET "locked" = EXCLUDED."locked", "updated_at" = CURRENT_TIMESTAMP`,
-		kind, mediaID, field, source, locked).Error
+		SET "locked" = EXCLUDED."locked", "locked_by" = EXCLUDED."locked_by", "updated_at" = CURRENT_TIMESTAMP`,
+		kind, mediaID, field, source, locked, locked, LockedByScraper).Error
 }
 
 func (r *FieldProvenanceRepository) ClearSource(ctx context.Context, kind, mediaID, source string) error {

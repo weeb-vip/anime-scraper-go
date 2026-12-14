@@ -52,6 +52,7 @@ SELECT d.kind, d.field, d.sources::text[], d.sources::text[] FROM (VALUES
 ) AS d (kind, field, sources)
 ON CONFLICT ("media_kind", "field") DO NOTHING;
 
--- Who locked a field (an admin's email, as the admin panel's proxy forwards
--- it); NULL for locks made before this column and for unlocked rows.
+-- Who locked a field: an admin's email (scraper-api, as the admin panel's
+-- proxy forwards it) or 'scraper' (a lock made by anime-scraper-go). Every
+-- unlock clears it; NULL also for locks made before this column.
 ALTER TABLE "field_provenance" ADD COLUMN IF NOT EXISTS "locked_by" varchar(200);

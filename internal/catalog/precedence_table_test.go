@@ -116,35 +116,31 @@ func TestPrecedenceCacheRefreshesAfterTTL(t *testing.T) {
 	c := NewPrecedenceCache(store, logger.New(logger.LevelDebug, &logs))
 	c.Now = func() time.Time { return clock }
 	ctx := context.Background()
+	get := func() Precedences { p, err := c.Get(ctx); require.NoError(t, err); return p }
 
-	assert.Equal(t, []string{"myanimelist"}, c.Get(ctx).For(taxonomy.MediaAnime, FieldSynopsis))
-	c.Get(ctx)
+	assert.Equal(t, []string{"myanimelist"}, get().For(taxonomy.MediaAnime, FieldSynopsis))
+	get()
 	assert.Equal(t, 1, store.reads, "cached within the TTL")
 
 	store.rows = []field_precedence.FieldPrecedence{row("anime", "synopsis", "anilist", "bogus")}
 	clock = clock.Add(PrecedenceTTL)
-	assert.Equal(t, []string{"anilist"}, c.Get(ctx).For(taxonomy.MediaAnime, FieldSynopsis))
+	assert.Equal(t, []string{"anilist"}, get().For(taxonomy.MediaAnime, FieldSynopsis))
 	assert.Equal(t, 2, store.reads)
 
-	// A failed read keeps the last lists, and is retried after the TTL.
+	// A failed read keeps the last lists, and is retried after the backoff.
 	store.err = errors.New("connection refused")
 	clock = clock.Add(PrecedenceTTL)
-	assert.Equal(t, []string{"anilist"}, c.Get(ctx).For(taxonomy.MediaAnime, FieldSynopsis))
-	c.Get(ctx)
+	assert.Equal(t, []string{"anilist"}, get().For(taxonomy.MediaAnime, FieldSynopsis))
+	get()
 	assert.Equal(t, 3, store.reads)
 
 	// The same bad row is warned about once.
 	store.err = nil
 	clock = clock.Add(PrecedenceTTL)
-	c.Get(ctx)
+	get()
 	assert.Equal(t, 1, strings.Count(logs.String(), `unknown source "bogus"`))
 	assert.Equal(t, 1, strings.Count(logs.String(), "field_precedence unreadable"))
 	assert.NotContains(t, logs.String(), "[item:", "never counted against an item")
-}
-
-func TestPrecedenceCacheFirstReadFailingUsesDefaults(t *testing.T) {
-	c := NewPrecedenceCache(&fakePrecedenceStore{err: errors.New("no table")}, quietLog())
-	assert.Equal(t, DefaultPrecedences(), c.Get(context.Background()))
 }
 
 func TestNilPrecedenceIsTheDefaults(t *testing.T) {
