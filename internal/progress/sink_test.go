@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"sync"
 	"testing"
 
@@ -44,8 +45,9 @@ func TestJetStreamSinkSendsInOrderWithMsgIDs(t *testing.T) {
 	}
 	sink.Flush()
 	require.Len(t, pub.ids, 6)
-	assert.Equal(t, "r-1", pub.ids[0])
-	assert.Equal(t, "r-6", pub.ids[5])
+	base := seqBase(fixedClock()())
+	assert.Equal(t, fmt.Sprintf("r-%d", base+1), pub.ids[0])
+	assert.Equal(t, fmt.Sprintf("r-%d", base+6), pub.ids[5])
 	assert.True(t, pub.closed)
 }
 
