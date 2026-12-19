@@ -241,7 +241,6 @@ func TestCastScraper_QueuesCharacterAndVoiceActor(t *testing.T) {
 	assert.Equal(t, []csStaffLink{{"char-Elric, Edward", "staff-Park,Romi", "Elric, Edward", "Romi", "Park"}}, h.anime.staffLinks)
 	assert.Empty(t, h.log.at(logger.LevelWarn))
 	assert.Equal(t, []string{"https://myanimelist.net/anime/5114/characters"}, h.loader.loaded)
-	assert.False(t, h.loader.opts[0].BlockScripts, "the Node scraper did not block scripts on the cast page")
 }
 
 func TestCastScraper_RealPage(t *testing.T) {

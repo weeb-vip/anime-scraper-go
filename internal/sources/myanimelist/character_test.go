@@ -7,6 +7,7 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"github.com/weeb-vip/anime-scraper-go/internal/fetch"
 
 	"github.com/weeb-vip/anime-scraper-go/internal/db/repositories/anime_character"
 	"github.com/weeb-vip/anime-scraper-go/internal/logger"
@@ -37,7 +38,7 @@ func TestCharacterScraper_SavesProfileAndRow(t *testing.T) {
 		AnimeID: &animeID, Name: "Elric, Edward", Title: &title, Role: "Main", Summary: &summary,
 	}}, h.anime.characters)
 	assert.Empty(t, h.log.at(logger.LevelWarn))
-	assert.False(t, h.loader.opts[0].BlockScripts)
+	assert.Equal(t, fetch.RenderUnset, h.loader.opts[0].Render, "left to MAL's profile")
 }
 
 func TestCharacterScraper_FromMangaOnlyUpdatesProfile(t *testing.T) {

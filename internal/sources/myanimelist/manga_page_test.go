@@ -37,9 +37,6 @@ type mangaFakeLoader struct {
 
 func (l *mangaFakeLoader) Load(_ context.Context, url string, opts fetch.Options) (*fetch.Page, error) {
 	l.urls = append(l.urls, url)
-	if !opts.BlockScripts {
-		return nil, errors.New("handler did not block scripts")
-	}
 	if l.err != nil {
 		return nil, l.err
 	}

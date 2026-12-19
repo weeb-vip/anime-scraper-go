@@ -51,26 +51,32 @@ type Services struct {
 // FetcherFactory builds the page fetcher for a run.
 type FetcherFactory func(opts RunOptions) (fetch.Fetcher, error)
 
-// NewFetcherFactory picks the fetcher from config: a headless browser (the
-// default, as the Node scraper) or plain HTTP.
+// NewFetcherFactory picks the fetcher from config: auto (the default: a
+// plain GET for server-rendered pages, a browser started only for pages that
+// need one), a headless browser for every page, or plain HTTP for every page.
 func NewFetcherFactory(cfg config.Config) FetcherFactory {
 	return func(opts RunOptions) (fetch.Fetcher, error) {
-		var f fetch.Fetcher
-		switch strings.ToLower(cfg.FetchConfig.Mode) {
-		case "http":
-			f = fetch.NewHTTPFetcher(cfg.FetchConfig.UserAgent)
-		case "", "browser":
-			bf, err := fetch.NewBrowserFetcher(fetch.BrowserOptions{
+		newBrowser := func() (fetch.Fetcher, error) {
+			return fetch.NewBrowserFetcher(fetch.BrowserOptions{
 				ExecutablePath: cfg.BrowserConfig.ExecutablePath,
 				Headless:       opts.Headless,
 				Pages:          opts.Concurrency,
 			})
+		}
+		var f fetch.Fetcher
+		switch strings.ToLower(cfg.FetchConfig.Mode) {
+		case "", "auto":
+			f = fetch.NewAutoFetcher(fetch.NewHTTPFetcher(cfg.FetchConfig.UserAgent), newBrowser)
+		case "http":
+			f = fetch.NewHTTPFetcher(cfg.FetchConfig.UserAgent)
+		case "browser":
+			bf, err := newBrowser()
 			if err != nil {
 				return nil, err
 			}
 			f = bf
 		default:
-			return nil, fmt.Errorf("unknown FETCH_MODE %q (want browser or http)", cfg.FetchConfig.Mode)
+			return nil, fmt.Errorf("unknown FETCH_MODE %q (want auto, browser or http)", cfg.FetchConfig.Mode)
 		}
 		return fetch.NewRateLimited(f, cfg.FetchConfig.RequestsPerSecond), nil
 	}

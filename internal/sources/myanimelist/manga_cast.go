@@ -38,7 +38,7 @@ func (s *mangaCastScraper) Handle(ctx context.Context, data progress.Data) error
 		return nil
 	}
 
-	page, err := d.Loader.Load(ctx, url+"/characters", fetch.Options{BlockScripts: true})
+	page, err := d.Loader.Load(ctx, url+"/characters", fetch.Options{})
 	if err != nil {
 		d.Log.Warn(ctx, "Session error accessing %s/characters: %s", url, err)
 		return nil

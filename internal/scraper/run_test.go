@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 	"github.com/weeb-vip/anime-scraper-go/config"
 	"github.com/weeb-vip/anime-scraper-go/internal/fetch"
 	"github.com/weeb-vip/anime-scraper-go/internal/logger"
@@ -65,4 +66,20 @@ func TestARunWithTheTagTablesRecordsTags(t *testing.T) {
 	assert.NoError(t, err)
 	defer run.Close()
 	assert.NotNil(t, run.tags)
+}
+
+func TestFetcherFactoryModes(t *testing.T) {
+	for mode, want := range map[string]any{"": &fetch.AutoFetcher{}, "auto": &fetch.AutoFetcher{}, "HTTP": &fetch.HTTPFetcher{}} {
+		var cfg config.Config
+		cfg.FetchConfig.Mode = mode
+		// FETCH_RPS 0 leaves the fetcher unwrapped, so its type shows.
+		f, err := NewFetcherFactory(cfg)(RunOptions{})
+		require.NoError(t, err, mode)
+		assert.IsType(t, want, f, mode)
+		require.NoError(t, f.Close())
+	}
+	var cfg config.Config
+	cfg.FetchConfig.Mode = "chrome"
+	_, err := NewFetcherFactory(cfg)(RunOptions{})
+	assert.ErrorContains(t, err, "want auto, browser or http")
 }

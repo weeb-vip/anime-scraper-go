@@ -56,8 +56,17 @@ anime-scraper taxonomy retag                             # re-derive media_tag f
   3 retries at the back of the queue, 5-minute task timeout, `Permanent`
   errors (404s) not retried.
 - `internal/fetch/` — `Fetcher` interface: `BrowserFetcher` (rod, headless
-  Chromium, an incognito page per slot, optional .js blocking) and
-  `HTTPFetcher` (plain GET); `RateLimited` decorator. `FETCH_MODE=browser|http`.
+  Chromium, an incognito page per slot, retired with its context after
+  `TabUses` loads or any failure), `HTTPFetcher` (plain GET) and
+  `AutoFetcher` (GET for `RenderHTML`, Chromium started lazily for the rest);
+  `RateLimited` decorator. `FETCH_MODE=auto|browser|http`, default auto.
+  `fetch.Options.Render` is what a page needs: each source's loader fills in
+  its profile (`myanimelist.PageRender` is `RenderHTML`: every MAL page is
+  server-rendered), handlers leave it unset. In the browser a `RenderHTML`
+  load runs no script and fetches nothing but the main frame's document;
+  it waits on Chrome's load lifecycle event, because rod's `WaitLoad`
+  evaluates a script and never returns there. Images are off, renderers'
+  JS heaps are capped: the browser once grew to the pod's 4 GiB limit.
 - `internal/sources/myanimelist/` — one handler per kind of page; `router.go`
   maps kinds to handlers; `loader.go` loads pages and backs off on MAL's
   heavy-access page. `parse/` holds pure goquery parsers with fixtures in

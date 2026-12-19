@@ -38,7 +38,7 @@ func (s *animePageScraper) Handle(ctx context.Context, data progress.Data) (err 
 	seasonYear := data.String("seasonYear")
 	d.Log.Debug(ctx, "Collecting anime on page %s", url)
 
-	page, err := d.Loader.Load(ctx, url, fetch.Options{BlockScripts: true})
+	page, err := d.Loader.Load(ctx, url, fetch.Options{})
 	if err != nil {
 		return err
 	}

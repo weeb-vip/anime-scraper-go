@@ -55,10 +55,14 @@ type BrowserConfig struct {
 }
 
 type FetchConfig struct {
-	// Mode is how pages are loaded: browser (headless Chromium, the Node
-	// scraper's behaviour) or http (a plain GET, for static pages).
-	Mode string `default:"browser" env:"FETCH_MODE"`
-	// UserAgent for the http fetcher. The browser sends Chromium's own.
+	// Mode is how pages are loaded: auto (each page the cheapest way that
+	// reads it: a plain GET for a source's server-rendered pages, headless
+	// Chromium, started only if a page needs it, for the rest), browser
+	// (Chromium for every page; server-rendered ones still load only their
+	// HTML) or http (a plain GET for every page).
+	Mode string `default:"auto" env:"FETCH_MODE"`
+	// UserAgent for plain GETs (http mode, and auto's server-rendered
+	// pages). The browser sends Chromium's own.
 	UserAgent string `default:"weeb-vip-anime-scraper/1.0 (+https://weeb.vip)" env:"FETCH_USER_AGENT"`
 	// RequestsPerSecond caps page loads per host across all workers; 0 means
 	// no cap. One a second is about what the Node scraper managed with one
