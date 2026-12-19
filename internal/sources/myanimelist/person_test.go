@@ -7,6 +7,7 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"github.com/weeb-vip/anime-scraper-go/internal/fetch"
 
 	"github.com/weeb-vip/anime-scraper-go/internal/logger"
 	"github.com/weeb-vip/anime-scraper-go/internal/progress"
@@ -36,7 +37,7 @@ func TestPersonScraper_SavesDetails(t *testing.T) {
 	assert.Contains(t, *s.Summary, "Kamiya Hiroshi went to Aoni Juku")
 	assert.Contains(t, h.log.at(logger.LevelDebug), "Upserted voice actor: Hiroshi Kamiya")
 	assert.Empty(t, h.log.at(logger.LevelWarn))
-	assert.False(t, h.loader.opts[0].BlockScripts)
+	assert.Equal(t, fetch.RenderUnset, h.loader.opts[0].Render, "left to MAL's profile")
 }
 
 func TestPersonScraper_SaveErrorFailsTheItem(t *testing.T) {

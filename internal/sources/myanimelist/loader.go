@@ -22,6 +22,14 @@ type PageLoader interface {
 	Load(ctx context.Context, url string, opts fetch.Options) (*fetch.Page, error)
 }
 
+// PageRender is what MAL's pages need: nothing but their HTML. Every page the
+// handlers read (rankings, season and "just added" lists, anime and manga
+// pages, both cast lists, characters, people, episodes) is server-rendered,
+// image URLs included (data-src), and parses the same from a plain GET as
+// from a browser. Their scripts are ads, trackers and lazy-loading, and a
+// browser that ran them held gigabytes over a long run.
+const PageRender = fetch.RenderHTML
+
 // ErrRestricted is MAL refusing us: its "heavy access" interstitial, or an
 // error status such as 403, 405 or 429.
 var ErrRestricted = errors.New("MyAnimeList is refusing requests")
@@ -44,6 +52,9 @@ const interstitialText = "We are temporarily restricting site connections due to
 type Loader struct {
 	fetcher fetch.Fetcher
 	log     logger.Logger
+	// Render is MAL's page profile, given to every load that does not set
+	// its own (see PageRender).
+	Render fetch.Render
 	// Backoff is the first pause after a refusal; it doubles each time.
 	Backoff time.Duration
 	// MaxRestricted is how many refusals one Load sits out for its page
@@ -62,7 +73,7 @@ type Loader struct {
 
 func NewLoader(fetcher fetch.Fetcher, log logger.Logger) *Loader {
 	return &Loader{
-		fetcher: fetcher, log: log,
+		fetcher: fetcher, log: log, Render: PageRender,
 		Backoff: 35 * time.Second, MaxRestricted: 3, MaxBlocked: 6,
 		sleep: sleepCtx, now: time.Now,
 	}
@@ -80,6 +91,9 @@ func sleepCtx(ctx context.Context, d time.Duration) error {
 }
 
 func (l *Loader) Load(ctx context.Context, url string, opts fetch.Options) (*fetch.Page, error) {
+	if opts.Render == fetch.RenderUnset {
+		opts.Render = l.Render
+	}
 	for attempt := 0; ; attempt++ {
 		if err := l.waitForPause(ctx); err != nil {
 			return nil, err

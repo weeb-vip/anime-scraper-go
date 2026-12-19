@@ -35,10 +35,41 @@ type Options struct {
 	// LoadTimeout is how long to wait for the page to load before carrying on
 	// with what has arrived. 0 means DefaultLoadTimeout.
 	LoadTimeout time.Duration
-	// BlockScripts stops the browser loading .js files. MAL pages are
-	// server-rendered; their scripts only slow the load down.
-	BlockScripts bool
+	// Render is what the page needs to be read. RenderUnset leaves it to the
+	// source (each source's loader fills in its own); a fetcher that is given
+	// RenderUnset treats it as RenderFull.
+	Render Render
 }
+
+// Render says what loading a page takes for its content to be there.
+type Render int
+
+const (
+	// RenderUnset: the caller did not say. Sources fill in their profile;
+	// fetchers read it as RenderFull.
+	RenderUnset Render = iota
+	// RenderHTML: the page is server-rendered, so its HTML is everything a
+	// parser reads. Nothing else is loaded: no scripts run, and no image,
+	// stylesheet, font, frame or ad is fetched. Over HTTP it is one GET.
+	RenderHTML
+	// RenderFull: the page's scripts build what is read, so it is loaded as
+	// a browser would load it.
+	RenderFull
+)
+
+func (r Render) String() string {
+	switch r {
+	case RenderHTML:
+		return "html"
+	case RenderFull:
+		return "full"
+	default:
+		return "unset"
+	}
+}
+
+// htmlOnly says whether a fetch needs nothing but the document.
+func (o Options) htmlOnly() bool { return o.Render == RenderHTML }
 
 // DefaultLoadTimeout matches the Node scraper's gotoWithTimeout.
 const DefaultLoadTimeout = 15 * time.Second

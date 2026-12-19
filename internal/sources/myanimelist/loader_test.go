@@ -215,3 +215,23 @@ func isFatalErr(err error) bool {
 	// crawler.Fatal's type is unexported; its message is the stop message.
 	return err != nil && strings.Contains(err.Error(), "stopping the run")
 }
+
+// optsFetcher records the options each load reached the fetcher with.
+type optsFetcher struct{ opts []fetch.Options }
+
+func (f *optsFetcher) Fetch(_ context.Context, _ string, o fetch.Options) (*fetch.Page, error) {
+	f.opts = append(f.opts, o)
+	return okPage()
+}
+func (f *optsFetcher) Close() error { return nil }
+
+func TestLoaderLoadsMALPagesAsHTMLOnly(t *testing.T) {
+	f := &optsFetcher{}
+	l := newTestLoader(f)
+	_, err := l.Load(context.Background(), "https://myanimelist.net/character/11", fetch.Options{})
+	require.NoError(t, err)
+	_, err = l.Load(context.Background(), "https://myanimelist.net/anime/1", fetch.Options{Render: fetch.RenderFull})
+	require.NoError(t, err)
+	assert.Equal(t, fetch.RenderHTML, f.opts[0].Render, "MAL's profile fills in an unset render")
+	assert.Equal(t, fetch.RenderFull, f.opts[1].Render, "a load that asks for a full render gets one")
+}

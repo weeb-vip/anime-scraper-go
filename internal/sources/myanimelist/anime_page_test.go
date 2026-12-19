@@ -258,8 +258,8 @@ func TestAnimePageScraper_SavesQueuesAndRecords(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if len(h.loader.opts) != 1 || !h.loader.opts[0].BlockScripts {
-		t.Errorf("load options = %+v, want scripts blocked", h.loader.opts)
+	if len(h.loader.opts) != 1 || h.loader.opts[0].Render != fetch.RenderUnset {
+		t.Errorf("load options = %+v, want the render left to MAL's profile", h.loader.opts)
 	}
 
 	if len(h.anime.upserts) != 1 {
@@ -393,8 +393,8 @@ func TestRankingCollector_RecordsLinks(t *testing.T) {
 	if err := NewRankingCollector(h.deps, linkrepo.RecordManga).Handle(h.ctx, progress.URLData(url)); err != nil {
 		t.Fatal(err)
 	}
-	if h.loader.opts[0].BlockScripts {
-		t.Errorf("ranking pages were loaded with scripts in Node")
+	if h.loader.opts[0].Render != fetch.RenderUnset {
+		t.Errorf("ranking pages leave the render to MAL's profile, got %v", h.loader.opts[0].Render)
 	}
 	if len(h.links.recorded) != 50 {
 		t.Fatalf("recorded %d, want 50", len(h.links.recorded))

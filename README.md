@@ -47,11 +47,16 @@ Run locally against a Postgres you control:
 ```bash
 export PGHOST=localhost PGDATABASE=anime PGUSERNAME=postgres PGPASSWORD=...
 ./anime-scraper migrate up
-FETCH_MODE=http ./anime-scraper seasonal -s WINTER_2027 -l 1
+./anime-scraper seasonal -s WINTER_2027 -l 1
 ```
 
-`FETCH_MODE=browser` (the default) needs Chromium. Set
-`PUPPETEER_EXECUTABLE_PATH`, or leave it empty and rod finds or downloads one.
+Each source says what its pages need (`fetch.Render`): MyAnimeList's are
+server-rendered, so with `FETCH_MODE=auto` (the default) every MAL page is a
+plain GET and no browser starts. Chromium is started only for a page that asks
+for a full render, and `FETCH_MODE=browser` uses it for every page (a
+server-rendered page still loads only its document, with scripts off). Either
+needs Chromium: set `PUPPETEER_EXECUTABLE_PATH`, or leave it empty and rod
+finds or downloads one.
 
 ### Configuration
 
@@ -67,9 +72,9 @@ Node scraper's.
 | `PGDATABASE` | `anime` | Database name |
 | `PGSSLMODE` | `disable` | Postgres SSL mode |
 | `PGMIGRATIONSTABLE` | `anime_scraper_go_migrations` | golang-migrate's bookkeeping table |
-| `FETCH_MODE` | `browser` | `browser` (headless Chromium via rod) or `http` (plain GET) |
+| `FETCH_MODE` | `auto` | `auto` (plain GET for server-rendered pages, Chromium only for pages that need it), `browser` (Chromium for every page) or `http` (plain GET for every page) |
 | `FETCH_RPS` | `1` | Page loads per second per host, across all workers; `0` is no cap |
-| `FETCH_USER_AGENT` | `weeb-vip-anime-scraper/1.0 (+https://weeb.vip)` | User agent for the http fetcher |
+| `FETCH_USER_AGENT` | `weeb-vip-anime-scraper/1.0 (+https://weeb.vip)` | User agent for plain GETs |
 | `PUPPETEER_EXECUTABLE_PATH` | (empty) | Chromium binary for the browser fetcher |
 | `NATSURL` | (empty) | NATS server for progress events |
 | `SCRAPE_RUN` | (empty) | Run id; events go to `<prefix>.<run>.items` |

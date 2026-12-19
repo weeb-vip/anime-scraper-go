@@ -40,7 +40,7 @@ func (s *mangaPageScraper) Handle(ctx context.Context, data progress.Data) (err 
 	url := data.URL()
 	d.Log.Debug(ctx, "Scraping manga page %s", url)
 
-	page, err := d.Loader.Load(ctx, url, fetch.Options{BlockScripts: true})
+	page, err := d.Loader.Load(ctx, url, fetch.Options{})
 	if err != nil {
 		// The Node scraper carried on with whatever the browser had and then
 		// failed the item on the missing title; failing it on the load error
