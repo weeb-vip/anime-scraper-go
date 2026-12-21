@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
 	"strings"
 	"sync"
 	"testing"
@@ -90,6 +91,64 @@ func TestLoaderBacksOffFromTheHeavyAccessPageWithoutSubmittingIt(t *testing.T) {
 	assert.Equal(t, []time.Duration{35 * time.Second}, l.slept)
 	assert.Equal(t, 2, f.calls, "loaded again, never submitted")
 	assert.Contains(t, l.logs.String(), "every worker pauses for 35s")
+}
+
+// wafChallenge is MAL's AWS WAF challenge as the HTTP fetcher returns it: a
+// 202 page with no title, only the challenge script.
+func wafChallenge(status int) response {
+	return func() (*fetch.Page, error) {
+		body, err := os.ReadFile("parse/testdata/aws-waf-challenge.html")
+		if err != nil {
+			return nil, err
+		}
+		doc, err := goquery.NewDocumentFromReader(bytes.NewReader(body))
+		return &fetch.Page{Doc: doc, Status: status}, err
+	}
+}
+
+func TestLoaderBacksOffFromTheWAFChallengeWithoutRunningIt(t *testing.T) {
+	// The block the first Go character backfill looped on: 202 and a
+	// challenge page, read as an empty manga page 7,000 times.
+	for name, challenge := range map[string]response{
+		"challenge page, HTTP 202":           wafChallenge(202),
+		"challenge page, status unknown (0)": wafChallenge(0),
+		"any page, HTTP 202": func() (*fetch.Page, error) {
+			p, err := htmlPage("<html><body></body></html>", false)()
+			p.Status = 202
+			return p, err
+		},
+	} {
+		f := &scriptedFetcher{responses: []response{challenge, okPage}}
+		l := newTestLoader(f)
+		page, err := l.Load(context.Background(), "https://myanimelist.net/manga/1895", fetch.Options{})
+		require.NoError(t, err, name)
+		assert.Equal(t, "ok", page.Doc.Find("h1").Text(), name)
+		assert.Equal(t, []time.Duration{35 * time.Second}, l.slept, name)
+		assert.Contains(t, l.logs.String(), "(the AWS WAF challenge); every worker pauses for 35s", name)
+	}
+}
+
+func TestLoaderStopsTheRunWhenTheWAFChallengeStays(t *testing.T) {
+	f := &scriptedFetcher{responses: []response{wafChallenge(202)}}
+	l := newTestLoader(f)
+	var err error
+	for i := 0; i < 3 && !isFatalErr(err); i++ {
+		_, err = l.Load(context.Background(), "https://myanimelist.net/manga/1895", fetch.Options{})
+		require.ErrorIs(t, err, ErrRestricted)
+	}
+	assert.True(t, isFatalErr(err), "6 refusals in a row stop the run: %v", err)
+	assert.Equal(t, 7, f.calls, "the 7th refusal stops it; nothing is fetched after")
+	assert.Equal(t, []time.Duration{35 * time.Second, 70 * time.Second, 140 * time.Second, 280 * time.Second, 560 * time.Second, 1120 * time.Second}, l.slept)
+}
+
+func TestRestrictionLeavesRealPagesAlone(t *testing.T) {
+	for _, fixture := range []string{"manga-2-berserk.html", "anime-5114-fmab.html", "character_11_edward_elric.html"} {
+		body, err := os.ReadFile("parse/testdata/" + fixture)
+		require.NoError(t, err)
+		doc, err := goquery.NewDocumentFromReader(bytes.NewReader(body))
+		require.NoError(t, err)
+		assert.Empty(t, Restriction(&fetch.Page{Doc: doc, Status: 200}), fixture)
+	}
 }
 
 func TestLoaderTreatsErrorStatusesAsRefusals(t *testing.T) {

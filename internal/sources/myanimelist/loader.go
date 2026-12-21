@@ -4,9 +4,12 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/http"
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/PuerkitoBio/goquery"
 
 	"github.com/weeb-vip/anime-scraper-go/internal/crawler"
 	"github.com/weeb-vip/anime-scraper-go/internal/fetch"
@@ -30,8 +33,8 @@ type PageLoader interface {
 // browser that ran them held gigabytes over a long run.
 const PageRender = fetch.RenderHTML
 
-// ErrRestricted is MAL refusing us: its "heavy access" interstitial, or an
-// error status such as 403, 405 or 429.
+// ErrRestricted is MAL refusing us: its "heavy access" interstitial, its AWS
+// WAF challenge, or an error status such as 403, 405 or 429.
 var ErrRestricted = errors.New("MyAnimeList is refusing requests")
 
 // interstitialText is the caption of MAL's "we are temporarily restricting
@@ -41,14 +44,16 @@ const interstitialText = "We are temporarily restricting site connections due to
 // Loader is the PageLoader over a fetch.Fetcher. One Loader serves a whole
 // run, so its back-off is shared by every worker.
 //
-// When MAL refuses a request (the interstitial or an error status) every
+// When MAL refuses a request (the interstitial, the WAF challenge or an error
+// status) every
 // worker pauses, not just the one that saw it: the others would be refused
 // too, and their requests are what keeps the block in place. The pause starts
 // at Backoff and doubles with each refusal in a row; a page that loads resets
 // it. After MaxBlocked refusals in a row the run stops (crawler.Fatal).
 //
-// It does not submit the interstitial's form: that page is MAL asking
-// automated clients to slow down, and the answer is to slow down.
+// It does not submit the interstitial's form or run the challenge's script:
+// both are MAL asking automated clients to slow down, and the answer is to
+// slow down.
 type Loader struct {
 	fetcher fetch.Fetcher
 	log     logger.Logger
@@ -112,8 +117,8 @@ func (l *Loader) Load(ctx context.Context, url string, opts fetch.Options) (*fet
 			retryAfter = status.RetryAfter
 		case err != nil:
 			return nil, err
-		case IsRestricted(page):
-			refusal = "the heavy-access page"
+		default:
+			refusal = Restriction(page)
 		}
 
 		if refusal == "" {
@@ -196,6 +201,26 @@ func (l *Loader) refused(ctx context.Context, refusal, url string, retryAfter ti
 	return nil
 }
 
+// Restriction names the refusal page is, or is "" for a real page. MAL has
+// two: its own heavy-access interstitial, and the AWS WAF challenge it has
+// served since late 2026, a near-empty HTTP 202 page whose script proves the
+// client is a browser and reloads. A 202 is below 400, so neither fetcher
+// reports it as a status; read as a page it parses as an empty one, and the
+// first Go manga backfill retried 7,000 of those against MAL for five hours.
+// Like the interstitial, the challenge is waited out, never answered.
+func Restriction(page *fetch.Page) string {
+	if page == nil {
+		return ""
+	}
+	if page.Status == http.StatusAccepted || isWAFChallenge(page) {
+		return "the AWS WAF challenge"
+	}
+	if IsRestricted(page) {
+		return "the heavy-access page"
+	}
+	return ""
+}
+
 // IsRestricted says whether page is MAL's heavy-access interstitial.
 func IsRestricted(page *fetch.Page) bool {
 	if page == nil || page.Doc == nil {
@@ -203,4 +228,19 @@ func IsRestricted(page *fetch.Page) bool {
 	}
 	caption := page.Doc.Find(".display-submit .caption").First().Text()
 	return strings.Contains(strings.Join(strings.Fields(caption), " "), interstitialText)
+}
+
+// isWAFChallenge spots the challenge by its script (window.gokuProps,
+// awsWafCookieDomainList), for a fetcher that reports no status.
+func isWAFChallenge(page *fetch.Page) bool {
+	if page.Doc == nil {
+		return false
+	}
+	found := false
+	page.Doc.Find("script").EachWithBreak(func(_ int, s *goquery.Selection) bool {
+		text := s.Text()
+		found = strings.Contains(text, "gokuProps") || strings.Contains(text, "awsWafCookieDomainList")
+		return !found
+	})
+	return found
 }
