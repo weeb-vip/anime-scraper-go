@@ -9,6 +9,7 @@ import (
 	"github.com/weeb-vip/anime-scraper-go/internal/taxonomy"
 	"os"
 	"strings"
+	"time"
 
 	"github.com/weeb-vip/anime-scraper-go/config"
 	"github.com/weeb-vip/anime-scraper-go/internal/crawler"
@@ -101,6 +102,9 @@ type RunFactory struct {
 	log      logger.Logger
 	// Command is what run.started reports; defaults to the process args.
 	Command string
+	// Fetch is how a run treats a site that refuses it (WaitOutBlocks,
+	// MaxPauseMinutes); the zero value keeps the loader's defaults.
+	Fetch config.FetchConfig
 	// NewSink overrides where progress events go (tests); nil means NATS
 	// from config, or nowhere when it is not configured.
 	NewSink func() progress.Sink
@@ -149,8 +153,15 @@ func (f *RunFactory) Start(ctx context.Context, opts RunOptions) (*Run, error) {
 	}
 	tracker := progress.NewTracker(runName, sink, crawler.DefaultRetryLimit+1, logger.TrackerLog(f.log), nil)
 
+	loader := myanimelist.NewLoader(fetcher, f.log.Named("MyAnimeListService"))
+	if f.Fetch.WaitOutBlocks {
+		loader.MaxBlocked = 0
+	}
+	if f.Fetch.MaxPauseMinutes > 0 {
+		loader.MaxPause = time.Duration(f.Fetch.MaxPauseMinutes) * time.Minute
+	}
 	deps := &myanimelist.Deps{
-		Loader:    myanimelist.NewLoader(fetcher, f.log.Named("MyAnimeListService")),
+		Loader:    loader,
 		Anime:     f.services.Anime,
 		Works:     f.services.Works,
 		Links:     f.services.Links,
@@ -164,6 +175,7 @@ func (f *RunFactory) Start(ctx context.Context, opts RunOptions) (*Run, error) {
 		Concurrency: opts.Concurrency,
 		RetryLimit:  crawler.DefaultRetryLimit,
 		Timeout:     crawler.DefaultTimeout,
+		Gate:        loader.WaitForPause,
 	})
 	// The handlers queue their follow-ups through the crawler they run in.
 	deps.Queue = c

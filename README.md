@@ -74,6 +74,8 @@ Node scraper's.
 | `PGMIGRATIONSTABLE` | `anime_scraper_go_migrations` | golang-migrate's bookkeeping table |
 | `FETCH_MODE` | `auto` | `auto` (plain GET for server-rendered pages, Chromium only for pages that need it), `browser` (Chromium for every page) or `http` (plain GET for every page) |
 | `FETCH_RPS` | `1` | Page loads per second per host, across all workers; `0` is no cap |
+| `FETCH_WAIT_OUT_BLOCKS` | `false` | `true`: a run never stops on refusals, it pauses (up to `FETCH_MAX_PAUSE_MINUTES`) and resumes when pages load again |
+| `FETCH_MAX_PAUSE_MINUTES` | `30` | Longest single pause after a refusal |
 | `FETCH_USER_AGENT` | `weeb-vip-anime-scraper/1.0 (+https://weeb.vip)` | User agent for plain GETs |
 | `PUPPETEER_EXECUTABLE_PATH` | (empty) | Chromium binary for the browser fetcher |
 | `NATSURL` | (empty) | NATS server for progress events |
@@ -365,12 +367,16 @@ The scraper is meant to be gentle with the sites it reads:
 
 - Page loads are capped at `FETCH_RPS` per host (default one a second), shared
   across all workers.
-- MyAnimeList's "temporarily restricting site connections" page, or any error
-  status other than 404, pauses every worker in the run. The pause starts at
-  35 seconds and doubles with each refusal in a row; six in a row stop the run.
-- The restriction page is backed off from, never submitted. There is no
-  stealth plugin, fingerprint masking or CAPTCHA solving, and none should be
-  added.
+- MyAnimeList's "temporarily restricting site connections" page, its AWS WAF
+  challenge (HTTP 202), or any error status other than 404, pauses every
+  worker in the run. The pause starts at 35 seconds and doubles with each
+  refusal in a row, up to `FETCH_MAX_PAUSE_MINUTES`; six in a row stop the
+  run, unless `FETCH_WAIT_OUT_BLOCKS=true`, in which case the run keeps
+  waiting and resumes when pages load again. Workers wait between items, so
+  a long pause fails no item.
+- The restriction page and the challenge are backed off from, never
+  submitted or solved. There is no stealth plugin, fingerprint masking or
+  CAPTCHA solving, and none should be added.
 - The AniList client defaults to 25 requests a minute (under AniList's
   degraded limit of 30, and capped at 60 against the normal 90), lowers its
   rate when `X-RateLimit-Limit` says the budget is smaller, honours

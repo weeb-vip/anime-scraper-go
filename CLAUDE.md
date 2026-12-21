@@ -149,8 +149,11 @@ anime-scraper taxonomy retag                             # re-derive media_tag f
   submitted or solved. Don't add stealth plugins, fingerprint masking, CAPTCHA
   solving, or header/render changes chosen to dodge the challenge.
 - A refusal (either page, a 202, or any error status but 404) pauses every
-  worker in the run (`loader.go` `Restriction`, 35s doubling); 6 in a row stop
-  the run (`crawler.Fatal`).
+  worker in the run (`loader.go` `Restriction`, 35s doubling, capped at
+  `FETCH_MAX_PAUSE_MINUTES`); 6 in a row stop the run (`crawler.Fatal`) unless
+  `FETCH_WAIT_OUT_BLOCKS=true`, which waits any block out. Workers sit out a
+  pause at the crawler's `Gate` (`Loader.WaitForPause`), outside the item
+  timeout; in wait-out mode a refused page goes straight back to the queue.
   Both fetchers must turn error statuses into `fetch.StatusError`: an error
   page read as an empty one loops the whole queue against MAL.
 - Page loads are capped at `FETCH_RPS` per host (default 1/s) across workers.

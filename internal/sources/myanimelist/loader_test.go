@@ -294,3 +294,45 @@ func TestLoaderLoadsMALPagesAsHTMLOnly(t *testing.T) {
 	assert.Equal(t, fetch.RenderHTML, f.opts[0].Render, "MAL's profile fills in an unset render")
 	assert.Equal(t, fetch.RenderFull, f.opts[1].Render, "a load that asks for a full render gets one")
 }
+
+func TestLoaderWaitsOutABlockWithoutStoppingTheRun(t *testing.T) {
+	// FETCH_WAIT_OUT_BLOCKS: MAL refuses 12 times in a row, then lets us in.
+	// The run never stops; pauses double to MaxPause and stay there.
+	responses := make([]response, 0, 13)
+	for i := 0; i < 12; i++ {
+		responses = append(responses, wafChallenge(202))
+	}
+	f := &scriptedFetcher{responses: append(responses, okPage)}
+	l := newTestLoader(f)
+	l.MaxBlocked = 0
+	l.MaxPause = 10 * time.Minute
+
+	var page *fetch.Page
+	var err error
+	for i := 0; i < 13; i++ {
+		require.NoError(t, l.WaitForPause(context.Background()), "the gate never stops the run")
+		page, err = l.Load(context.Background(), fmt.Sprintf("u%d", i), fetch.Options{})
+		if err == nil {
+			break
+		}
+		require.ErrorIs(t, err, ErrRestricted, "a refused page goes back to the queue")
+		assert.False(t, isFatalErr(err), "refusal %d must not stop the run", i+1)
+	}
+	require.NoError(t, err)
+	assert.Equal(t, "ok", page.Doc.Find("h1").Text())
+	assert.Equal(t, 13, f.calls, "one fetch per refusal: the page is given back, not retried inside the item")
+	assert.Equal(t, []time.Duration{
+		35 * time.Second, 70 * time.Second, 140 * time.Second, 280 * time.Second, 560 * time.Second,
+		10 * time.Minute, 10 * time.Minute, 10 * time.Minute, 10 * time.Minute, 10 * time.Minute, 10 * time.Minute, 10 * time.Minute,
+	}, l.slept)
+	assert.Contains(t, l.logs.String(), "refusal 12 in a row; the run waits it out")
+}
+
+func TestLoaderPauseIsCappedByDefault(t *testing.T) {
+	l := newTestLoader(&scriptedFetcher{responses: []response{okPage}})
+	assert.Equal(t, 30*time.Minute, l.MaxPause)
+	assert.Equal(t, 35*time.Second, l.pause(1))
+	assert.Equal(t, 1120*time.Second, l.pause(6), "the default stop-after-6 schedule is unchanged")
+	assert.Equal(t, 30*time.Minute, l.pause(7))
+	assert.Equal(t, 30*time.Minute, l.pause(200), "no overflow on a long block")
+}

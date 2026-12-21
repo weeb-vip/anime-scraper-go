@@ -63,6 +63,10 @@ type Options struct {
 	// DefaultRetryLimit, a negative value none.
 	RetryLimit int
 	Timeout    time.Duration
+	// Gate, if set, runs before each item, outside its timeout: a source
+	// that has paused the run (MAL refusing us) holds every worker there.
+	// Its error is ignored; the item then runs and meets the same state.
+	Gate func(ctx context.Context) error
 }
 
 type job struct {
@@ -211,6 +215,9 @@ func (c *Crawler) worker(id int) {
 		c.busy++
 		c.mu.Unlock()
 
+		if c.opts.Gate != nil {
+			_ = c.opts.Gate(c.ctx)
+		}
 		err := c.run(id, j)
 
 		c.mu.Lock()

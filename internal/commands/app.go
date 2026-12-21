@@ -106,6 +106,7 @@ func newApp(ctx context.Context) (*app, error) {
 			return err
 		},
 	}, scraper.NewFetcherFactory(*cfg), log)
+	runs.Fetch = cfg.FetchConfig
 
 	return &app{
 		cfg:      *cfg,
