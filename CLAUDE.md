@@ -69,7 +69,7 @@ anime-scraper taxonomy retag                             # re-derive media_tag f
   JS heaps are capped: the browser once grew to the pod's 4 GiB limit.
 - `internal/sources/myanimelist/` — one handler per kind of page; `router.go`
   maps kinds to handlers; `loader.go` loads pages and backs off on MAL's
-  heavy-access page. `parse/` holds pure goquery parsers with fixtures in
+  heavy-access page and WAF challenge. `parse/` holds pure goquery parsers with fixtures in
   `parse/testdata/`.
 - `internal/catalog/` — multi-source catalog: `Source` contract, store
   (source_record, hash skip), matcher (external_id, then crossrefs such as
@@ -144,10 +144,13 @@ anime-scraper taxonomy retag                             # re-derive media_tag f
 
 ## Rules
 
-- MAL's "temporarily restricting connections" page is backed off from, never
-  submitted. Don't add stealth plugins, fingerprint masking or CAPTCHA solving.
-- A refusal (that page, or any error status but 404) pauses every worker in the
-  run (`loader.go`, 35s doubling); 6 in a row stop the run (`crawler.Fatal`).
+- MAL's "temporarily restricting connections" page and its AWS WAF challenge
+  (HTTP 202, a script setting `window.gokuProps`) are backed off from, never
+  submitted or solved. Don't add stealth plugins, fingerprint masking, CAPTCHA
+  solving, or header/render changes chosen to dodge the challenge.
+- A refusal (either page, a 202, or any error status but 404) pauses every
+  worker in the run (`loader.go` `Restriction`, 35s doubling); 6 in a row stop
+  the run (`crawler.Fatal`).
   Both fetchers must turn error statuses into `fetch.StatusError`: an error
   page read as an empty one loops the whole queue against MAL.
 - Page loads are capped at `FETCH_RPS` per host (default 1/s) across workers.
