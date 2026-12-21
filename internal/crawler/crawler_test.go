@@ -145,3 +145,26 @@ func TestErrIsNilForARunThatFinishes(t *testing.T) {
 	c.Close()
 	assert.NoError(t, c.Err())
 }
+
+func TestGateRunsBeforeEachItemOutsideItsTimeout(t *testing.T) {
+	// A pause longer than the item timeout: the item must not time out
+	// waiting for it, because the wait happens at the gate.
+	tr := newTracker()
+	var gated atomic.Int32
+	c := New(routeAll{HandlerFunc(func(ctx context.Context, d progress.Data) error {
+		return nil
+	})}, tr, Options{Concurrency: 1, RetryLimit: -1, Timeout: 20 * time.Millisecond, Gate: func(ctx context.Context) error {
+		gated.Add(1)
+		time.Sleep(60 * time.Millisecond)
+		return nil
+	}})
+	c.Start(context.Background())
+	c.Queue(context.Background(), progress.URLData("https://myanimelist.net/anime/1/a"))
+	c.Queue(context.Background(), progress.URLData("https://myanimelist.net/anime/2/b"))
+	c.Idle()
+	c.Close()
+	assert.Equal(t, int32(2), gated.Load())
+	counts := tr.Counts()
+	assert.Equal(t, 2, counts.OK, "neither item timed out at the gate")
+	assert.Equal(t, 0, counts.Failed)
+}

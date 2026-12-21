@@ -65,10 +65,16 @@ type Loader struct {
 	// MaxRestricted is how many refusals one Load sits out for its page
 	// before returning the error (the crawler retries the item later).
 	MaxRestricted int
-	// MaxBlocked is how many refusals in a row, across the run, stop it.
+	// MaxBlocked is how many refusals in a row, across the run, stop it. 0
+	// never stops the run: it waits a block out however long it lasts, and a
+	// refused page goes straight back to the queue instead of sitting out
+	// pauses inside its own item (see WaitForPause, which the crawler calls
+	// between items).
 	MaxBlocked int
-	sleep      func(ctx context.Context, d time.Duration) error
-	now        func() time.Time
+	// MaxPause caps one pause; the doubling stops there. 0 is no cap.
+	MaxPause time.Duration
+	sleep    func(ctx context.Context, d time.Duration) error
+	now      func() time.Time
 
 	mu          sync.Mutex
 	pausedUntil time.Time
@@ -79,7 +85,7 @@ type Loader struct {
 func NewLoader(fetcher fetch.Fetcher, log logger.Logger) *Loader {
 	return &Loader{
 		fetcher: fetcher, log: log, Render: PageRender,
-		Backoff: 35 * time.Second, MaxRestricted: 3, MaxBlocked: 6,
+		Backoff: 35 * time.Second, MaxRestricted: 3, MaxBlocked: 6, MaxPause: 30 * time.Minute,
 		sleep: sleepCtx, now: time.Now,
 	}
 }
@@ -134,11 +140,16 @@ func (l *Loader) Load(ctx context.Context, url string, opts fetch.Options) (*fet
 		if stop := l.refused(ctx, refusal, url, retryAfter); stop != nil {
 			return nil, stop
 		}
-		if attempt+1 >= l.MaxRestricted {
+		if attempt+1 >= l.MaxRestricted || l.MaxBlocked == 0 {
 			return nil, fmt.Errorf("%w (%s) for %s", ErrRestricted, refusal, url)
 		}
 	}
 }
+
+// WaitForPause sits out a pause a refusal started, and fails once the run has
+// been stopped. The crawler calls it before each item, so a long pause is not
+// charged to an item's timeout.
+func (l *Loader) WaitForPause(ctx context.Context) error { return l.waitForPause(ctx) }
 
 // waitForPause sits out a pause another worker started, and fails once the
 // run has been stopped.
@@ -184,21 +195,38 @@ func (l *Loader) refused(ctx context.Context, refusal, url string, retryAfter ti
 	}
 	l.blocked++
 	n := l.blocked
-	if n > l.MaxBlocked {
+	if l.MaxBlocked > 0 && n > l.MaxBlocked {
 		l.stopped = fmt.Errorf("%w: %d refusals in a row, the last %s for %s; stopping the run", ErrRestricted, n, refusal, url)
 		err := l.stopped
 		l.mu.Unlock()
 		l.log.Error(ctx, "%s", err)
 		return crawler.Fatal(err)
 	}
-	wait := l.Backoff << (n - 1)
+	wait := l.pause(n)
 	if retryAfter > wait {
 		wait = retryAfter
 	}
 	l.pausedUntil = now.Add(wait)
 	l.mu.Unlock()
-	l.log.Info(ctx, "MyAnimeList refused %s (%s); every worker pauses for %s (refusal %d of %d before the run stops)", url, refusal, wait, n, l.MaxBlocked)
+	if l.MaxBlocked == 0 {
+		l.log.Info(ctx, "MyAnimeList refused %s (%s); every worker pauses for %s (refusal %d in a row; the run waits it out)", url, refusal, wait, n)
+	} else {
+		l.log.Info(ctx, "MyAnimeList refused %s (%s); every worker pauses for %s (refusal %d of %d before the run stops)", url, refusal, wait, n, l.MaxBlocked)
+	}
 	return nil
+}
+
+// pause is the wait after the nth refusal in a row: Backoff, doubling, at
+// most MaxPause.
+func (l *Loader) pause(n int) time.Duration {
+	wait := l.Backoff
+	for i := 1; i < n && (l.MaxPause <= 0 || wait < l.MaxPause); i++ {
+		wait *= 2
+	}
+	if l.MaxPause > 0 && wait > l.MaxPause {
+		wait = l.MaxPause
+	}
+	return wait
 }
 
 // Restriction names the refusal page is, or is "" for a real page. MAL has

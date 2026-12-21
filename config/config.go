@@ -68,6 +68,13 @@ type FetchConfig struct {
 	// no cap. One a second is about what the Node scraper managed with one
 	// browser context, and MAL tolerated that.
 	RequestsPerSecond float64 `default:"1" env:"FETCH_RPS"`
+	// WaitOutBlocks keeps a run going through a block (MAL's heavy-access
+	// page, its WAF challenge, error statuses) however long it lasts: every
+	// worker pauses, doubling from 35s up to MaxPauseMinutes, and resumes
+	// when pages load again. Off, six refusals in a row stop the run.
+	WaitOutBlocks bool `env:"FETCH_WAIT_OUT_BLOCKS"`
+	// MaxPauseMinutes caps one pause after a refusal.
+	MaxPauseMinutes int `default:"30" env:"FETCH_MAX_PAUSE_MINUTES"`
 }
 
 func LoadConfig() (*Config, error) {
